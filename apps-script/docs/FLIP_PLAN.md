@@ -6,8 +6,9 @@
 (`/api/flip` занят разделом Flip в grants-book-kaspi-assistant, не трогаем).
 Перенос: вариант Б — C := «Факт на полке» + открытые резервы SKU из ledger.
 
-Известное ограничение (по правилу владельца): строка закрывается на 5/6/7, поэтому
-возврат, пришедший позже (12 → 10), автоматически не отслеживается.
+После 5/6/7 (и 8 после отгрузки) строка 60 дней остаётся под слежением (FLIP_WATCH),
+statusGoods по ней — раз в сутки (FLIP_WATCH_LAST_DAY); 10 → RETURN_PENDING → ручное
+подтверждение в _KASPI_RETURN_TASKS. Обработка строки — чистая flipPlanStatusLine_.
 
 ## 1. Как сейчас считается F в «СКЛАД_НАЛИЧИЕ» (Sklad.gs.gs)
 
@@ -68,11 +69,11 @@ Orders / Ledger / StateMachine / StockCalc / Sklad / Reconcile / Notify / buildX
   незакрытых строк. Адаптер кода Flip → snapshot для `klPlanLineSnapshot_`:
   - 1, 2 → ACCEPTED_BY_MERCHANT без передачи (резерв держится);
   - 3, 4 → ACCEPTED_BY_MERCHANT с передачей → SHIP (остаток не меняется);
-  - 5, 6, 7 → COMPLETED (SHIP при необходимости + COMPLETE);
+  - 5, 6, 7 → COMPLETED (SHIP при необходимости + COMPLETE) + слежение 60 дней;
   - 9 → CANCELLED, handoffKnown=true, handoff=false → RELEASE (+1);
     если SHIP уже был — не планировать, STATUS на ручной разбор;
   - 8 → без отгрузки (нет SHIP и нет 3+ в history) — как 9;
-    с отгрузкой — как COMPLETED (книга на складе Flip, без возврата);
+    с отгрузкой — как COMPLETED (книга на складе Flip, без возврата) + слежение;
   - 10 → RETURNED → RETURN_PENDING → ручное подтверждение через существующие
     `_KASPI_RETURN_TASKS` / `KL_CONFIRM_RETURN_RESTOCK` (как Kaspi);
   - 11, 12, нет кода → ничего, перезапрос в следующий час.

@@ -30,6 +30,7 @@ var FLIP = Object.freeze({
   PAGE_LIMIT: 100,
   MAX_PAGES: 200,
   STATUS_BATCH: 50,
+  WATCH_DAYS: 60,
   RUNTIME_MS: 240000,
   XML_FILE_NAME: 'flip-catalog.xml',
   XML_MIN_OFFERS_DEFAULT: 200,
@@ -45,7 +46,8 @@ var FLIP = Object.freeze({
     ORDERS_LAST: 'FLIP_ORDERS_LAST_RESULT',
     STATUS_LAST: 'FLIP_STATUS_LAST_RESULT',
     TRANSFER_ALLOWED: 'FLIP_TRANSFER_ALLOWED',
-    DRY_SIMULATE: 'FLIP_DRY_SIMULATE_INITIALIZED'
+    DRY_SIMULATE: 'FLIP_DRY_SIMULATE_INITIALIZED',
+    WATCH_LAST_DAY: 'FLIP_WATCH_LAST_DAY'
   }),
   SHEETS: Object.freeze({
     MAP: 'Flip map',
@@ -62,7 +64,8 @@ var FLIP = Object.freeze({
     C_DEBIT: 'FLIP_C_DEBIT',
     C_CREDIT: 'FLIP_C_CREDIT',
     C_APPLIED: 'FLIP_C_APPLIED',
-    CLOSED: 'FLIP_CLOSED'
+    CLOSED: 'FLIP_CLOSED',
+    WATCH: 'FLIP_WATCH'
   }),
   // Коды statusGoods, после которых единица точно уехала от нас.
   SHIPPED_CODES: Object.freeze({3: 1, 4: 1, 5: 1, 6: 1, 7: 1, 10: 1, 11: 1, 12: 1})
@@ -111,27 +114,48 @@ function flipPartnerCodes_(raw) {
   return out;
 }
 
-/** Ответ GET /orders → строки и число страниц. Ошибки с HTTP 200 → throw. */
+/** Первый элемент, если значение — массив (Flip заворачивает meta/pagination в массивы). */
+function flipFirst_(v) { return Array.isArray(v) ? v[0] : v; }
+
+/**
+ * Ответ GET /orders → единицы и число страниц. Ошибки с HTTP 200 → throw.
+ * Формат Flip: data[] — группы, data[].items[] — единицы (одна строка = 1 шт.);
+ * meta[0].pagination[0] = {total, limit, pages, currentPage}, числа могут быть строками.
+ */
 function flipParseOrdersPage_(payload) {
   flipAssertNoApiError_(payload);
-  var rows = Array.isArray(payload) ? payload
-    : (payload && (payload.data || payload.items || payload.orders || payload.result)) || [];
-  if (!Array.isArray(rows)) rows = [];
-  var pagination = payload && payload.meta && payload.meta.pagination || {};
-  var pages = flipInt_(pagination.pages, 1);
-  return {
-    rows: rows.map(function (r) {
-      return {
+  var groups = Array.isArray(payload) ? payload : (payload && payload.data);
+  if (!Array.isArray(groups)) {
+    if (payload && payload.data !== undefined && payload.data !== null) {
+      throw new Error('Flip GET /orders: data не массив (' + typeof payload.data + ')');
+    }
+    groups = [];
+  }
+  var rows = [];
+  groups.forEach(function (g) {
+    if (!g || typeof g !== 'object') return;
+    var items = Array.isArray(g.items) ? g.items : (g.preorderId !== undefined ? [g] : []);
+    items.forEach(function (r) {
+      if (!r || typeof r !== 'object') return;
+      rows.push({
         preorderId: flipText_(r.preorderId),
         produceId: flipText_(r.produceId),
         article: flipText_(r.article),
         price: r.price,
         partnerCodes: flipPartnerCodes_(r.partnerCodes),
-        groupId: flipText_(r.groupId),
-        groupStoreName: flipText_(r.groupStoreName)
-      };
-    }).filter(function (r) { return Boolean(r.preorderId); }),
-    pages: Math.max(1, pages || 1)
+        groupId: flipText_(r.groupId !== undefined ? r.groupId : g.groupId),
+        groupStoreName: flipText_(r.groupStoreName !== undefined ? r.groupStoreName : g.groupStoreName)
+      });
+    });
+  });
+  var meta = flipFirst_(payload && payload.meta) || {};
+  var pagination = flipFirst_(meta.pagination) || {};
+  var pages = flipInt_(pagination.pages, 1);
+  return {
+    rows: rows.filter(function (r) { return Boolean(r.preorderId); }),
+    pages: Math.max(1, pages || 1),
+    currentPage: flipInt_(pagination.currentPage, null),
+    total: flipInt_(pagination.total, null)
   };
 }
 
@@ -144,40 +168,73 @@ function flipAssertNoApiError_(payload) {
   }
 }
 
+function flipStatusCodeOf_(row) {
+  if (!row || typeof row !== 'object') return null;
+  var raw = row.status_code !== undefined ? row.status_code : row.statusCode;
+  return flipText_(raw) === '' ? null : flipInt_(raw, null);
+}
+
+function flipRowTimeMs_(row) {
+  var keys = ['date', 'dateTime', 'datetime', 'created_at', 'createdAt', 'updated_at', 'updatedAt', 'status_date', 'statusDate'];
+  for (var i = 0; i < keys.length; i++) {
+    var v = row[keys[i]];
+    if (v === undefined || v === null || v === '') continue;
+    var ms = typeof v === 'number' ? (v < 100000000000 ? v * 1000 : v) : Date.parse(String(v).replace(' ', 'T'));
+    if (isFinite(ms)) return ms;
+  }
+  return null;
+}
+
 /**
- * Ответ statusGoods → {id: {code, text, history:[codes]}}.
- * Формат допускается как массив объектов, так и объект {id: {...}};
- * код без значения → code=null (перезапросить позже).
+ * Ответ statusGoods → {idGood: {code, text, history:[коды]}}.
+ * Формат Flip: строки с idGood (= preorderId, строка) и status_code "1".."12" (строка).
+ * С history=true на одну единицу может прийти несколько строк и/или вложенная
+ * history[] — все коды идут в history. Текущий статус — последняя строка
+ * (по дате, если она есть, иначе по порядку). Если у последней строки нет
+ * status_code — статус неизвестен (code=null), перезапросить позже.
  */
 function flipParseStatusResponse_(payload) {
   flipAssertNoApiError_(payload);
-  var body = payload && (payload.data || payload.items || payload.goods || payload.result) || payload;
-  var entries = [];
-  if (Array.isArray(body)) entries = body.map(function (x) { return [null, x]; });
+  var body = Array.isArray(payload) ? payload : (payload && payload.data);
+  var list = [];
+  if (Array.isArray(body)) list = body;
   else if (body && typeof body === 'object') {
     Object.keys(body).forEach(function (k) {
-      if (k === 'meta') return;
-      entries.push([k, body[k]]);
+      var v = body[k];
+      if (Array.isArray(v)) list = list.concat(v.map(function (x) { return Object.assign({idGood: k}, x); }));
+      else if (v && typeof v === 'object') list.push(Object.assign({idGood: k}, v));
     });
   }
-  var out = Object.create(null);
-  entries.forEach(function (pair) {
-    var item = pair[1];
-    if (!item || typeof item !== 'object') return;
-    var id = flipText_(item.preorderId || item.id || item.goodsId || item.goods_id || pair[0]);
+  var byId = Object.create(null);
+  list.forEach(function (row, order) {
+    if (!row || typeof row !== 'object') return;
+    var id = flipText_(row.idGood !== undefined ? row.idGood : (row.preorderId !== undefined ? row.preorderId : row.id));
     if (!id) return;
-    var rawCode = item.status_code !== undefined ? item.status_code
-      : (item.statusCode !== undefined ? item.statusCode : (item.status && item.status.code));
-    var code = flipInt_(rawCode, null);
-    var hist = item.history || item.statusHistory || [];
-    var history = (Array.isArray(hist) ? hist : []).map(function (h) {
-      return flipInt_(h && typeof h === 'object'
-        ? (h.status_code !== undefined ? h.status_code : (h.statusCode !== undefined ? h.statusCode : h.code))
-        : h, null);
-    }).filter(function (c) { return c !== null; });
+    if (!byId[id]) byId[id] = [];
+    byId[id].push({row: row, order: order, at: flipRowTimeMs_(row)});
+  });
+  var out = Object.create(null);
+  Object.keys(byId).forEach(function (id) {
+    var rows = byId[id].slice().sort(function (a, b) {
+      if (a.at !== null && b.at !== null && a.at !== b.at) return a.at - b.at;
+      return a.order - b.order;
+    });
+    var history = [];
+    rows.forEach(function (x) {
+      var nested = x.row.history || x.row.statusHistory;
+      if (Array.isArray(nested)) {
+        nested.forEach(function (h) {
+          var c = h && typeof h === 'object' ? flipStatusCodeOf_(h) : flipInt_(h, null);
+          if (c !== null) history.push(c);
+        });
+      }
+      var own = flipStatusCodeOf_(x.row);
+      if (own !== null) history.push(own);
+    });
+    var last = rows[rows.length - 1].row;
     out[id] = {
-      code: code,
-      text: flipText_(item.status_text || item.statusText || (item.status && item.status.text)),
+      code: flipStatusCodeOf_(last),
+      text: flipText_(last.status_text !== undefined ? last.status_text : last.statusText),
       history: history
     };
   });
@@ -896,14 +953,151 @@ function KL_FLIP_STATUS_RUN() {
   return summary;
 }
 
+/**
+ * Решение по одной строке Flip (чистая функция поверх state machine).
+ * lineEvents — события строки из ledger; info — {code, text, history};
+ * ctx — {mapIndex, priceIndex, now, watchDays}. priceIndex.qtyC обновляется
+ * для последовательных кредитов в одном запуске.
+ * Возвращает {events, dry, errors, notify, counters}.
+ */
+function flipPlanStatusLine_(lineEvents, info, ctx) {
+  var out = {events: [], dry: [], errors: [], notify: [],
+    counters: {waiting: 0, closed: 0, watching: 0, stockEvents: 0, manual: 0}};
+  var now = ctx.now;
+  var first = lineEvents[0];
+  var lineId = first.lineId;
+  var mode = flipLineMode_(lineEvents);
+  var watch = flipLineWatch_(lineEvents);
+  var state = klFoldLineState_(flipPlannerEvents_(lineEvents));
+  var decision = flipStatusDecision_(info, state.shippedQty > 0);
+  var line = {preorderId: lineId, orderId: first.orderId, lineId: lineId, sku: first.sku};
+  var tag = {preorderId: lineId, sku: first.sku, partnerCodes: flipText_(first.details && first.details.code)};
+  var label = 'код ' + info.code + ' «' + info.text + '» → ' + decision.action + ' (' + decision.reason + ')';
+  var debit = lineEvents.filter(function (e) { return e.eventType === FLIP.EVENT.C_DEBIT; })[0];
+  var d = (debit && debit.details) || {};
+  var stockLine = mode === 'MAPPED' || (mode === 'C' && Boolean(d.taken));
+  var close = function (reason) {
+    out.events.push(flipMarker_(FLIP.EVENT.CLOSED, line, first.sku, '1',
+      {status: info.code, mode: mode, decision: decision.action, reason: reason}, now));
+    out.counters.closed++;
+  };
+  var planReturn = function () {
+    var plan = klPlanLineSnapshot_(state, flipSnapshotFor_(line, 'RETURN', now, info.text), {source: FLIP.SOURCE});
+    if (plan.errors && plan.errors.length) {
+      out.errors.push(Object.assign({type: 'STATUS', details: 'planner: ' + plan.errors.join(', ') + '; ' + label}, tag));
+      return false;
+    }
+    plan.events.forEach(function (ev) {
+      ev.details = Object.assign({}, ev.details || {}, {flipStatus: info.code, flipStatusText: info.text});
+      out.events.push(klLedgerNormalizePlannedEvent_(ev, {}, now));
+    });
+    out.dry.push({action: mode + '_RETURN_PENDING', preorderId: lineId, sku: first.sku,
+      code: flipNormCode_(d.code), details: label + '; задача в _KASPI_RETURN_TASKS, +1 только после ручного подтверждения'});
+    return true;
+  };
+
+  if (decision.action === 'UNKNOWN') {
+    out.errors.push(Object.assign({type: 'STATUS', details: 'неизвестный код статуса: ' + label}, tag));
+    return out;
+  }
+
+  // Слежение после выполнения: ждём только 10 «Возвращен поставщику».
+  if (watch) {
+    if (decision.action === 'RETURN' && stockLine) {
+      if (planReturn()) close('RETURNED_AFTER_DONE');
+    } else {
+      out.counters.watching++;
+    }
+    return out;
+  }
+
+  if (decision.action === 'WAIT') { out.counters.waiting++; return out; }
+  if (decision.action === 'MANUAL') {
+    out.counters.manual++;
+    out.errors.push(Object.assign({type: 'STATUS', details: 'противоречие, разберите вручную: ' + label}, tag));
+    out.notify.push('STATUS ' + lineId + ': ' + label);
+    return out;
+  }
+
+  if (mode === 'REGISTERED' || mode === 'UNMAPPED') {
+    // Учтены вручную / не списывались: остаток не меняем никогда, только закрываем.
+    if (decision.action !== 'SHIP') {
+      close(mode);
+      out.dry.push({action: 'CLOSE_' + mode, preorderId: lineId, sku: first.sku, details: label});
+    }
+    return out;
+  }
+
+  if (mode === 'MAPPED' && decision.action !== 'RETURN') {
+    var plan = klPlanLineSnapshot_(state, flipSnapshotFor_(line, decision.action, now, info.text), {source: FLIP.SOURCE});
+    if (plan.errors && plan.errors.length) {
+      out.errors.push(Object.assign({type: 'STATUS', details: 'planner: ' + plan.errors.join(', ') + '; ' + label}, tag));
+      return out;
+    }
+    plan.events.forEach(function (ev) {
+      ev.details = Object.assign({}, ev.details || {}, {flipStatus: info.code, flipStatusText: info.text});
+      out.events.push(klLedgerNormalizePlannedEvent_(ev, {}, now));
+      if (ev.eventType === 'RELEASE') out.counters.stockEvents++;
+    });
+    out.dry.push({action: 'MAPPED_' + decision.action, preorderId: lineId, sku: first.sku,
+      details: label + '; события: ' + plan.events.map(function (e) { return e.eventType; }).join(',') + ' (' + plan.decision + ')'});
+  }
+
+  if (mode === 'C' && decision.action === 'RELEASE') {
+    var code = flipNormCode_(d.code);
+    var p = ctx.priceIndex.byCode[code];
+    if (!d.taken) {
+      out.dry.push({action: 'C_RELEASE_NOTHING', preorderId: lineId, code: code, details: label + '; при заказе C уже был 0'});
+    } else if (ctx.mapIndex.byCode[code]) {
+      out.counters.manual++;
+      out.errors.push(Object.assign({type: 'STATUS', details: 'отмена несвязанной продажи, но код уже активен в «Flip map»: +1 верните вручную в СКЛАД_НАЛИЧИЕ C (' + label + ')'}, tag));
+    } else if (p) {
+      out.events.push(flipMarker_(FLIP.EVENT.C_CREDIT, line, first.sku, '1',
+        {code: code, before: p.qtyC, after: p.qtyC + 1, taken: 1, row: p.row, reason: decision.reason}, now));
+      p.qtyC += 1;
+      out.counters.stockEvents++;
+      out.dry.push({action: 'WOULD_RETURN_C', preorderId: lineId, code: code, stockNow: p.qtyC - 1, stockWouldBe: p.qtyC, details: label});
+    }
+  }
+
+  if (decision.action === 'RETURN') {
+    if (stockLine) { if (planReturn()) close('RETURNED'); }
+    else close('RETURN_NOTHING_TAKEN');
+    return out;
+  }
+  if (decision.action === 'COMPLETE') {
+    if (stockLine) {
+      // 5/6/7 и 8 после отгрузки: книга у клиента или на складе Flip — следим за возвратом.
+      var until = now + Math.max(1, ctx.watchDays || 60) * 86400000;
+      out.events.push(flipMarker_(FLIP.EVENT.WATCH, line, first.sku, '1',
+        {status: info.code, until: until, reason: decision.reason}, now));
+      out.counters.watching++;
+      out.dry.push({action: 'WATCH_START', preorderId: lineId, sku: first.sku,
+        details: label + '; проверка раз в сутки до ' + new Date(until).toISOString().slice(0, 10)});
+    } else {
+      close('COMPLETE_NOTHING_TAKEN');
+    }
+    return out;
+  }
+  if (decision.action === 'RELEASE') close(decision.reason);
+  return out;
+}
+
+function flipLineWatch_(events) {
+  var w = (events || []).filter(function (e) { return flipText_(e.eventType).toUpperCase() === FLIP.EVENT.WATCH; })[0];
+  return w ? {until: Number(w.details && w.details.until) || 0} : null;
+}
+
 function flipStatusRunLocked_() {
   var started = Date.now();
   var deadline = started + FLIP.RUNTIME_MS;
   var dryRun = flipIsDryRun_();
   var props = flipProps_();
   var runId = 'status-' + Utilities.formatDate(new Date(), 'Asia/Almaty', 'yyyyMMdd-HHmmss');
+  var today = Utilities.formatDate(new Date(), 'Asia/Almaty', 'yyyy-MM-dd');
   var report = {errors: [], dry: [], notify: []};
-  var summary = {dryRun: dryRun, open: 0, checked: 0, waiting: 0, closed: 0, stockEvents: 0, manual: 0, errors: 0};
+  var summary = {dryRun: dryRun, open: 0, watched: 0, checked: 0, waiting: 0, watching: 0, closed: 0,
+    expired: 0, stockEvents: 0, manual: 0, errors: 0};
   try {
     var ledger = klLedgerReadIndex_();
     var lines = flipFlipLines_(ledger);
@@ -911,98 +1105,38 @@ function flipStatusRunLocked_() {
     var priceIndex = flipLoadPriceIndex_();
     var now = Date.now();
     var events = flipApplyPendingC_(lines, priceIndex, dryRun, now, report);
-    var open = Object.keys(lines).filter(function (id) { return !flipLineClosed_(lines[id]); });
-    summary.open = open.length;
-    var statuses = flipFetchStatuses_(open, deadline);
-    open.forEach(function (lineId) {
+    var watchDue = props.getProperty(FLIP.PROPS.WATCH_LAST_DAY) !== today;
+    var active = [], watched = [];
+    Object.keys(lines).forEach(function (id) {
+      var ev = lines[id];
+      if (flipLineClosed_(ev)) return;
+      var w = flipLineWatch_(ev);
+      if (!w) { active.push(id); return; }
+      if (w.until && now > w.until) {
+        events.push(flipMarker_(FLIP.EVENT.CLOSED, {preorderId: id, orderId: ev[0].orderId, lineId: id}, ev[0].sku, '1',
+          {reason: 'WATCH_EXPIRED'}, now));
+        summary.expired++;
+        return;
+      }
+      watched.push(id);
+    });
+    summary.open = active.length;
+    summary.watched = watched.length;
+    var ids = active.concat(watchDue ? watched : []);
+    var statuses = flipFetchStatuses_(ids, deadline);
+    var ctx = {mapIndex: mapIndex, priceIndex: priceIndex, now: now, watchDays: FLIP.WATCH_DAYS};
+    ids.forEach(function (lineId) {
       var info = statuses[lineId];
       if (!info) return;
       summary.checked++;
-      var lineEvents = lines[lineId];
-      var first = lineEvents[0];
-      var mode = flipLineMode_(lineEvents);
-      var plannerEvents = flipPlannerEvents_(lineEvents);
-      var state = klFoldLineState_(plannerEvents);
-      var decision = flipStatusDecision_(info, state.shippedQty > 0);
-      var line = {preorderId: lineId, orderId: first.orderId, lineId: lineId, sku: first.sku};
-      var tag = {preorderId: lineId, sku: first.sku, partnerCodes: flipText_(first.details && first.details.code)};
-      var label = 'код ' + info.code + ' «' + info.text + '» → ' + decision.action + ' (' + decision.reason + ')';
-
-      if (decision.action === 'WAIT') { summary.waiting++; return; }
-      if (decision.action === 'UNKNOWN') {
-        report.errors.push(Object.assign({type: 'STATUS', details: 'неизвестный код статуса: ' + label}, tag));
-        return;
-      }
-      if (decision.action === 'MANUAL') {
-        summary.manual++;
-        report.errors.push(Object.assign({type: 'STATUS', details: 'противоречие, разберите вручную: ' + label}, tag));
-        report.notify.push('STATUS ' + lineId + ': ' + label);
-        return;
-      }
-
-      var terminal = decision.action !== 'SHIP';
-      if (mode === 'REGISTERED' || mode === 'UNMAPPED') {
-        // Учтены вручную / не списывались: остаток не меняем никогда, только закрываем.
-        if (terminal) {
-          events.push(flipMarker_(FLIP.EVENT.CLOSED, line, first.sku, '1', {status: info.code, mode: mode, decision: decision.action}, now));
-          summary.closed++;
-          report.dry.push({action: 'CLOSE_' + mode, preorderId: lineId, sku: first.sku, details: label});
-        }
-        return;
-      }
-
-      if (mode === 'MAPPED') {
-        var plan = klPlanLineSnapshot_(state, flipSnapshotFor_(line, decision.action, now, info.text), {source: FLIP.SOURCE});
-        if (plan.errors && plan.errors.length) {
-          report.errors.push(Object.assign({type: 'STATUS', details: 'planner: ' + plan.errors.join(', ') + '; ' + label}, tag));
-          return;
-        }
-        plan.events.forEach(function (ev) {
-          ev.details = Object.assign({}, ev.details || {}, {flipStatus: info.code, flipStatusText: info.text});
-          events.push(klLedgerNormalizePlannedEvent_(ev, {}, now));
-          if (ev.eventType === 'RELEASE') summary.stockEvents++;
-        });
-        report.dry.push({action: 'MAPPED_' + decision.action, preorderId: lineId, sku: first.sku,
-          details: label + '; события: ' + plan.events.map(function (e) { return e.eventType; }).join(',') + ' (' + plan.decision + ')'});
-        if (terminal) {
-          events.push(flipMarker_(FLIP.EVENT.CLOSED, line, first.sku, '1', {status: info.code, decision: decision.action}, now));
-          summary.closed++;
-        }
-        return;
-      }
-
-      if (mode === 'C') {
-        var debit = lineEvents.filter(function (e) { return e.eventType === FLIP.EVENT.C_DEBIT; })[0];
-        var d = (debit && debit.details) || {};
-        var code = flipNormCode_(d.code);
-        var p = priceIndex.byCode[code];
-        if (decision.action === 'RELEASE') {
-          if (!d.taken) {
-            report.dry.push({action: 'C_RELEASE_NOTHING', preorderId: lineId, code: code, details: label + '; при заказе C уже был 0'});
-          } else if (mapIndex.byCode[code]) {
-            summary.manual++;
-            report.errors.push(Object.assign({type: 'STATUS', details: 'отмена несвязанной продажи, но код уже активен в «Flip map»: +1 верните вручную в СКЛАД_НАЛИЧИЕ C (' + label + ')'}, tag));
-          } else if (p) {
-            events.push(flipMarker_(FLIP.EVENT.C_CREDIT, line, first.sku, '1',
-              {code: code, before: p.qtyC, after: p.qtyC + 1, taken: 1, row: p.row, reason: decision.reason}, now));
-            p.qtyC += 1;
-            summary.stockEvents++;
-            report.dry.push({action: 'WOULD_RETURN_C', preorderId: lineId, code: code, stockNow: p.qtyC - 1, stockWouldBe: p.qtyC, details: label});
-          }
-        }
-        if (decision.action === 'RETURN' && d.taken) {
-          // Возврат после доставки: задача в _KASPI_RETURN_TASKS через planner (RETURN_PENDING).
-          var retPlan = klPlanLineSnapshot_(state, flipSnapshotFor_(line, 'RETURN', now, info.text), {source: FLIP.SOURCE});
-          retPlan.events.forEach(function (ev) { events.push(klLedgerNormalizePlannedEvent_(ev, {}, now)); });
-          report.dry.push({action: 'C_RETURN_PENDING', preorderId: lineId, code: code,
-            details: label + '; ждёт подтверждения в _KASPI_RETURN_TASKS, затем +1 в C'});
-        }
-        if (terminal) {
-          events.push(flipMarker_(FLIP.EVENT.CLOSED, line, first.sku, '1', {status: info.code, decision: decision.action}, now));
-          summary.closed++;
-        }
-      }
+      var r = flipPlanStatusLine_(lines[lineId], info, ctx);
+      events = events.concat(r.events);
+      report.dry = report.dry.concat(r.dry);
+      report.errors = report.errors.concat(r.errors);
+      report.notify = report.notify.concat(r.notify);
+      Object.keys(r.counters).forEach(function (k) { summary[k] += r.counters[k]; });
     });
+    if (watchDue && watched.length) summary.watchChecked = true;
 
     // Подтверждённый вручную возврат несвязанного товара → +1 в C «Прайс Flip».
     Object.keys(lines).forEach(function (lineId) {
@@ -1029,6 +1163,7 @@ function flipStatusRunLocked_() {
       if (applied.length) klLedgerAppendBatch_(applied, false);
     }
     if (!dryRun && typeof klSyncReturnTasks_ === 'function') klSyncReturnTasks_(false);
+    if (watchDue) props.setProperty(FLIP.PROPS.WATCH_LAST_DAY, today);
   } catch (error) {
     report.errors.push({type: 'API', details: flipText_(error && error.message)});
     summary.fatal = flipText_(error && error.message);
@@ -1313,13 +1448,37 @@ function FLIP_SELF_TEST() {
   flipAssert_(tp.results.some(function (r) { return r.row === 7 && r.action === 'ERROR'; }), 'нет факта');
   flipAssert_(!tp.results.some(function (r) { return r.row === 8; }), 'без флажка не трогаем');
 
-  var parsed = flipParseStatusResponse_({data: [{preorderId: 777, status_code: '9', status_text: 'Отменен поставщиком',
-    history: [{status_code: '1'}, {status_code: '9'}]}, {preorderId: 778}]});
-  flipAssert_(parsed['777'].code === 9 && parsed['777'].history.join() === '1,9' && parsed['778'].code === null, 'statusGoods');
-  var page = flipParseOrdersPage_({data: [{preorderId: 1, partnerCodes: ['000033', ' 0000002 ']}], meta: {pagination: {pages: 3}}});
-  flipAssert_(page.pages === 3 && page.rows[0].partnerCodes.join() === '000033,0000002', 'GET /orders');
+  // Реальный формат statusGoods: idGood и status_code строками; иногда без кода.
+  var parsed = flipParseStatusResponse_({data: [
+    {idGood: '777', status_code: '1', status_text: 'Ожидает подтверждения поставщиком'},
+    {idGood: '777', status_code: '9', status_text: 'Отменен поставщиком'},
+    {idGood: '778'},
+    {idGood: '779', status_code: '6', status_text: 'Выполнен', history: [{status_code: '2'}, {status_code: '3'}]}
+  ]});
+  flipAssert_(parsed['777'].code === 9 && parsed['777'].history.join() === '1,9', 'statusGoods: несколько строк на idGood');
+  flipAssert_(parsed['778'].code === null, 'statusGoods: без status_code → неизвестен');
+  flipAssert_(parsed['779'].code === 6 && parsed['779'].history.join() === '2,3,6', 'statusGoods: вложенная history');
+  flipAssert_(flipStatusDecision_(parsed['778'], false).action === 'WAIT', 'неизвестный статус → ждать');
+  // Реальный формат GET /orders: data[].items[], meta[0].pagination[0], числа строками.
+  var page = flipParseOrdersPage_({
+    data: [
+      {groupId: 'G1', groupStoreName: 'Склад 1', items: [
+        {preorderId: 101, produceId: 5, article: 'A1', price: '1532', partnerCodes: ['000033', ' 0000002 ']},
+        {preorderId: '102', partnerCodes: ['OPTBOOK041']}
+      ]},
+      {groupId: 'G2', items: []}
+    ],
+    meta: [{pagination: [{total: '2', limit: '100', pages: '3', currentPage: '1'}]}]
+  });
+  flipAssert_(page.pages === 3 && page.currentPage === 1 && page.rows.length === 2, 'GET /orders: пагинация в массивах');
+  flipAssert_(page.rows[0].preorderId === '101' && page.rows[0].groupId === 'G1' &&
+    page.rows[0].partnerCodes.join() === '000033,0000002', 'GET /orders: единицы из items');
+  flipAssert_(flipParseOrdersPage_({data: [], meta: [{pagination: [{pages: '0'}]}]}).pages === 1, 'пустой список');
   var threw = false;
   try { flipParseOrdersPage_({error: 'bad limit'}); } catch (e) { threw = true; }
   flipAssert_(threw, 'ошибка с HTTP 200');
+  threw = false;
+  try { flipParseStatusResponse_({errors: ['goods: too many']}); } catch (e) { threw = true; }
+  flipAssert_(threw, 'statusGoods: ошибка с HTTP 200');
   return 'OK: FLIP_SELF_TEST';
 }
