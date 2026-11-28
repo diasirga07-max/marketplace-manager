@@ -8,7 +8,8 @@
 //   • DRY_RUN is ON by default: opens the chat, checks it, logs what it would send, sends nothing.
 //     Test requests from the site («Отправить тест») are sent for real.
 //   • 20–60 s random pause between orders, ≤ 30 real messages per rolling hour
-//   • nothing between 22:00 and 9:00 Asia/Almaty (the queue waits for the morning)
+//   • no automatic sending between 22:00 and 9:00 Asia/Almaty (the queue waits for the morning);
+//     only a test request confirmed on the site («Отправить тест») is sent at night
 //   • duplicates: server status (sent/sending) + this local list (chrome.storage.local) — an order
 //     in either one is never sent again. «sending» is written BEFORE the text is typed.
 //   • the chat already contains our productreview link → «пропущено»
@@ -174,13 +175,19 @@ async function gbrCycleInner(reason) {
   try {
     await gbrFlushOutbox(cfg);
     await chrome.storage.local.set({ gbReviewsLastCycleAt: Date.now() });
-    if (gbrQuiet()) {
-      log('Ночь по Алматы (22:00–9:00): отправка отложена до утра');
-      await gbrHeartbeat(cfg, { cycle: 'end', ok: true, log: await flushLog() });
-      return { ok: true, quiet: true };
-    }
     const queue = await gbrApi(cfg, 'queue', { params: { dryRun: cfg.dryRun ? '1' : '0' } });
-    const items = Array.isArray(queue.items) ? queue.items : [];
+    let items = Array.isArray(queue.items) ? queue.items : [];
+    if (gbrQuiet()) {
+      // Night: only «Отправить тест» (confirmed on the site) may go out; automatic sending waits for 9:00.
+      const waiting = items.filter((item) => !item.test).length;
+      items = items.filter((item) => item.test);
+      if (!items.length) {
+        log(`Ночь по Алматы (22:00–9:00): отправка отложена до утра${waiting ? ` (в очереди ${waiting})` : ''}`);
+        await gbrHeartbeat(cfg, { cycle: 'end', ok: true, log: await flushLog() });
+        return { ok: true, quiet: true };
+      }
+      log(`Ночь по Алматы: отправляю только тест (${items.length}), остальное утром`);
+    }
     if (!items.length) {
       if (reason !== 'alarm') log(`Очередь пуста${queue.autoSend ? '' : ' (автоотправка выключена)'}`);
       await gbrHeartbeat(cfg, { cycle: 'end', ok: true, log: await flushLog() });
@@ -205,7 +212,7 @@ async function gbrCycleInner(reason) {
     for (const item of items) {
       const code = String(item.code);
       const real = !cfg.dryRun || item.test;
-      if (gbrQuiet()) { log('Наступила ночь — остальное утром'); break; }
+      if (gbrQuiet() && !item.test) { log(`${item.code}: наступила ночь — утром`); continue; }
 
       const local = cfg.local[code];
       if (local && (local.status === 'sent' || local.status === 'sending')) {

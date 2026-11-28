@@ -117,7 +117,7 @@ function settingsBlock(d){
   return `<div class="gr-card">
     <label class="gr-switch"><input type="checkbox" data-act="auto" ${s.autoSend?'checked':''} ${state.busy?'disabled':''}> Автоотправка ${s.autoSend?'включена':'выключена'}</label>
     <div class="gr-note">Когда автоотправка включена, робот сам пишет каждому покупателю после выдачи заказа: раз в 20 минут, с паузой 20–60 секунд, не больше 30 сообщений в час, кроме ночи 22:00–9:00 по Алматы.
-    Пока в расширении включён DRY_RUN, робот только проверяет чаты и ничего не отправляет. «Отправить тест» отправляет по-настоящему.</div>
+    Пока в расширении включён DRY_RUN, робот только проверяет чаты и ничего не отправляет. «Отправить тест» отправляет по-настоящему, в том числе ночью.</div>
     <div style="margin-top:10px"><button class="gr-btn" data-act="tpl-toggle">${state.showTemplate?'Скрыть шаблон':'✏️ Шаблон сообщения'}</button></div>
     ${state.showTemplate?`<div style="margin-top:10px">
       <textarea class="gr-tpl" id="grTpl">${esc(s.template||'')}</textarea>
@@ -233,12 +233,12 @@ async function onClick(e){
   }
   if(act==='test'){
     const row=(state.data&&state.data.rows||[]).find(r=>r.code===state.selected);if(!row)return;
-    if(!confirm(`Отправить настоящее сообщение покупателю ${row.firstName||''} по заказу ${row.code}?\n\nТест отправляется даже при включённом DRY_RUN. Ночью (22:00–9:00) он подождёт до утра.`))return;
+    if(!confirm(`Отправить настоящее сообщение покупателю ${row.firstName||''} по заказу ${row.code}?\n\nТест отправляется сразу: даже при включённом DRY_RUN и даже ночью (22:00–9:00). Автоотправка ночью по-прежнему не работает.`))return;
     state.busy='test';render();
     try{
       await api('test',{body:{code:row.code}});
       notice(`Тест по заказу ${row.code} поставлен в очередь. ${extVersion()?'Расширение запускает проверку…':'Робот возьмёт его в течение 20 минут.'}`,'ok');
-      if(extVersion())runRobotNow().then(r=>{notice(r.ok?`Робот закончил: обработано ${r.processed||0}, отправлено ${r.sent||0}${r.quiet?' (ночь — тест отложен до утра)':''}`:`Робот: ${r.error||'ошибка'}`,r.ok?'ok':'err');load()});
+      if(extVersion())runRobotNow().then(r=>{notice(r.ok?`Робот закончил: обработано ${r.processed||0}, отправлено ${r.sent||0}`:`Робот: ${r.error||'ошибка'}`,r.ok?'ok':'err');load()});
     }catch(e2){notice(e2.message,'err')}
     finally{state.busy='';await load()}
   }
