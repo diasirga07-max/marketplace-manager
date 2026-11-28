@@ -258,7 +258,7 @@
     if(!h.includes('gbScannerResponsive'))throw new Error('base build not ready');
     const unpackMarker="let h=await new Response(new Blob([b]).stream().pipeThrough(new DecompressionStream('gzip'))).text();";
     if(!h.includes(unpackMarker))throw new Error('base API patch point not found');
-    const apiPatch="h=h.replace(/const API_BASE='[^']*\\/api\\/data';/,\"const API_BASE='/api/data';\");if(!h.includes(\"const API_BASE='/api/data';\"))throw new Error('same-origin API patch failed');h=h.replace('</head>',\"<script src='/gb-api-guard.js?v=20261018-1'><\\/script></head>\");if(!h.includes('/gb-api-guard.js?v=20261018-1'))throw new Error('same-origin API guard injection failed');";
+    const apiPatch="h=h.replace(/const API_BASE='[^']*\\/api\\/data';/,\"const API_BASE='/api/data';\");if(!h.includes(\"const API_BASE='/api/data';\"))throw new Error('same-origin API patch failed');h=h.replace('</head>',\"<script src='/gb-api-guard.js?v=20261129-1'><\\/script></head>\");if(!h.includes('/gb-api-guard.js?v=20261129-1'))throw new Error('same-origin API guard injection failed');";
     h=h.replace(unpackMarker,unpackMarker+apiPatch);
     const marker='  gbLoadKaspiAmounts();';
     if(!h.includes(marker))throw new Error('addon injection point not found');
