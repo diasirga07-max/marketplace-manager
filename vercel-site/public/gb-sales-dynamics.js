@@ -9,6 +9,10 @@ const PRESETS=[['today','Сегодня'],['yesterday','Вчера'],['7d','7 д
 const WAREHOUSES=[['all','Все склады'],['Курдай','Курдай'],['WB','WB'],['Алматы','Алматы']];
 const TABS=[['overview','Обзор'],['pnl','P&L'],['expenses','Расходы'],['settings','Настройки']];
 const C={s1:'#2a78d6',s2:'#eb6834',s3:'#1baf7a',s4:'#eda100',good:'#067647',bad:'#b42318',grid:'#eaecf0',axis:'#667085',ink:'#101828'};
+// Visual palette follows the GRANTS BOOK design system (light/dark) when it is loaded.
+function gbThemeColors(cfg){if(!window.GBTheme)return;const prev=Object.assign({},C);Object.assign(C,window.GBTheme.chart());if(cfg)for(const s of cfg.series){for(const k in prev){if(prev[k]===s.color&&C[k]){s.color=C[k];break}}}}
+function gbAlpha(hex,a){const m=/^#([0-9a-f]{6})$/i.exec(hex||'');if(!m)return 'rgba(0,122,255,'+a+')';const n=parseInt(m[1],16);return 'rgba('+(n>>16)+','+(n>>8&255)+','+(n&255)+','+a+')'}
+gbThemeColors();
 
 const state={preset:'month',from:'',to:'',warehouse:'all',category:'',sku:'',tab:'overview',data:null,settings:null,expenses:[],seq:0,retry:0,overflow:'',open:false};
 let retryTimer=null,resizeTimer=null;
@@ -329,6 +333,7 @@ function drawChart(canvas,cfg,hover){
   const rect=canvas.getBoundingClientRect(),dpr=Math.max(1,window.devicePixelRatio||1);
   canvas.width=Math.max(1,Math.round(rect.width*dpr));canvas.height=Math.max(1,Math.round(rect.height*dpr));
   const ctx=canvas.getContext('2d');ctx.setTransform(dpr,0,0,dpr,0,0);const W=rect.width,H=rect.height;ctx.clearRect(0,0,W,H);
+  gbThemeColors(cfg);
   const n=cfg.labels.length;if(!n)return;
   const stack=cfg.type==='stack';
   let max=0,min=0;
@@ -342,14 +347,15 @@ function drawChart(canvas,cfg,hover){
   cfg.geo={left,step,xOf};
   ctx.font='11px Inter,Arial,sans-serif';ctx.textAlign='right';ctx.fillStyle=C.axis;ctx.strokeStyle=C.grid;ctx.lineWidth=1;
   for(let k=0;k<=4;k++){const v=min+(max-min)*k/4,y=yOf(v);ctx.beginPath();ctx.moveTo(left,Math.round(y)+.5);ctx.lineTo(W-right,Math.round(y)+.5);ctx.stroke();ctx.fillText(short(v),left-8,y+4)}
-  if(min<0){ctx.strokeStyle='#98a2b3';ctx.beginPath();ctx.moveTo(left,yOf(0));ctx.lineTo(W-right,yOf(0));ctx.stroke()}
+  if(min<0){ctx.strokeStyle=C.zero||'#98a2b3';ctx.beginPath();ctx.moveTo(left,yOf(0));ctx.lineTo(W-right,yOf(0));ctx.stroke()}
   ctx.textAlign='center';ctx.fillStyle=C.axis;
   const every=Math.max(1,Math.ceil(n/Math.max(2,Math.floor(pw/64))));
   for(let i=0;i<n;i++)if(i%every===0||i===n-1&&n<=40)ctx.fillText(String(cfg.labels[i]).split('–')[0],xOf(i),H-8);
-  if(hover>=0){ctx.fillStyle='rgba(16,24,40,.05)';const hw=cfg.type==='line'?Math.max(12,step):step;ctx.fillRect(xOf(hover)-hw/2,top,hw,ph)}
+  if(hover>=0){ctx.fillStyle=C.hover||'rgba(16,24,40,.05)';const hw=cfg.type==='line'?Math.max(12,step):step;ctx.fillRect(xOf(hover)-hw/2,top,hw,ph)}
   if(cfg.type==='line'){
-    for(const s of cfg.series){ctx.strokeStyle=s.color;ctx.lineWidth=2;ctx.lineJoin='round';ctx.beginPath();s.values.forEach((v,i)=>{const x=xOf(i),y=yOf(v||0);i?ctx.lineTo(x,y):ctx.moveTo(x,y)});ctx.stroke();
-      if(n<=40||hover>=0)s.values.forEach((v,i)=>{if(n>40&&i!==hover)return;ctx.fillStyle='#fff';ctx.beginPath();ctx.arc(xOf(i),yOf(v||0),i===hover?5:3,0,Math.PI*2);ctx.fill();ctx.fillStyle=s.color;ctx.beginPath();ctx.arc(xOf(i),yOf(v||0),i===hover?4:2,0,Math.PI*2);ctx.fill()})}
+    if(cfg.series.length<=3&&n>1)for(const s of cfg.series){const g=ctx.createLinearGradient(0,top,0,top+ph);g.addColorStop(0,gbAlpha(s.color,cfg.series.length>1?.10:.18));g.addColorStop(1,gbAlpha(s.color,0));ctx.fillStyle=g;ctx.beginPath();s.values.forEach((v,i)=>{const x=xOf(i),y=yOf(v||0);i?ctx.lineTo(x,y):ctx.moveTo(x,y)});ctx.lineTo(xOf(n-1),yOf(Math.max(min,0)));ctx.lineTo(xOf(0),yOf(Math.max(min,0)));ctx.closePath();ctx.fill()}
+    for(const s of cfg.series){ctx.strokeStyle=s.color;ctx.lineWidth=2.25;ctx.lineJoin='round';ctx.lineCap='round';ctx.beginPath();s.values.forEach((v,i)=>{const x=xOf(i),y=yOf(v||0);i?ctx.lineTo(x,y):ctx.moveTo(x,y)});ctx.stroke();
+      if(n<=40||hover>=0)s.values.forEach((v,i)=>{if(n>40&&i!==hover)return;ctx.fillStyle=C.dot||'#fff';ctx.beginPath();ctx.arc(xOf(i),yOf(v||0),i===hover?5:3,0,Math.PI*2);ctx.fill();ctx.fillStyle=s.color;ctx.beginPath();ctx.arc(xOf(i),yOf(v||0),i===hover?4:2,0,Math.PI*2);ctx.fill()})}
   }else{
     const bw=Math.max(2,Math.min(42,step-2));
     for(let i=0;i<n;i++){let base=0;cfg.series.forEach((s,si)=>{const v=Math.max(0,s.values[i]||0);if(!v)return;const y0=yOf(base),y1=yOf(base+v),h=Math.max(1,y0-y1-(si?2:0));ctx.fillStyle=s.color;const x=xOf(i)-bw/2,top2=y1;const r=Math.min(4,bw/2,h);const isTop=si===cfg.series.length-1||cfg.series.slice(si+1).every(t=>!(t.values[i]>0));ctx.beginPath();if(isTop&&ctx.roundRect)ctx.roundRect(x,top2,bw,h,[r,r,0,0]);else ctx.rect(x,top2,bw,h);ctx.fill();base+=v})}
