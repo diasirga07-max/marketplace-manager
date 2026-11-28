@@ -60,7 +60,7 @@
     if (!head || document.getElementById('gbKaspiExtStatus')) return;
     const badge = document.createElement('span');
     badge.id = 'gbKaspiExtStatus';
-    badge.textContent = '🧩 GRANTS BOOK расширение 1.4.6 подключено';
+    badge.textContent = '🧩 GRANTS BOOK расширение ' + chrome.runtime.getManifest().version + ' подключено';
     badge.style.cssText = 'display:inline-flex;align-items:center;padding:8px 10px;border-radius:999px;background:#ecfdf3;color:#027a48;font:800 12px Inter,Arial,sans-serif;border:1px solid #abefc6;';
     const close = document.getElementById('pdclose');
     head.insertBefore(badge, close || null);
@@ -122,4 +122,37 @@
       }
     });
   }, true);
+  // ---------- «Отзывы»: связь сайта с роботом ----------
+  // Only on the GRANTS BOOK site itself (the manifest also matches other *.vercel.app hosts).
+  const GB_SITE = /^grants-book-kaspi-assistant(?:-[a-z0-9-]+)?\.vercel\.app$/i.test(location.hostname);
+  if (GB_SITE) {
+    const shareConfig = () => {
+      let accessCode = '';
+      try { accessCode = localStorage.getItem('gb_access_code') || ''; } catch (_) {}
+      try { chrome.runtime.sendMessage({ type: 'REVIEWS_SITE_CONFIG', origin: location.origin, accessCode }, () => void chrome.runtime.lastError); } catch (_) {}
+    };
+    // The site page is rebuilt with document.write (which drops event listeners), so the channel
+    // is a 1-second poll of attributes on <html>; timers survive the rewrite.
+    // gb-reviews.js sets data-gb-reviews-run="<id>" → robot checks the queue now → result in data-gb-reviews-result.
+    let lastRun = '';
+    let lastCode = null;
+    setInterval(() => {
+      let code = '';
+      try { code = localStorage.getItem('gb_access_code') || ''; } catch (_) {}
+      if (code !== lastCode) { lastCode = code; shareConfig(); } // the code is often entered after the page loads
+      const root = document.documentElement;
+      if (!root) return;
+      const version = chrome.runtime.getManifest().version;
+      if (root.getAttribute('data-gb-extension') !== version) root.setAttribute('data-gb-extension', version);
+      const run = root.getAttribute('data-gb-reviews-run') || '';
+      if (!run || run === lastRun) return;
+      lastRun = run;
+      shareConfig();
+      chrome.runtime.sendMessage({ type: 'REVIEWS_RUN_NOW' }, (result) => {
+        const error = chrome.runtime.lastError;
+        const payload = error ? { ok: false, error: error.message } : (result || { ok: false });
+        document.documentElement.setAttribute('data-gb-reviews-result', JSON.stringify({ id: run, ...payload }));
+      });
+    }, 1000);
+  }
 })();

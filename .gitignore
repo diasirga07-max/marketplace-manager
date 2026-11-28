@@ -4,3 +4,14 @@ node_modules
 .env.local
 *.log
 .DS_Store
+
+# Secrets and sessions: never commit
+.env.*
+!.env.example
+*.pem
+*cookies*.json
+*storage-state*.json
+# «Снять структуру чата» files (contain buyer data from the chat)
+grants-book-chat/
+chat-*.html
+chat-*.png

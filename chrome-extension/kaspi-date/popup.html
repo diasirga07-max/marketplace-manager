@@ -1,0 +1,68 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<title>GRANTS BOOK</title>
+<style>
+  body{margin:0;width:360px;font:13px/1.4 Inter,Arial,sans-serif;color:#101828;background:#fff}
+  header{padding:12px 14px;border-bottom:1px solid #e4e7ec;display:flex;align-items:center;gap:8px}
+  header b{font-size:15px}
+  .ver{margin-left:auto;color:#667085;font-size:11px}
+  section{padding:10px 14px;border-bottom:1px solid #f2f4f7}
+  h2{font-size:12px;margin:0 0 6px;color:#475467;text-transform:uppercase;letter-spacing:.03em}
+  .row{display:flex;justify-content:space-between;gap:8px;margin:2px 0}
+  .row span:first-child{color:#667085}
+  .pill{display:inline-block;padding:1px 8px;border-radius:999px;font-weight:700;font-size:12px}
+  .ok{background:#ecfdf3;color:#027a48}.warn{background:#fffaeb;color:#b54708}.err{background:#fef3f2;color:#b42318}
+  button{width:100%;margin-top:6px;padding:8px 10px;border-radius:9px;border:1px solid #d0d5dd;background:#fff;font-weight:700;cursor:pointer}
+  button.dark{background:#111;color:#fff;border-color:#111}
+  button:disabled{opacity:.5;cursor:default}
+  label.switch{display:flex;gap:8px;align-items:center;font-weight:700;cursor:pointer}
+  input[type=text],input[type=password]{width:100%;box-sizing:border-box;padding:6px 8px;border:1px solid #d0d5dd;border-radius:8px;margin-top:4px}
+  .hint{color:#667085;font-size:11px;margin-top:4px}
+  #msg{white-space:pre-wrap;font-size:12px;margin-top:6px}
+  #log{max-height:150px;overflow:auto;font:11px/1.35 ui-monospace,monospace;background:#f9fafb;border-radius:8px;padding:6px;white-space:pre-wrap}
+  details summary{cursor:pointer;color:#475467;font-weight:700}
+</style>
+</head>
+<body>
+<header><b>GRANTS BOOK</b><span>· Отзывы Kaspi</span><span class="ver" id="ver"></span></header>
+
+<section>
+  <h2>Робот отзывов</h2>
+  <div class="row"><span>Режим</span><span id="mode">—</span></div>
+  <div class="row"><span>Кабинет Kaspi</span><span id="kaspi">—</span></div>
+  <div class="row"><span>Последняя проверка</span><span id="last">—</span></div>
+  <div class="row"><span>Отправлено за час</span><span id="hour">—</span></div>
+  <div class="row"><span>Сайт</span><span id="site">—</span></div>
+  <label class="switch" style="margin-top:8px"><input type="checkbox" id="dry"> DRY_RUN — только проверять, не отправлять</label>
+  <div class="hint">Пока DRY_RUN включён, робот открывает чаты и пишет в журнал, что отправил бы. «Отправить тест» с сайта отправляет по-настоящему, в том числе ночью.</div>
+  <button id="run" class="dark">Проверить очередь сейчас</button>
+</section>
+
+<section>
+  <h2>Снять структуру чата</h2>
+  <div class="hint">Откройте в этой вкладке kaspi.kz/mc чат с покупателем по любому заказу, затем нажмите кнопку. В «Загрузки» сохранятся HTML, скриншот и JSON. В файлах есть данные покупателя этого чата — передавайте их только разработчику.</div>
+  <button id="snap">📸 Снять структуру чата</button>
+</section>
+
+<section>
+  <h2>Прочее</h2>
+  <button id="wb">Обновить WB цены</button>
+  <details style="margin-top:8px">
+    <summary>Код доступа и адрес сайта</summary>
+    <div class="hint">Обычно заполняются сами, когда вы открываете сайт GRANTS BOOK в этом Chrome.</div>
+    <input type="text" id="origin" placeholder="https://grants-book-kaspi-assistant.vercel.app">
+    <input type="password" id="code" placeholder="Код доступа GRANTS BOOK">
+    <button id="save">Сохранить</button>
+  </details>
+</section>
+
+<section>
+  <div id="msg"></div>
+  <h2>Журнал</h2>
+  <div id="log">—</div>
+</section>
+<script src="popup.js"></script>
+</body>
+</html>
