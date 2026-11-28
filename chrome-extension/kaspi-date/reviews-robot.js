@@ -1,0 +1,380 @@
+'use strict';
+// GRANTS BOOK · «Отзывы»: robot that sends «спасибо за покупку, оставьте отзыв» into the Kaspi chat.
+// Loaded by background.js (importScripts). Works in a background tab of kaspi.kz/mc with the
+// seller session already open in this Chrome — no login or password is stored anywhere.
+//
+// Rules:
+//   • every 20 min: take the queue from the site (GET /api/reviews?op=queue)
+//   • DRY_RUN is ON by default: opens the chat, checks it, logs what it would send, sends nothing.
+//     Test requests from the site («Отправить тест») are sent for real.
+//   • 20–60 s random pause between orders, ≤ 30 real messages per rolling hour
+//   • nothing between 22:00 and 9:00 Asia/Almaty (the queue waits for the morning)
+//   • duplicates: server status (sent/sending) + this local list (chrome.storage.local) — an order
+//     in either one is never sent again. «sending» is written BEFORE the text is typed.
+//   • the chat already contains our productreview link → «пропущено»
+//   • the robot never answers buyer messages: one message per order and nothing else.
+
+const GBR = {
+  VERSION: chrome.runtime.getManifest().version,
+  DEFAULT_ORIGIN: 'https://grants-book-kaspi-assistant.vercel.app',
+  CYCLE_ALARM: 'gb-reviews-cycle',
+  HEARTBEAT_ALARM: 'gb-reviews-heartbeat',
+  CYCLE_MINUTES: 20,
+  HEARTBEAT_MINUTES: 5,
+  PAUSE_MIN_MS: 20_000,
+  PAUSE_MAX_MS: 60_000,
+  HOURLY_LIMIT: 30,
+  QUIET_FROM: 22,
+  QUIET_TO: 9,
+  ORDER_URL: 'https://kaspi.kz/mc/#/orders/{code}',
+  HOME_URL: 'https://kaspi.kz/mc/',
+  LOCK_MS: 45 * 60_000,
+};
+
+let gbrRunning = null;
+
+const gbrSleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+// Long waits keep the MV3 service worker alive (an extension API call every 15 s).
+async function gbrWait(ms) {
+  const end = Date.now() + ms;
+  while (Date.now() < end) {
+    await gbrSleep(Math.min(15_000, Math.max(0, end - Date.now())));
+    try { await chrome.runtime.getPlatformInfo(); } catch (_) { /* ignore */ }
+  }
+}
+
+function gbrAlmatyHour(date = new Date()) {
+  return Number(new Intl.DateTimeFormat('en-GB', { timeZone: 'Asia/Almaty', hour: '2-digit', hourCycle: 'h23' }).format(date));
+}
+
+function gbrQuiet(date = new Date()) {
+  const h = gbrAlmatyHour(date);
+  return h >= GBR.QUIET_FROM || h < GBR.QUIET_TO;
+}
+
+function gbrStamp() {
+  return new Date().toLocaleString('ru-RU', { timeZone: 'Asia/Almaty', day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit' });
+}
+
+async function gbrConfig() {
+  const s = await chrome.storage.local.get([
+    'gbSiteOrigin', 'gbAccessCode', 'gbReviewsDryRun', 'gbReviewsLocal', 'gbReviewsSendTimes',
+    'gbReviewsSelectors', 'gbReviewsOutbox', 'gbReviewsKaspi',
+  ]);
+  const hourAgo = Date.now() - 3_600_000;
+  return {
+    origin: String(s.gbSiteOrigin || GBR.DEFAULT_ORIGIN).replace(/\/$/, ''),
+    accessCode: String(s.gbAccessCode || ''),
+    dryRun: s.gbReviewsDryRun !== false, // DRY_RUN unless explicitly switched off
+    local: s.gbReviewsLocal && typeof s.gbReviewsLocal === 'object' ? s.gbReviewsLocal : {},
+    sendTimes: (Array.isArray(s.gbReviewsSendTimes) ? s.gbReviewsSendTimes : []).filter((t) => t > hourAgo),
+    selectors: s.gbReviewsSelectors && typeof s.gbReviewsSelectors === 'object' ? s.gbReviewsSelectors : {},
+    outbox: Array.isArray(s.gbReviewsOutbox) ? s.gbReviewsOutbox : [],
+    kaspi: s.gbReviewsKaspi || 'unknown',
+  };
+}
+
+async function gbrLogLocal(lines) {
+  if (!lines.length) return;
+  const s = await chrome.storage.local.get(['gbReviewsLog']);
+  const log = [...(Array.isArray(s.gbReviewsLog) ? s.gbReviewsLog : []), ...lines].slice(-200);
+  await chrome.storage.local.set({ gbReviewsLog: log });
+}
+
+async function gbrApi(cfg, op, { method = 'GET', body, params = {} } = {}) {
+  const q = new URLSearchParams({ module: 'reviews', op, ...params, t: String(Date.now()) });
+  const headers = { accept: 'application/json' };
+  if (cfg.accessCode) headers['X-GB-Access'] = cfg.accessCode;
+  if (body) headers['content-type'] = 'application/json';
+  const response = await fetch(`${cfg.origin}/api/data?${q.toString()}`, { method, headers, body: body ? JSON.stringify(body) : undefined, cache: 'no-store' });
+  const json = await response.json().catch(() => ({}));
+  if (response.status === 401 && json.code === 'access_required') {
+    throw new Error('Нет кода доступа GRANTS BOOK: откройте сайт GRANTS BOOK в этом Chrome и введите код (расширение запомнит его), или впишите код в окне расширения');
+  }
+  if (!response.ok || json.ok === false) throw new Error(json.error || `Сайт ответил HTTP ${response.status}`);
+  return json;
+}
+
+// Reports are never lost: a failed one waits in the outbox and is re-sent next time.
+async function gbrReport(cfg, payload) {
+  try {
+    await gbrApi(cfg, 'report', { method: 'POST', body: payload });
+    return true;
+  } catch (error) {
+    const s = await chrome.storage.local.get(['gbReviewsOutbox']);
+    const outbox = [...(Array.isArray(s.gbReviewsOutbox) ? s.gbReviewsOutbox : []), payload].slice(-200);
+    await chrome.storage.local.set({ gbReviewsOutbox: outbox });
+    return false;
+  }
+}
+
+async function gbrFlushOutbox(cfg) {
+  if (!cfg.outbox.length) return;
+  const left = [];
+  for (const payload of cfg.outbox) {
+    try { await gbrApi(cfg, 'report', { method: 'POST', body: payload }); } catch (_) { left.push(payload); }
+  }
+  await chrome.storage.local.set({ gbReviewsOutbox: left });
+  cfg.outbox = left;
+}
+
+async function gbrHeartbeat(cfg, extra = {}) {
+  const oldest = cfg.sendTimes.length ? Math.min(...cfg.sendTimes) : 0;
+  const body = {
+    version: GBR.VERSION,
+    dryRun: cfg.dryRun,
+    kaspi: cfg.kaspi,
+    quiet: gbrQuiet(),
+    sentLastHour: cfg.sendTimes.length,
+    nextAllowedAt: cfg.sendTimes.length >= GBR.HOURLY_LIMIT ? oldest + 3_600_000 : 0,
+    ...extra,
+  };
+  try { await gbrApi(cfg, 'heartbeat', { method: 'POST', body }); } catch (_) { /* site unreachable — the site will show «нет связи» */ }
+}
+
+async function gbrSetLocal(code, entry) {
+  const s = await chrome.storage.local.get(['gbReviewsLocal']);
+  const local = s.gbReviewsLocal && typeof s.gbReviewsLocal === 'object' ? s.gbReviewsLocal : {};
+  if (entry) local[code] = entry; else delete local[code];
+  // Forget skipped orders after 60 days; sent/sending are kept (they are tiny).
+  const limit = Date.now() - 60 * 86_400_000;
+  for (const [k, v] of Object.entries(local)) if (v && v.status === 'skipped' && v.at < limit) delete local[k];
+  await chrome.storage.local.set({ gbReviewsLocal: local });
+  return local;
+}
+
+async function gbrInPage(tabId, fn, args) {
+  await chrome.scripting.executeScript({ target: { tabId }, files: ['kaspi-review.js'] });
+  const result = await chrome.scripting.executeScript({
+    target: { tabId },
+    func: (name, a) => window.__GB_REVIEW__[name](a),
+    args: [fn, args || {}],
+  });
+  return result && result[0] ? result[0].result : null;
+}
+
+async function gbrLoad(tabId, url) {
+  await chrome.tabs.update(tabId, { url });
+  await chrome.tabs.reload(tabId); // hash routes: force a clean page for every order
+  await gbrSleep(800);
+  await waitTabComplete(tabId, 40_000);
+  await gbrSleep(2000);
+}
+
+async function gbrCycleInner(reason) {
+  const cfg = await gbrConfig();
+  const lines = [];
+  const log = (text) => { const line = `${gbrStamp()} ${text}`; lines.push(line); console.log('[GB reviews]', line); };
+  const flushLog = async () => { const copy = lines.splice(0); await gbrLogLocal(copy); return copy; };
+  let tab = null;
+  let processed = 0;
+  let sent = 0;
+  let errorText = '';
+  try {
+    await gbrFlushOutbox(cfg);
+    await chrome.storage.local.set({ gbReviewsLastCycleAt: Date.now() });
+    if (gbrQuiet()) {
+      log('Ночь по Алматы (22:00–9:00): отправка отложена до утра');
+      await gbrHeartbeat(cfg, { cycle: 'end', ok: true, log: await flushLog() });
+      return { ok: true, quiet: true };
+    }
+    const queue = await gbrApi(cfg, 'queue', { params: { dryRun: cfg.dryRun ? '1' : '0' } });
+    const items = Array.isArray(queue.items) ? queue.items : [];
+    if (!items.length) {
+      if (reason !== 'alarm') log(`Очередь пуста${queue.autoSend ? '' : ' (автоотправка выключена)'}`);
+      await gbrHeartbeat(cfg, { cycle: 'end', ok: true, log: await flushLog() });
+      return { ok: true, processed: 0 };
+    }
+    log(`Очередь: ${items.length} (${cfg.dryRun ? 'DRY_RUN — без отправки' : 'боевой режим'}${queue.autoSend ? '' : ', автоотправка выкл.'})`);
+
+    tab = await chrome.tabs.create({ url: GBR.HOME_URL, active: false });
+    await waitTabComplete(tab.id, 40_000);
+    await gbrSleep(2500);
+    const login = await gbrInPage(tab.id, 'loginState');
+    if (!login || !login.loggedIn) {
+      cfg.kaspi = 'needs_login';
+      await chrome.storage.local.set({ gbReviewsKaspi: 'needs_login' });
+      log('Нужен вход: откройте kaspi.kz/mc в этом Chrome и войдите (при необходимости по SMS)');
+      await gbrHeartbeat(cfg, { cycle: 'end', error: 'Нужен вход в кабинет Kaspi', log: await flushLog() });
+      return { ok: false, needsLogin: true };
+    }
+    cfg.kaspi = 'ok';
+    await chrome.storage.local.set({ gbReviewsKaspi: 'ok' });
+
+    for (const item of items) {
+      const code = String(item.code);
+      const real = !cfg.dryRun || item.test;
+      if (gbrQuiet()) { log('Наступила ночь — остальное утром'); break; }
+
+      const local = cfg.local[code];
+      if (local && (local.status === 'sent' || local.status === 'sending')) {
+        // Second layer: this Chrome already sent (or started sending) it — tell the site, never resend.
+        log(`${code}: уже ${local.status === 'sent' ? 'отправлено' : 'отправлялось'} этим расширением — пропуск`);
+        await gbrReport(cfg, local.status === 'sent'
+          ? { code, status: 'sent', sentAt: local.at, testId: item.testId }
+          : { code, status: 'error', beforeSend: false, error: 'Отправка была прервана', testId: item.testId });
+        continue;
+      }
+      if (real) {
+        cfg.sendTimes = cfg.sendTimes.filter((t) => t > Date.now() - 3_600_000);
+        if (cfg.sendTimes.length >= GBR.HOURLY_LIMIT) { log(`Лимит ${GBR.HOURLY_LIMIT} сообщений в час — продолжу позже`); break; }
+      }
+
+      if (processed > 0) {
+        const pause = GBR.PAUSE_MIN_MS + Math.floor(Math.random() * (GBR.PAUSE_MAX_MS - GBR.PAUSE_MIN_MS + 1));
+        await gbrWait(pause);
+      }
+      processed += 1;
+
+      await gbrLoad(tab.id, GBR.ORDER_URL.replace('{code}', encodeURIComponent(code)));
+      const opened = await gbrInPage(tab.id, 'openChat', { code, cfg: cfg.selectors });
+      if (!opened || !opened.ok) {
+        if (opened && opened.needsLogin) {
+          cfg.kaspi = 'needs_login';
+          await chrome.storage.local.set({ gbReviewsKaspi: 'needs_login' });
+          log('Kaspi просит вход — остановка');
+          errorText = 'Нужен вход в кабинет Kaspi';
+          break;
+        }
+        const why = (opened && opened.error) || 'чат не открылся';
+        log(`${code}: ${why}`);
+        await gbrReport(cfg, real
+          ? { code, status: 'error', beforeSend: true, error: why, testId: item.testId }
+          : { code, status: 'dry_run', error: why, detail: 'DRY_RUN: чат не открылся' });
+        continue;
+      }
+      const chat = await gbrInPage(tab.id, 'readChat', { cfg: cfg.selectors, marker: item.marker || 'productreview' });
+      if (!chat || !chat.ok) {
+        const why = (chat && chat.error) || 'не удалось прочитать чат';
+        log(`${code}: ${why}`);
+        await gbrReport(cfg, real ? { code, status: 'error', beforeSend: true, error: why, testId: item.testId } : { code, status: 'dry_run', error: why });
+        continue;
+      }
+      if (chat.hasMarker) {
+        log(`${code}: в чате уже есть ссылка на отзыв — пропуск`);
+        await gbrSetLocal(code, { status: 'skipped', at: Date.now() });
+        await gbrReport(cfg, { code, status: 'skipped', error: 'В чате уже есть наше сообщение со ссылкой на отзыв', testId: item.testId });
+        continue;
+      }
+      if (!real) {
+        log(`DRY_RUN ${code} (${item.firstName || 'без имени'}): отправил бы ${String(item.message).length} символов, ссылок: ${(item.links || []).length}`);
+        await gbrReport(cfg, { code, status: 'dry_run', detail: String(item.message).slice(0, 300) });
+        continue;
+      }
+
+      let claim;
+      try {
+        claim = await gbrApi(cfg, 'claim', { method: 'POST', body: { code, testId: item.testId } });
+      } catch (error) {
+        log(`${code}: сайт не подтвердил отправку (${error.message}) — пропуск`);
+        continue;
+      }
+      if (!claim.ok) {
+        log(`${code}: не отправляю — ${claim.error || claim.reason}`);
+        if (claim.reason === 'no_storage') { errorText = claim.error; break; }
+        continue;
+      }
+      cfg.local = await gbrSetLocal(code, { status: 'sending', at: Date.now() });
+
+      const result = await gbrInPage(tab.id, 'sendMessage', { text: item.message, code, cfg: cfg.selectors });
+      if (result && result.ok) {
+        const at = Date.now();
+        cfg.local = await gbrSetLocal(code, { status: 'sent', at });
+        cfg.sendTimes.push(at);
+        await chrome.storage.local.set({ gbReviewsSendTimes: cfg.sendTimes });
+        sent += 1;
+        log(`${code}: отправлено${item.test ? ' (тест)' : ''}`);
+        await gbrReport(cfg, { code, status: 'sent', sentAt: at, testId: item.testId });
+      } else if (!result || !result.clicked) {
+        cfg.local = await gbrSetLocal(code, null);
+        const why = (result && result.error) || 'ошибка отправки';
+        log(`${code}: ${why}`);
+        await gbrReport(cfg, { code, status: 'error', beforeSend: true, error: why, testId: item.testId });
+      } else {
+        // The send button was pressed but the message was not seen: keep «sending» locally → never retried.
+        cfg.sendTimes.push(Date.now());
+        await chrome.storage.local.set({ gbReviewsSendTimes: cfg.sendTimes });
+        log(`${code}: кнопка нажата, но сообщение не подтвердилось — проверьте чат вручную`);
+        await gbrReport(cfg, { code, status: 'error', beforeSend: false, error: result.error, testId: item.testId });
+      }
+    }
+    log(`Готово: обработано ${processed}, отправлено ${sent}`);
+    await gbrHeartbeat(cfg, errorText ? { cycle: 'end', error: errorText, log: await flushLog() } : { cycle: 'end', ok: true, log: await flushLog() });
+    return { ok: !errorText, processed, sent, error: errorText };
+  } catch (error) {
+    log(`Ошибка: ${error.message || error}`);
+    await gbrHeartbeat(cfg, { cycle: 'end', error: String(error.message || error), log: await flushLog() });
+    await chrome.storage.local.set({ gbReviewsLastError: String(error.message || error), gbReviewsLastErrorAt: Date.now() });
+    return { ok: false, error: String(error.message || error) };
+  } finally {
+    await gbrLogLocal(lines.splice(0));
+    if (tab && tab.id) { try { await chrome.tabs.remove(tab.id); } catch (_) { /* already closed */ } }
+  }
+}
+
+async function gbrCycle(reason = 'alarm') {
+  if (gbrRunning) return gbrRunning;
+  // A cycle can outlive a service-worker restart: a stored lock stops a parallel one.
+  const s = await chrome.storage.local.get(['gbReviewsLockUntil']);
+  if (Number(s.gbReviewsLockUntil) > Date.now()) return { ok: true, skipped: 'цикл уже идёт' };
+  await chrome.storage.local.set({ gbReviewsLockUntil: Date.now() + GBR.LOCK_MS });
+  gbrRunning = gbrCycleInner(reason).finally(async () => {
+    gbrRunning = null;
+    await chrome.storage.local.set({ gbReviewsLockUntil: 0 });
+  });
+  return gbrRunning;
+}
+
+function gbrEnsureAlarms() {
+  chrome.alarms.get(GBR.CYCLE_ALARM, (a) => { if (!a) chrome.alarms.create(GBR.CYCLE_ALARM, { delayInMinutes: 1, periodInMinutes: GBR.CYCLE_MINUTES }); });
+  chrome.alarms.get(GBR.HEARTBEAT_ALARM, (a) => { if (!a) chrome.alarms.create(GBR.HEARTBEAT_ALARM, { delayInMinutes: 0.5, periodInMinutes: GBR.HEARTBEAT_MINUTES }); });
+}
+
+gbrEnsureAlarms();
+chrome.runtime.onInstalled.addListener(gbrEnsureAlarms);
+chrome.runtime.onStartup.addListener(gbrEnsureAlarms);
+
+chrome.alarms.onAlarm.addListener((alarm) => {
+  if (!alarm) return;
+  if (alarm.name === GBR.CYCLE_ALARM) gbrCycle('alarm');
+  if (alarm.name === GBR.HEARTBEAT_ALARM) gbrConfig().then((cfg) => gbrFlushOutbox(cfg).then(() => gbrHeartbeat(cfg)));
+});
+
+chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
+  if (!message) return;
+  if (message.type === 'REVIEWS_RUN_NOW') {
+    gbrCycle('manual').then(sendResponse).catch((e) => sendResponse({ ok: false, error: String(e && e.message || e) }));
+    return true;
+  }
+  if (message.type === 'REVIEWS_SITE_CONFIG') {
+    // From grants-bridge.js on the GRANTS BOOK site: remember where the site is and its access code.
+    const patch = {};
+    if (message.origin && /^https:\/\/grants-book-kaspi-assistant(?:-[a-z0-9-]+)?\.vercel\.app$/i.test(message.origin)) patch.gbSiteOrigin = message.origin;
+    if (typeof message.accessCode === 'string' && message.accessCode) patch.gbAccessCode = message.accessCode;
+    chrome.storage.local.set(patch).then(() => sendResponse({ ok: true, version: GBR.VERSION }));
+    return true;
+  }
+  if (message.type === 'REVIEWS_STATUS') {
+    gbrConfig().then(async (cfg) => {
+      const s = await chrome.storage.local.get(['gbReviewsLog', 'gbReviewsLastCycleAt', 'gbReviewsLastError', 'gbReviewsLastErrorAt']);
+      sendResponse({
+        ok: true,
+        version: GBR.VERSION,
+        running: Boolean(gbrRunning),
+        dryRun: cfg.dryRun,
+        origin: cfg.origin,
+        hasAccessCode: Boolean(cfg.accessCode),
+        kaspi: cfg.kaspi,
+        quiet: gbrQuiet(),
+        sentLastHour: cfg.sendTimes.length,
+        localSent: Object.values(cfg.local).filter((v) => v && v.status === 'sent').length,
+        outbox: cfg.outbox.length,
+        lastCycleAt: s.gbReviewsLastCycleAt || 0,
+        lastError: s.gbReviewsLastError || '',
+        log: (s.gbReviewsLog || []).slice(-25),
+      });
+    });
+    return true;
+  }
+});

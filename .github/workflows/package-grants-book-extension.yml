@@ -20,6 +20,9 @@ jobs:
           node --check chrome-extension/kaspi-date/background.js
           node --check chrome-extension/kaspi-date/grants-bridge.js
           node --check chrome-extension/kaspi-date/kaspi-automation.js
+          node --check chrome-extension/kaspi-date/reviews-robot.js
+          node --check chrome-extension/kaspi-date/kaspi-review.js
+          node --check chrome-extension/kaspi-date/popup.js
           python -m json.tool chrome-extension/kaspi-date/manifest.json >/dev/null
       - name: Build extension folder
         run: |
@@ -28,9 +31,10 @@ jobs:
           cp chrome-extension/kaspi-date/background.js dist/grants-book-kaspi-date-extension/
           cp chrome-extension/kaspi-date/grants-bridge.js dist/grants-book-kaspi-date-extension/
           cp chrome-extension/kaspi-date/kaspi-automation.js dist/grants-book-kaspi-date-extension/
+          cp chrome-extension/kaspi-date/reviews-robot.js chrome-extension/kaspi-date/kaspi-review.js chrome-extension/kaspi-date/popup.html chrome-extension/kaspi-date/popup.js dist/grants-book-kaspi-date-extension/
           cp chrome-extension/kaspi-date/README.txt dist/grants-book-kaspi-date-extension/
       - uses: actions/upload-artifact@v4
         with:
-          name: grants-book-kaspi-date-extension-1.4.1
+          name: grants-book-kaspi-date-extension-1.5.0
           path: dist/grants-book-kaspi-date-extension
           if-no-files-found: error

@@ -594,7 +594,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 });
 
 
-chrome.action.onClicked.addListener(() => {
-  chrome.storage.local.set({ gbWbLastAttemptAt: new Date().toISOString() }).catch(()=>{});
-  gbRunWbPriceSync().catch(gbRememberWbError);
-});
+// The toolbar icon now opens popup.html (status, «Снять структуру чата», «Обновить WB цены»);
+// the WB sync button there sends WB_SYNC_NOW, handled above.
+
+importScripts('reviews-robot.js');

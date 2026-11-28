@@ -5,6 +5,10 @@
   ],
   "rewrites": [
     {
+      "source": "/api/reviews",
+      "destination": "/api/data?module=reviews"
+    },
+    {
       "source": "/api/flip/poll-orders",
       "destination": "/api/data?module=flip&op=poll"
     },
@@ -49,6 +53,10 @@
     {
       "path": "/api/data?module=flip&op=daily",
       "schedule": "0 20 * * *"
+    },
+    {
+      "path": "/api/data?module=reviews&op=cron",
+      "schedule": "*/20 * * * *"
     }
   ]
 }

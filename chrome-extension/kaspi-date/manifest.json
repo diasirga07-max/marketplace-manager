@@ -1,13 +1,15 @@
 {
   "manifest_version": 3,
-  "name": "GRANTS BOOK — Kaspi даты",
-  "version": "1.4.6",
-  "description": "GRANTS BOOK: Kaspi даты и WB цены через браузер, автообновление каждые 5 минут.",
+  "name": "GRANTS BOOK — Kaspi даты и отзывы",
+  "version": "1.5.0",
+  "description": "GRANTS BOOK: Kaspi даты, просьба об отзыве в чат Kaspi после выдачи заказа, WB цены через браузер.",
   "permissions": [
     "tabs",
     "storage",
     "alarms",
-    "scripting"
+    "scripting",
+    "activeTab",
+    "downloads"
   ],
   "host_permissions": [
     "https://grants-book-kaspi-assistant.vercel.app/*",
@@ -47,6 +49,7 @@
     }
   ],
   "action": {
-    "default_title": "GRANTS BOOK — Kaspi даты"
+    "default_title": "GRANTS BOOK — Kaspi даты и отзывы",
+    "default_popup": "popup.html"
   }
 }
