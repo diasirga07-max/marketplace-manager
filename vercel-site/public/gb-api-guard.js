@@ -23,6 +23,13 @@ function clearCode() {
   try { window.localStorage.removeItem(accessKey); } catch {}
 }
 
+// HTTP header values may contain only ISO-8859-1 characters: a Cyrillic code
+// would make Headers.set() throw. The code is sent encodeURIComponent()-encoded
+// and the server (lib/access-guard.js) decodes it.
+function headerValue(code) {
+  return encodeURIComponent(String(code));
+}
+
 function requestCodeOnce() {
   if (promptInFlight) return promptInFlight;
   if (Date.now() < cancelledPromptUntil) return Promise.resolve('');
@@ -74,7 +81,7 @@ window.fetch = async function(input, init) {
   const startedRevision = promptRevision;
   if (appliedCode) {
     const headers = new Headers(request.headers);
-    headers.set('X-GB-Access', appliedCode);
+    headers.set('X-GB-Access', headerValue(appliedCode));
     request = new Request(request, { headers });
   }
 
@@ -90,9 +97,48 @@ window.fetch = async function(input, init) {
   if (!code) return response;
 
   const headers = new Headers(retrySource.headers);
-  headers.set('X-GB-Access', code);
+  headers.set('X-GB-Access', headerValue(code));
   const secondResponse = await originalFetch(new Request(retrySource.clone(), { headers }));
   if (await accessRequired(secondResponse)) clearCode();
   return secondResponse;
 };
+
+// «Сменить код доступа»: forget the saved code, ask for a new one, reload.
+function changeCode() {
+  clearCode();
+  cancelledPromptUntil = 0;
+  lastPromptedCode = '';
+  const next = window.prompt('Введите новый код доступа GRANTS BOOK\n(оставьте пустым, чтобы просто сбросить сохранённый код)');
+  const code = typeof next === 'string' ? next.trim() : '';
+  if (code) saveCode(code);
+  window.location.reload();
+}
+
+window.GBAccess = { changeCode, reset: clearCode, hasCode: () => Boolean(storedCode()) };
+
+function ensureChangeButton() {
+  if (document.getElementById('gbAccessChange')) return true;
+  const all = [...document.querySelectorAll('button,a')];
+  const ref = all.find(el => /Настройки/i.test(el.textContent || '')) ||
+    document.getElementById('gbFlipNav') || all.find(el => /Прайс Kaspi/i.test(el.textContent || ''));
+  if (!ref || !ref.parentElement) return false;
+  const button = document.createElement('button');
+  button.id = 'gbAccessChange';
+  button.type = 'button';
+  button.className = ref.className;
+  button.classList.remove('on', 'active');
+  button.textContent = '🔑 Сменить код доступа';
+  button.title = 'Сбросить сохранённый в этом браузере код доступа и ввести новый';
+  button.onclick = changeCode;
+  ref.parentElement.insertBefore(button, ref.nextSibling);
+  return true;
+}
+
+// The button needs a DOM; the fetch wrapper above works without one.
+if (typeof document !== 'undefined' && typeof setInterval === 'function') {
+  let navTries = 0;
+  const navTimer = setInterval(() => {
+    if (ensureChangeButton() || ++navTries > 240) clearInterval(navTimer);
+  }, 500);
+}
 })();
