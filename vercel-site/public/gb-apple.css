@@ -117,7 +117,7 @@ html.gbx.gbx-anim-off *{transition:none!important}
 
 /* ───────────────────────── 3. Sidebar ───────────────────────── */
 html.gbx header.top{
-  position:fixed;top:0;left:0;bottom:0;width:var(--gb-sb);height:100vh;height:100dvh;z-index:2147483500;
+  position:fixed;top:0;left:0;bottom:0;width:var(--gb-sb);height:100vh;height:100dvh;z-index:2147483500;box-sizing:border-box;
   display:grid;grid-template-columns:38px minmax(0,1fr);grid-template-rows:auto minmax(0,1fr) auto auto;
   align-items:center;column-gap:11px;row-gap:0;padding:18px 12px 14px;
   background:var(--gb-glass);-webkit-backdrop-filter:saturate(180%) blur(24px);backdrop-filter:saturate(180%) blur(24px);
