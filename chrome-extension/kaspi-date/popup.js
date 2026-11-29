@@ -18,7 +18,7 @@ async function refresh() {
   $('kaspi').innerHTML = s.kaspi === 'ok' ? pill('вход выполнен', 'ok') : s.kaspi === 'needs_login' ? pill('нужен вход', 'err') : pill('ещё не проверен', 'warn');
   $('last').textContent = `${fmt(s.lastCycleAt)}${s.running ? ' (идёт сейчас)' : ''}${s.quiet ? ' · ночь' : ''}`;
   $('hour').textContent = `${s.sentLastHour} / 30`;
-  $('site').innerHTML = s.hasAccessCode ? pill('подключён', 'ok') : pill('нет кода доступа', 'warn');
+  renderSite(s.site);
   $('origin').value = s.origin;
   $('log').textContent = (s.log || []).join('\n') || '—';
   $('log').scrollTop = $('log').scrollHeight;
@@ -47,18 +47,38 @@ $('wb').addEventListener('click', async () => {
   msg(r && r.ok !== false ? 'WB цены обновлены' : `WB: ${r && r.error || 'ошибка'}`);
 });
 
+// «Сайт» — only what the server confirmed: «подключён» means a real request with this code succeeded.
+function renderSite(site) {
+  if (!site) return;
+  const when = site.verifiedAt ? ` · проверено ${fmt(site.verifiedAt)}` : '';
+  if (!site.hasCode) $('site').innerHTML = pill('нет кода доступа', 'warn');
+  else if (site.status === 'ok') $('site').innerHTML = pill('подключён', 'ok') + `<span class="hint">${when}</span>`;
+  else if (site.status === 'rejected') $('site').innerHTML = pill('код отклонён', 'err');
+  else $('site').innerHTML = pill('не проверен', 'warn');
+  $('siteErr').textContent = site.status === 'ok' ? '' : (site.lastError || '');
+}
+
+// Opening the popup re-checks the saved code with the server.
+async function verifySite() {
+  $('site').innerHTML = pill('проверяю…', 'warn');
+  const r = await send({ type: 'REVIEWS_VERIFY_SITE' });
+  if (r && r.ok) renderSite({ ...r.site, hasCode: Boolean(r.site.accessCode) });
+}
+
 $('save').addEventListener('click', async () => {
-  const origin = $('origin').value.trim().replace(/\/$/, '');
-  const patch = {};
-  if (origin) {
-    if (!/^https:\/\/grants-book-kaspi-assistant(?:-[a-z0-9-]+)?\.vercel\.app$/i.test(origin)) { msg('Адрес сайта должен быть https://grants-book-kaspi-assistant….vercel.app'); return; }
-    patch.gbSiteOrigin = origin;
-  }
-  if ($('code').value.trim()) patch.gbAccessCode = $('code').value.trim();
-  await chrome.storage.local.set(patch);
-  $('code').value = '';
-  msg('Сохранено');
-  refresh();
+  const origin = $('origin').value.trim().replace(/\/+$/, '');
+  const accessCode = $('code').value.trim();
+  if (origin && !/^https:\/\/grants-book-kaspi-assistant(?:-[a-z0-9-]+)?\.vercel\.app$/i.test(origin)) { msg('Адрес сайта должен быть https://grants-book-kaspi-assistant….vercel.app'); return; }
+  if (!accessCode && !origin) { msg('Введите код доступа'); return; }
+  $('save').disabled = true;
+  msg('Проверяю код на сервере…');
+  const r = await send({ type: 'REVIEWS_SAVE_SITE', origin, accessCode });
+  $('save').disabled = false;
+  if (!r || !r.ok) { msg(`Ошибка: ${r && r.error || 'нет ответа от расширения'}`); return; }
+  if (r.result && r.result.ok) { $('code').value = ''; msg(r.unchanged ? 'Этот код уже сохранён и работает' : 'Код принят сервером и сохранён'); }
+  else if (r.saved) msg(`Код сохранён, но не проверен: ${r.result.error}`);
+  else msg(`Не сохранено: ${r.result && r.result.error || 'сервер не принял код'}`);
+  renderSite({ ...r.site, hasCode: Boolean(r.site.accessCode) });
 });
 
 function download(name, blob) {
@@ -102,4 +122,4 @@ $('snap').addEventListener('click', async () => {
   }
 });
 
-refresh();
+refresh().then(verifySite);

@@ -63,25 +63,8 @@ test('site: gb-api-guard + Reviews settings POST with a Cyrillic code and a Kaza
 });
 
 function loadRobot() {
-  const source = fs.readFileSync(path.join(EXT, 'reviews-robot.js'), 'utf8');
-  const listener = { addListener() {} };
-  const chrome = {
-    runtime: { getManifest: () => ({ version: '1.5.1' }), onInstalled: listener, onStartup: listener, onMessage: listener, getPlatformInfo: async () => ({}) },
-    alarms: { get: (name, cb) => cb({ name }), create() {}, onAlarm: listener },
-    storage: { local: { get: async () => ({}), set: async () => {} } },
-  };
-  const sent = [];
-  const context = vm.createContext({
-    chrome, console, URL, URLSearchParams, Headers, Request, Response, setTimeout, clearTimeout, Intl, Date, Math, JSON, encodeURIComponent,
-    fetch: async (url, init) => {
-      const request = new Request(url, init); // throws on a non-ISO-8859-1 header, like Chrome
-      const r = await serve(request);
-      sent.push(r.request);
-      return r.response;
-    },
-  });
-  vm.runInContext(source, context);
-  return { context, sent };
+  const { createStorage, startWorker } = require('./helpers/extension-sandbox');
+  return startWorker({ storage: createStorage(), accessCode: CODE });
 }
 
 test('extension 1.5.x: robot API calls with a Cyrillic access code and Cyrillic texts in the body', async () => {
