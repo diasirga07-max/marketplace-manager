@@ -27,7 +27,9 @@ const GBR = {
   HOURLY_LIMIT: 30,
   QUIET_FROM: 22,
   QUIET_TO: 9,
-  ORDER_URL: 'https://kaspi.kz/mc/#/orders/{code}',
+  // No per-order URL in the cabinet: each order starts from the archive list and is found by
+  // «Номер заказа» + «Поиск» (kaspi-review.js openOrder).
+  ARCHIVE_URL: 'https://kaspi.kz/mc/#/orders?status=ARCHIVED',
   HOME_URL: 'https://kaspi.kz/mc/',
   LOCK_MS: 45 * 60_000,
 };
@@ -236,7 +238,7 @@ async function gbrCycleInner(reason) {
       }
       processed += 1;
 
-      await gbrLoad(tab.id, GBR.ORDER_URL.replace('{code}', encodeURIComponent(code)));
+      await gbrLoad(tab.id, GBR.ARCHIVE_URL);
       const opened = await gbrInPage(tab.id, 'openChat', { code, cfg: cfg.selectors });
       if (!opened || !opened.ok) {
         if (opened && opened.needsLogin) {
