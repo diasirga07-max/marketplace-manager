@@ -48,15 +48,13 @@ function customerFirstName(attributes) {
   return String(c.name || '').trim().split(/\s+/)[0] || '';
 }
 
-// Kaspi product code (the number at the end of kaspi.kz/shop/p/…-117155763/).
-// Primary: masterproduct attributes.code. Fallback: numeric prefix of the merchant SKU
-// ("146453310_166683933" → "146453310"), flagged so the probe shows which one was used.
-function pickProductCode({ product, merchant }) {
+// Kaspi product code (the number at the end of kaspi.kz/shop/p/…-160428768/): masterproduct
+// attributes.code when it is numeric. The seller article (merchantProduct code, e.g. 167445435) is
+// NOT the product code, so there is no fallback to it: without a code the robot takes it from the
+// /shop/p/ link on the order page before sending (chrome-extension/kaspi-date/review-links.js).
+function pickProductCode({ product }) {
   const p = String(product && product.attributes && product.attributes.code || '').trim();
   if (/^\d+$/.test(p)) return { productCode: p, codeSource: 'masterproduct.code' };
-  const m = String(merchant && merchant.attributes && merchant.attributes.code || '').trim();
-  const prefix = m.match(/^(\d{5,})(?:_|$)/);
-  if (prefix) return { productCode: prefix[1], codeSource: 'merchantProduct.code (префикс)' };
   return { productCode: '', codeSource: '' };
 }
 

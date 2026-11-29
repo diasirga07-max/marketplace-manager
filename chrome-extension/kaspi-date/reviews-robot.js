@@ -17,7 +17,6 @@
 
 const GBR = {
   VERSION: chrome.runtime.getManifest().version,
-  DEFAULT_ORIGIN: 'https://grants-book-kaspi-assistant.vercel.app',
   CYCLE_ALARM: 'gb-reviews-cycle',
   HEARTBEAT_ALARM: 'gb-reviews-heartbeat',
   CYCLE_MINUTES: 20,
@@ -27,7 +26,8 @@ const GBR = {
   HOURLY_LIMIT: 30,
   QUIET_FROM: 22,
   QUIET_TO: 9,
-  ORDER_URL: 'https://kaspi.kz/mc/#/orders/{code}',
+  // Order card (checked on a real order): #/orders/{code}?from=ARCHIVED → div.single-order.
+  ORDER_URL: 'https://kaspi.kz/mc/#/orders/{code}?from=ARCHIVED',
   HOME_URL: 'https://kaspi.kz/mc/',
   LOCK_MS: 45 * 60_000,
 };
@@ -59,14 +59,17 @@ function gbrStamp() {
 }
 
 async function gbrConfig() {
+  // Site address + access code: the single gbSite record, re-read on every call (no memory cache).
+  const site = await GBSiteConfig.read();
   const s = await chrome.storage.local.get([
-    'gbSiteOrigin', 'gbAccessCode', 'gbReviewsDryRun', 'gbReviewsLocal', 'gbReviewsSendTimes',
+    'gbReviewsDryRun', 'gbReviewsLocal', 'gbReviewsSendTimes',
     'gbReviewsSelectors', 'gbReviewsOutbox', 'gbReviewsKaspi',
   ]);
   const hourAgo = Date.now() - 3_600_000;
   return {
-    origin: String(s.gbSiteOrigin || GBR.DEFAULT_ORIGIN).replace(/\/$/, ''),
-    accessCode: String(s.gbAccessCode || ''),
+    origin: site.origin,
+    accessCode: site.accessCode,
+    site,
     dryRun: s.gbReviewsDryRun !== false, // DRY_RUN unless explicitly switched off
     local: s.gbReviewsLocal && typeof s.gbReviewsLocal === 'object' ? s.gbReviewsLocal : {},
     sendTimes: (Array.isArray(s.gbReviewsSendTimes) ? s.gbReviewsSendTimes : []).filter((t) => t > hourAgo),
@@ -88,14 +91,22 @@ async function gbrApi(cfg, op, { method = 'GET', body, params = {} } = {}) {
   const headers = { accept: 'application/json' };
   // Header values may be ISO-8859-1 only: a Cyrillic access code would make fetch() throw.
   // Encoded like gb-api-guard.js; lib/access-guard.js decodes it. Texts go only in the JSON body.
-  if (cfg.accessCode) headers['X-GB-Access'] = encodeURIComponent(cfg.accessCode);
+  if (cfg.accessCode) headers['X-GB-Access'] = GBSiteConfig.headerValue(cfg.accessCode);
   if (body) headers['content-type'] = 'application/json';
   const response = await fetch(`${cfg.origin}/api/data?${q.toString()}`, { method, headers, body: body ? JSON.stringify(body) : undefined, cache: 'no-store' });
-  const json = await response.json().catch(() => ({}));
-  if (response.status === 401 && json.code === 'access_required') {
-    throw new Error('Нет кода доступа GRANTS BOOK: откройте сайт GRANTS BOOK в этом Chrome и введите код (расширение запомнит его), или впишите код в окне расширения');
+  const json = await response.json().catch(() => null);
+  if (response.status === 401 && json && json.code === 'access_required') {
+    // Two different situations — say which one.
+    const error = cfg.accessCode
+      ? `Сервер ${cfg.origin} отклонил код доступа: введите правильный код в окне расширения (значок → «Код доступа и адрес сайта»)`
+      : 'Нет кода доступа GRANTS BOOK: откройте сайт GRANTS BOOK в этом Chrome и введите код, или впишите его в окне расширения';
+    if (cfg.accessCode) await GBSiteConfig.markResult(false, error);
+    throw new Error(error);
   }
+  if (response.status === 401 || response.status === 403) throw new Error(`Адрес ${cfg.origin} закрыт защитой Vercel (HTTP ${response.status})`);
+  if (!json) throw new Error(`Сайт ответил HTTP ${response.status} без данных`);
   if (!response.ok || json.ok === false) throw new Error(json.error || `Сайт ответил HTTP ${response.status}`);
+  await GBSiteConfig.markResult(true); // the server accepted this code → «подключён» is true
   return json;
 }
 
@@ -148,7 +159,7 @@ async function gbrSetLocal(code, entry) {
 }
 
 async function gbrInPage(tabId, fn, args) {
-  await chrome.scripting.executeScript({ target: { tabId }, files: ['kaspi-review.js'] });
+  await chrome.scripting.executeScript({ target: { tabId }, files: ['review-links.js', 'kaspi-review.js'] });
   const result = await chrome.scripting.executeScript({
     target: { tabId },
     func: (name, a) => window.__GB_REVIEW__[name](a),
@@ -158,10 +169,15 @@ async function gbrInPage(tabId, fn, args) {
 }
 
 async function gbrLoad(tabId, url) {
+  // A clean page for every order. The reload must happen only after the tab is on the new #route —
+  // reloading right after tabs.update() races it and reloads the previous address.
   await chrome.tabs.update(tabId, { url });
-  await chrome.tabs.reload(tabId); // hash routes: force a clean page for every order
+  const onTarget = async () => { try { return (await chrome.tabs.get(tabId)).url === url; } catch (_) { return false; } };
+  for (let i = 0; i < 40 && !(await onTarget()); i += 1) await gbrSleep(150);
+  await chrome.tabs.reload(tabId);
   await gbrSleep(800);
   await waitTabComplete(tabId, 40_000);
+  if (!(await onTarget())) { await chrome.tabs.update(tabId, { url }); await waitTabComplete(tabId, 40_000); }
   await gbrSleep(2000);
 }
 
@@ -237,7 +253,7 @@ async function gbrCycleInner(reason) {
       processed += 1;
 
       await gbrLoad(tab.id, GBR.ORDER_URL.replace('{code}', encodeURIComponent(code)));
-      const opened = await gbrInPage(tab.id, 'openChat', { code, cfg: cfg.selectors });
+      const opened = await gbrInPage(tab.id, 'openChat', { code, firstName: item.firstName || '', cfg: cfg.selectors });
       if (!opened || !opened.ok) {
         if (opened && opened.needsLogin) {
           cfg.kaspi = 'needs_login';
@@ -266,9 +282,20 @@ async function gbrCycleInner(reason) {
         await gbrReport(cfg, { code, status: 'skipped', error: 'В чате уже есть наше сообщение со ссылкой на отзыв', testId: item.testId });
         continue;
       }
+      // Review links: product code from the order card (/shop/p/…-<code>), never the seller article.
+      const fixed = GBReviewLinks.fixMessage({ message: item.message, orderCode: code, links: item.links, pageProducts: opened.products });
+      if (!fixed.ok) {
+        log(`${code}: ${fixed.error}`);
+        await gbrReport(cfg, real ? { code, status: 'error', beforeSend: true, error: fixed.error, testId: item.testId } : { code, status: 'dry_run', error: fixed.error });
+        continue;
+      }
+      const changedLinks = fixed.links.filter((l) => l.from !== l.to);
+      if (changedLinks.length) log(`${code}: код товара исправлен по странице заказа: ${changedLinks.map((l) => `${l.from} → ${l.to}`).join(', ')}`);
+      const message = fixed.text;
       if (!real) {
-        log(`DRY_RUN ${code} (${item.firstName || 'без имени'}): отправил бы ${String(item.message).length} символов, ссылок: ${(item.links || []).length}`);
-        await gbrReport(cfg, { code, status: 'dry_run', detail: String(item.message).slice(0, 300) });
+        const link = (message.match(/https:\/\/kaspi\.kz\/shop\/review\/productreview\?\S+/) || [''])[0];
+        log(`DRY_RUN ${code} (${item.firstName || 'без имени'}, чат «${opened.header || '—'}»): отправил бы ${message.length} символов · ${link}`);
+        await gbrReport(cfg, { code, status: 'dry_run', detail: `${link} · ${message.slice(0, 200)}` });
         continue;
       }
 
@@ -286,7 +313,7 @@ async function gbrCycleInner(reason) {
       }
       cfg.local = await gbrSetLocal(code, { status: 'sending', at: Date.now() });
 
-      const result = await gbrInPage(tab.id, 'sendMessage', { text: item.message, code, cfg: cfg.selectors });
+      const result = await gbrInPage(tab.id, 'sendMessage', { text: message, code, cfg: cfg.selectors });
       if (result && result.ok) {
         const at = Date.now();
         cfg.local = await gbrSetLocal(code, { status: 'sent', at });
@@ -357,11 +384,26 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     return true;
   }
   if (message.type === 'REVIEWS_SITE_CONFIG') {
-    // From grants-bridge.js on the GRANTS BOOK site: remember where the site is and its access code.
+    // From grants-bridge.js on the GRANTS BOOK site. The code is saved only if the server accepts it,
+    // so a stale code in the site's localStorage can no longer overwrite a working one.
+    if (typeof message.accessCode !== 'string' || !message.accessCode.trim()) { sendResponse({ ok: true, version: GBR.VERSION }); return; }
+    GBSiteConfig.save({ origin: message.origin, accessCode: message.accessCode }, { source: 'site' })
+      .then((r) => sendResponse({ ok: true, version: GBR.VERSION, saved: r.saved, status: r.site.status }))
+      .catch((e) => sendResponse({ ok: false, error: String(e && e.message || e) }));
+    return true;
+  }
+  if (message.type === 'REVIEWS_SAVE_SITE') {
+    // From the popup: check with the server first, then save.
     const patch = {};
-    if (message.origin && /^https:\/\/grants-book-kaspi-assistant(?:-[a-z0-9-]+)?\.vercel\.app$/i.test(message.origin)) patch.gbSiteOrigin = message.origin;
-    if (typeof message.accessCode === 'string' && message.accessCode) patch.gbAccessCode = message.accessCode;
-    chrome.storage.local.set(patch).then(() => sendResponse({ ok: true, version: GBR.VERSION }));
+    if (typeof message.origin === 'string' && message.origin.trim()) patch.origin = message.origin;
+    if (typeof message.accessCode === 'string' && message.accessCode.trim()) patch.accessCode = message.accessCode;
+    GBSiteConfig.save(patch, { source: 'popup' })
+      .then((r) => sendResponse({ ok: true, ...r }))
+      .catch((e) => sendResponse({ ok: false, error: String(e && e.message || e) }));
+    return true;
+  }
+  if (message.type === 'REVIEWS_VERIFY_SITE') {
+    GBSiteConfig.verify().then((r) => sendResponse({ ok: true, ...r })).catch((e) => sendResponse({ ok: false, error: String(e && e.message || e) }));
     return true;
   }
   if (message.type === 'REVIEWS_STATUS') {
@@ -373,7 +415,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         running: Boolean(gbrRunning),
         dryRun: cfg.dryRun,
         origin: cfg.origin,
-        hasAccessCode: Boolean(cfg.accessCode),
+        site: { status: cfg.site.status, verifiedAt: cfg.site.verifiedAt, checkedAt: cfg.site.checkedAt, lastError: cfg.site.lastError, source: cfg.site.source, hasCode: Boolean(cfg.accessCode) },
         kaspi: cfg.kaspi,
         quiet: gbrQuiet(),
         sentLastHour: cfg.sendTimes.length,

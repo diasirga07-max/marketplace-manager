@@ -20,6 +20,8 @@ jobs:
           node --check chrome-extension/kaspi-date/background.js
           node --check chrome-extension/kaspi-date/grants-bridge.js
           node --check chrome-extension/kaspi-date/kaspi-automation.js
+          node --check chrome-extension/kaspi-date/site-config.js
+          node --check chrome-extension/kaspi-date/review-links.js
           node --check chrome-extension/kaspi-date/reviews-robot.js
           node --check chrome-extension/kaspi-date/kaspi-review.js
           node --check chrome-extension/kaspi-date/popup.js
@@ -31,10 +33,10 @@ jobs:
           cp chrome-extension/kaspi-date/background.js dist/grants-book-kaspi-date-extension/
           cp chrome-extension/kaspi-date/grants-bridge.js dist/grants-book-kaspi-date-extension/
           cp chrome-extension/kaspi-date/kaspi-automation.js dist/grants-book-kaspi-date-extension/
-          cp chrome-extension/kaspi-date/reviews-robot.js chrome-extension/kaspi-date/kaspi-review.js chrome-extension/kaspi-date/popup.html chrome-extension/kaspi-date/popup.js dist/grants-book-kaspi-date-extension/
+          cp chrome-extension/kaspi-date/site-config.js chrome-extension/kaspi-date/review-links.js chrome-extension/kaspi-date/reviews-robot.js chrome-extension/kaspi-date/kaspi-review.js chrome-extension/kaspi-date/popup.html chrome-extension/kaspi-date/popup.js dist/grants-book-kaspi-date-extension/
           cp chrome-extension/kaspi-date/README.txt dist/grants-book-kaspi-date-extension/
       - uses: actions/upload-artifact@v4
         with:
-          name: grants-book-kaspi-date-extension-1.5.1
+          name: grants-book-kaspi-date-extension-1.5.4
           path: dist/grants-book-kaspi-date-extension
           if-no-files-found: error

@@ -35,6 +35,7 @@
   <div class="row"><span>Последняя проверка</span><span id="last">—</span></div>
   <div class="row"><span>Отправлено за час</span><span id="hour">—</span></div>
   <div class="row"><span>Сайт</span><span id="site">—</span></div>
+  <div class="hint" id="siteErr" style="color:#b42318"></div>
   <label class="switch" style="margin-top:8px"><input type="checkbox" id="dry"> DRY_RUN — только проверять, не отправлять</label>
   <div class="hint">Пока DRY_RUN включён, робот открывает чаты и пишет в журнал, что отправил бы. «Отправить тест» с сайта отправляет по-настоящему, в том числе ночью.</div>
   <button id="run" class="dark">Проверить очередь сейчас</button>
@@ -51,10 +52,10 @@
   <button id="wb">Обновить WB цены</button>
   <details style="margin-top:8px">
     <summary>Код доступа и адрес сайта</summary>
-    <div class="hint">Обычно заполняются сами, когда вы открываете сайт GRANTS BOOK в этом Chrome.</div>
+    <div class="hint">Код подставляется сам, когда вы открываете сайт GRANTS BOOK в этом Chrome, но сохраняется, только если сервер его принял. Адрес по умолчанию — основной сайт.</div>
     <input type="text" id="origin" placeholder="https://grants-book-kaspi-assistant.vercel.app">
     <input type="password" id="code" placeholder="Код доступа GRANTS BOOK">
-    <button id="save">Сохранить</button>
+    <button id="save">Проверить и сохранить</button>
   </details>
 </section>
 

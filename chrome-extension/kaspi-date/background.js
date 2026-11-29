@@ -597,4 +597,4 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 // The toolbar icon now opens popup.html (status, «Снять структуру чата», «Обновить WB цены»);
 // the WB sync button there sends WB_SYNC_NOW, handled above.
 
-importScripts('reviews-robot.js');
+importScripts('site-config.js', 'review-links.js', 'reviews-robot.js');

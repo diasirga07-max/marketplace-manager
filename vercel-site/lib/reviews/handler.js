@@ -3,6 +3,7 @@
 // «Отзывы» API. Served by api/data.js with module=reviews (/api/reviews is rewritten there).
 // Every op requires GB_ACCESS_CODE (lib/access-guard.js) except op=cron (CRON_SECRET).
 //   GET  op=health
+//   GET  op=ping                     access-code check for the Chrome extension (no data)
 //   GET  op=list                     table, settings, robot status
 //   GET  op=preview[&code]           messages that would be sent — nothing is sent
 //   GET  op=probe                    1–2 real orders: which field is the Kaspi product code
@@ -74,6 +75,8 @@ async function handler(req, res) {
     }
     const b = body(req);
     switch (op) {
+      // Cheap protected op: the Chrome extension checks its access code with it (guard ran already).
+      case 'ping': return send(res, 200, { ok: true, pong: true });
       case 'list': return send(res, 200, { ok: true, ...(await service.list()) });
       case 'preview': return send(res, 200, { ok: true, ...(await service.preview({ code: q.code })) });
       case 'probe': return send(res, 200, await kaspi.probe({ limit: Number(q.limit) || 2 }));

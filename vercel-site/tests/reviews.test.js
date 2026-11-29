@@ -77,8 +77,13 @@ test('several products: names joined, one link per product', () => {
   assert.equal(r.links.length, 2);
 });
 
-test('no Kaspi product code → not renderable; template without {ссылка} is rejected', () => {
-  assert.equal(tpl.renderMessage({ orderCode: '1', items: [{ name: 'X', productCode: '' }] }).ok, false);
+test('no Kaspi product code → placeholder 0 for the robot to fill; template without {ссылка} is rejected', () => {
+  const r = tpl.renderMessage({ orderCode: '1', items: [{ name: 'X', productCode: '' }] });
+  assert.equal(r.ok, true);
+  assert.equal(r.pending, true);
+  assert.equal(r.links[0].productCode, tpl.PENDING_CODE);
+  assert.match(r.text, /productCode=0&rating=5/);
+  assert.equal(tpl.renderMessage({ orderCode: '1', items: [] }).ok, false);
   assert.match(tpl.validateTemplate('Спасибо!'), /\{ссылка\}/);
 });
 
@@ -89,9 +94,11 @@ test('name normalisation keeps mixed case and fixes all-caps', () => {
 });
 
 // ---------- kaspi helpers ----------
-test('product code: masterproduct code first, numeric SKU prefix as fallback', () => {
-  assert.deepEqual(kaspiReviews.pickProductCode({ product: { attributes: { code: '117155763' } } }), { productCode: '117155763', codeSource: 'masterproduct.code' });
-  assert.equal(kaspiReviews.pickProductCode({ product: { attributes: { code: 'abc' } }, merchant: { attributes: { code: '146453310_166683933' } } }).productCode, '146453310');
+test('product code: only the numeric masterproduct code; the seller article is never used', () => {
+  assert.deepEqual(kaspiReviews.pickProductCode({ product: { attributes: { code: '160428768' } } }), { productCode: '160428768', codeSource: 'masterproduct.code' });
+  // Order 1160522435: seller article 167445435 is NOT the Kaspi product code (160428768).
+  assert.equal(kaspiReviews.pickProductCode({ product: { attributes: { code: 'abc' } }, merchant: { attributes: { code: '167445435' } } }).productCode, '');
+  assert.equal(kaspiReviews.pickProductCode({ merchant: { attributes: { code: '146453310_166683933' } } }).productCode, '');
   assert.equal(kaspiReviews.pickProductCode({}).productCode, '');
 });
 

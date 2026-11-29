@@ -193,7 +193,7 @@ async function showPreview(){
     const items=p.messages||[];
     m.querySelector('.gr-dialog').innerHTML=`<b style="font-size:18px">Предпросмотр${state.selected?' · заказ '+esc(state.selected):''}</b>
       <div class="gr-note">${state.selected?'Сообщение для выбранного заказа.':`Эти сообщения уйдут, когда робот возьмёт очередь (${p.autoSend?'автоотправка включена':'автоотправка выключена — сейчас ничего не уйдёт'}).`} Сейчас ничего не отправляется.</div>
-      ${items.length?items.map(x=>`<div class="gr-msg"><div class="gr-row"><span class="gr-code">${esc(x.code)}</span><span>${esc(x.firstName||'без имени')}</span><span class="gr-pill ${STATUS_CLS[x.status]||'muted'}">${esc(x.statusLabel)}</span></div>${x.ok?`<pre>${esc(x.text)}</pre>`:`<div class="gr-alert err" style="margin-top:8px">${esc(x.error)}</div>`}</div>`).join(''):'<div class="gr-empty">Нет сообщений в очереди</div>'}
+      ${items.length?items.map(x=>`<div class="gr-msg"><div class="gr-row"><span class="gr-code">${esc(x.code)}</span><span>${esc(x.firstName||'без имени')}</span><span class="gr-pill ${STATUS_CLS[x.status]||'muted'}">${esc(x.statusLabel)}</span></div>${x.ok?`${(x.links||[]).some(l=>l.pending)?'<div class="gr-note">productCode=0 — код товара робот возьмёт со страницы заказа перед отправкой.</div>':''}<pre>${esc(x.text)}</pre>`:`<div class="gr-alert err" style="margin-top:8px">${esc(x.error)}</div>`}</div>`).join(''):'<div class="gr-empty">Нет сообщений в очереди</div>'}
       <div style="margin-top:14px;text-align:right"><button class="gr-btn dark" data-close>Закрыть</button></div>`;
   }catch(e){m.querySelector('.gr-note').textContent=e.message}
 }

@@ -10,6 +10,21 @@
 | Робот | Chrome-расширение `chrome-extension/kaspi-date/` (`reviews-robot.js`, `kaspi-review.js`) | Каждые 20 минут забирает очередь с сайта и отправляет сообщения в фоновой вкладке kaspi.kz/mc, где продавец уже вошёл. Пароль не хранится. |
 | Сайт | `vercel-site/public/gb-reviews.js`, раздел «⭐ Отзывы» | Таблица заказов, переключатель автоотправки, шаблон, предпросмотр, отправка теста, статус робота. |
 
+## Кабинет Kaspi (проверено на реальном заказе 1160522435)
+
+| Что | Как |
+|---|---|
+| Карточка заказа | `https://kaspi.kz/mc/#/orders/{orderCode}?from=ARCHIVED`, ждать `div.single-order` |
+| Открыть чат | `div.web-chat-trigger` («Сообщения по заказу», блок «Покупатель») → click |
+| Виджет | `webchat-widget`, открытый shadow root, iframe нет |
+| Поле ввода | `textarea[data-testid="composer-input"]`; Vue: нативный setter + `input` (bubbles, composed) |
+| Отправить | `div[data-testid="composer-send"]`, виден только при тексте в поле (родитель `.chat-composer-input__send--visible`); Enter — только запасной вариант |
+| Сообщения / шапка | `[data-testid="message-bubble"]`, `[data-testid="message-list"]`, `[data-testid="chat-header"]` |
+| Подтверждение | поле опустело, последний `message-bubble` содержит ссылку `productreview` этого заказа |
+| Код товара | число в конце `a[href*="/shop/p/"]` в карточке: `…/shop/p/istorija-kazahstana-sbornik-testov-160428768` → `160428768`. Артикул продавца (`167445435`) не подходит |
+
+Робот перед отправкой пересобирает ссылки на отзыв по кодам со страницы заказа (`chrome-extension/kaspi-date/review-links.js`). Если товар со страницы не сопоставился, сообщение не уходит. Если API не дал кода товара, сайт ставит в ссылку `productCode=0`, и робот заменяет его. Робот также сверяет имя в шапке чата с именем покупателя.
+
 ## Правила
 
 - Автоотправка по умолчанию выключена и включается на сайте.
