@@ -12,6 +12,10 @@ const DYN_PRESETS=[['7d','7 дней'],['30d','30 дней'],['90d','90 дней
 const GRAINS=[['day','Дни'],['week','Недели'],['month','Месяцы']];
 const SOURCES=[['flip','Flip'],['kaspi','Kaspi'],['both','Вместе']];
 const C={flip:'#2a78d6',kaspi:'#eb6834',grid:'#eaecf0',axis:'#667085'};
+// Visual palette follows the GRANTS BOOK design system (light/dark) when it is loaded.
+function gbThemeColors(cfg){if(!window.GBTheme)return;const prev=Object.assign({},C);Object.assign(C,window.GBTheme.chart());if(cfg)for(const s of cfg.series){for(const k in prev){if(prev[k]===s.color&&C[k]){s.color=C[k];break}}}}
+function gbAlpha(hex,a){const m=/^#([0-9a-f]{6})$/i.exec(hex||'');if(!m)return 'rgba(0,122,255,'+a+')';const n=parseInt(m[1],16);return 'rgba('+(n>>16)+','+(n>>8&255)+','+(n&255)+','+a+')'}
+gbThemeColors();
 const VIEWED_KEY='gb_flip_orders_viewed_at';   // last time the orders tab was opened (badge counts after it)
 const NOTIFIED_KEY='gb_flip_notified_upto';      // newest firstSeenAt already announced (shared by all tabs)
 const CHECK_MS=60000;                            // the site checks for new orders once a minute
@@ -328,6 +332,7 @@ function draw(canvas,cfg,hover){
   const rect=canvas.getBoundingClientRect(),dpr=Math.max(1,window.devicePixelRatio||1);
   canvas.width=Math.max(1,Math.round(rect.width*dpr));canvas.height=Math.max(1,Math.round(rect.height*dpr));
   const ctx=canvas.getContext('2d');ctx.setTransform(dpr,0,0,dpr,0,0);const W=rect.width,H=rect.height;ctx.clearRect(0,0,W,H);
+  gbThemeColors(cfg);
   const n=cfg.labels.length;if(!n)return;
   let max=0;for(let i=0;i<n;i++)max=Math.max(max,cfg.series.reduce((a,s)=>a+Math.max(0,s.values[i]||0),0));
   if(!max)max=1;max*=1.08;
@@ -337,7 +342,7 @@ function draw(canvas,cfg,hover){
   for(let k=0;k<=4;k++){const v=max*k/4,y=yOf(v);ctx.beginPath();ctx.moveTo(left,Math.round(y)+.5);ctx.lineTo(W-right,Math.round(y)+.5);ctx.stroke();ctx.fillText(short(v),left-8,y+4)}
   ctx.textAlign='center';const every=Math.max(1,Math.ceil(n/Math.max(2,Math.floor(pw/64))));
   for(let i=0;i<n;i++)if(i%every===0)ctx.fillText(String(cfg.labels[i]).split('–')[0],left+i*step+step/2,H-8);
-  if(hover>=0){ctx.fillStyle='rgba(16,24,40,.05)';ctx.fillRect(left+hover*step,top,step,ph)}
+  if(hover>=0){ctx.fillStyle=C.hover||'rgba(16,24,40,.05)';ctx.fillRect(left+hover*step,top,step,ph)}
   const bw=Math.max(2,Math.min(42,step-2));
   for(let i=0;i<n;i++){let base=0;const x=left+i*step+step/2-bw/2;cfg.series.forEach((s,si)=>{const v=Math.max(0,s.values[i]||0);if(!v)return;const y1=yOf(base+v),h=Math.max(1,yOf(base)-y1-(si?2:0));ctx.fillStyle=s.color;const isTop=cfg.series.slice(si+1).every(t=>!(t.values[i]>0)),r=Math.min(4,bw/2,h);ctx.beginPath();if(isTop&&ctx.roundRect)ctx.roundRect(x,y1,bw,h,[r,r,0,0]);else ctx.rect(x,y1,bw,h);ctx.fill();base+=v})}
 }

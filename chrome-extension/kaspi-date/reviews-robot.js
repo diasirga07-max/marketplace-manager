@@ -86,7 +86,9 @@ async function gbrLogLocal(lines) {
 async function gbrApi(cfg, op, { method = 'GET', body, params = {} } = {}) {
   const q = new URLSearchParams({ module: 'reviews', op, ...params, t: String(Date.now()) });
   const headers = { accept: 'application/json' };
-  if (cfg.accessCode) headers['X-GB-Access'] = cfg.accessCode;
+  // Header values may be ISO-8859-1 only: a Cyrillic access code would make fetch() throw.
+  // Encoded like gb-api-guard.js; lib/access-guard.js decodes it. Texts go only in the JSON body.
+  if (cfg.accessCode) headers['X-GB-Access'] = encodeURIComponent(cfg.accessCode);
   if (body) headers['content-type'] = 'application/json';
   const response = await fetch(`${cfg.origin}/api/data?${q.toString()}`, { method, headers, body: body ? JSON.stringify(body) : undefined, cache: 'no-store' });
   const json = await response.json().catch(() => ({}));

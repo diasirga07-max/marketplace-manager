@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "GRANTS BOOK — Kaspi даты и отзывы",
-  "version": "1.5.0",
+  "version": "1.5.1",
   "description": "GRANTS BOOK: Kaspi даты, просьба об отзыве в чат Kaspi после выдачи заказа, WB цены через браузер.",
   "permissions": [
     "tabs",

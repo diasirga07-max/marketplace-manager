@@ -48,38 +48,38 @@ function runRobotNow(){
 function addStyle(){
   if($('#gbReviewsStyle'))return;
   const st=document.createElement('style');st.id='gbReviewsStyle';st.textContent=`
-#gbReviews{--bg:#f5f7fa;--card:#fff;--line:#e4e7ec;--ink:#101828;--muted:#667085;position:fixed;inset:58px 0 0;z-index:2147483250;background:var(--bg);display:none;flex-direction:column;font-family:Inter,Arial,sans-serif;color:var(--ink);overflow:auto}
+#gbReviews{--bg:#f5f7fa;--card:#fff;--line:#e4e7ec;--ink:#101828;--muted:#667085;--soft:#f2f4f7;position:fixed;inset:58px 0 0;z-index:2147483250;background:var(--bg);display:none;flex-direction:column;font-family:Inter,Arial,sans-serif;color:var(--ink);overflow:auto}
 #gbReviews *{box-sizing:border-box}
-.gr-head{background:#fff;border-bottom:1px solid var(--line);padding:12px 18px;display:flex;flex-wrap:wrap;gap:8px;align-items:center;position:sticky;top:0;z-index:2}
+.gr-head{background:var(--card);border-bottom:1px solid var(--line);padding:12px 18px;display:flex;flex-wrap:wrap;gap:8px;align-items:center;position:sticky;top:0;z-index:2}
 .gr-title{font-size:24px;font-weight:900;margin-right:auto}.gr-sub{font-size:12px;color:var(--muted);font-weight:500}
-.gr-btn{border:1px solid #d0d5dd;background:#fff;border-radius:10px;padding:8px 12px;font-weight:800;cursor:pointer;color:var(--ink);font-size:13px}
-.gr-btn.dark{background:#111;color:#fff;border-color:#111}.gr-btn.green{background:#067647;color:#fff;border-color:#067647}.gr-btn:disabled{opacity:.5;cursor:not-allowed}
+.gr-btn{border:1px solid var(--line);background:var(--card);border-radius:10px;padding:8px 12px;font-weight:800;cursor:pointer;color:var(--ink);font-size:13px;font-family:inherit}
+.gr-btn.dark{background:var(--ink);color:var(--card);border-color:var(--ink)}.gr-btn.green{background:#067647;color:#fff;border-color:#067647}.gr-btn:disabled{opacity:.5;cursor:not-allowed}
 .gr-body{padding:16px 18px;display:grid;gap:14px;max-width:1300px;width:100%;margin:0 auto}
 .gr-card{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:14px 16px}
 .gr-row{display:flex;flex-wrap:wrap;gap:10px 18px;align-items:center}
 .gr-pill{display:inline-flex;align-items:center;gap:5px;padding:3px 9px;border-radius:999px;font-size:12px;font-weight:800;white-space:nowrap}
-.gr-pill.ok{background:#ecfdf3;color:#027a48}.gr-pill.warn{background:#fffaeb;color:#b54708}.gr-pill.err{background:#fef3f2;color:#b42318}.gr-pill.muted{background:#f2f4f7;color:#475467}.gr-pill.info{background:#eff8ff;color:#175cd3}
+.gr-pill.ok{background:rgba(18,183,106,.14);color:#12a05c}.gr-pill.warn{background:rgba(247,144,9,.15);color:#c4690b}.gr-pill.err{background:rgba(240,68,56,.14);color:#e0352b}.gr-pill.muted{background:var(--soft);color:var(--muted)}.gr-pill.info{background:rgba(46,144,250,.14);color:#2e7fe0}
 .gr-k{font-size:11px;color:var(--muted);text-transform:uppercase;font-weight:800;letter-spacing:.03em}.gr-v{font-size:14px;font-weight:700}
 .gr-switch{display:inline-flex;align-items:center;gap:10px;cursor:pointer;font-weight:800;font-size:15px}
-.gr-switch input{appearance:none;width:44px;height:24px;border-radius:999px;background:#d0d5dd;position:relative;cursor:pointer;transition:.15s;margin:0}
+.gr-switch input{appearance:none;width:44px;height:24px;border-radius:999px;background:var(--line);position:relative;cursor:pointer;transition:.15s;margin:0}
 .gr-switch input:checked{background:#067647}.gr-switch input::after{content:'';position:absolute;top:3px;left:3px;width:18px;height:18px;border-radius:50%;background:#fff;transition:.15s}.gr-switch input:checked::after{left:23px}
 .gr-note{font-size:12px;color:var(--muted);margin-top:6px;line-height:1.45}
-.gr-alert{padding:10px 12px;border-radius:10px;font-size:13px;line-height:1.4}.gr-alert.err{background:#fef3f2;color:#b42318}.gr-alert.warn{background:#fffaeb;color:#7a2e0e}.gr-alert.ok{background:#ecfdf3;color:#05603a}
+.gr-alert{padding:10px 12px;border-radius:10px;font-size:13px;line-height:1.4}.gr-alert.err{background:rgba(240,68,56,.12);color:#e0352b}.gr-alert.warn{background:rgba(247,144,9,.13);color:#c4690b}.gr-alert.ok{background:rgba(18,183,106,.12);color:#12a05c}
 .gr-chips{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:10px}
-.gr-chip{border:1px solid #d0d5dd;background:#fff;border-radius:999px;padding:5px 10px;font-size:12px;font-weight:800;cursor:pointer}.gr-chip.on{background:#111;color:#fff;border-color:#111}
+.gr-chip{border:1px solid var(--line);background:var(--card);color:var(--ink);border-radius:999px;padding:5px 10px;font-size:12px;font-weight:800;cursor:pointer}.gr-chip.on{background:var(--ink);color:var(--card);border-color:var(--ink)}
 .gr-tablewrap{overflow:auto}
 .gr-table{width:100%;border-collapse:collapse;font-size:13px}
 .gr-table th{text-align:left;font-size:11px;color:var(--muted);text-transform:uppercase;padding:8px;border-bottom:1px solid var(--line);white-space:nowrap}
-.gr-table td{padding:8px;border-bottom:1px solid #f2f4f7;vertical-align:top}
-.gr-table tr.sel td{background:#f0f9ff}.gr-table tr{cursor:pointer}
-.gr-code{font-family:ui-monospace,monospace;font-weight:800}.gr-err{color:#b42318;font-size:12px;max-width:360px}.gr-goods{max-width:380px}
-textarea.gr-tpl{width:100%;min-height:280px;border:1px solid #d0d5dd;border-radius:12px;padding:12px;font:14px/1.45 Inter,Arial,sans-serif;resize:vertical}
-input.gr-in{border:1px solid #d0d5dd;border-radius:9px;padding:7px 9px;font:inherit;min-width:200px}
-.gr-log{font:12px/1.4 ui-monospace,monospace;background:#f9fafb;border-radius:10px;padding:10px;max-height:240px;overflow:auto;white-space:pre-wrap}
+.gr-table td{padding:8px;border-bottom:1px solid var(--soft);vertical-align:top}
+.gr-table tr.sel td{background:rgba(46,144,250,.10)}.gr-table tr{cursor:pointer}
+.gr-code{font-family:ui-monospace,monospace;font-weight:800}.gr-err{color:#e0352b;font-size:12px;max-width:360px}.gr-goods{max-width:380px}
+textarea.gr-tpl{width:100%;min-height:280px;border:1px solid var(--line);background:var(--card);color:var(--ink);border-radius:12px;padding:12px;font:14px/1.45 Inter,Arial,sans-serif;resize:vertical}
+input.gr-in{border:1px solid var(--line);background:var(--card);color:var(--ink);border-radius:9px;padding:7px 9px;font:inherit;min-width:200px}
+.gr-log{font:12px/1.4 ui-monospace,monospace;background:var(--soft);border-radius:10px;padding:10px;max-height:240px;overflow:auto;white-space:pre-wrap}
 .gr-modal{position:fixed;inset:0;background:rgba(16,24,40,.45);z-index:2147483300;display:flex;align-items:flex-start;justify-content:center;padding:40px 14px;overflow:auto}
-.gr-dialog{background:#fff;border-radius:16px;max-width:820px;width:100%;padding:16px 18px}
-.gr-msg{border:1px solid var(--line,#e4e7ec);border-radius:12px;padding:10px 12px;margin-top:10px}
-.gr-msg pre{white-space:pre-wrap;word-break:break-word;font:13px/1.45 Inter,Arial,sans-serif;margin:8px 0 0;background:#f9fafb;padding:10px;border-radius:9px}
+.gr-dialog{background:var(--card);color:var(--ink);border-radius:16px;max-width:820px;width:100%;padding:16px 18px}
+.gr-msg{border:1px solid var(--line);border-radius:12px;padding:10px 12px;margin-top:10px}
+.gr-msg pre{white-space:pre-wrap;word-break:break-word;font:13px/1.45 Inter,Arial,sans-serif;margin:8px 0 0;background:var(--soft);padding:10px;border-radius:9px}
 .gr-empty{padding:30px;text-align:center;color:var(--muted)}
 @media(max-width:820px){#gbReviews{inset:52px 0 0}.gr-title{font-size:20px}.gr-body{padding:10px}}
 `;document.head.appendChild(st);
@@ -161,7 +161,7 @@ function render(){
     <button class="gr-btn" data-act="scan" ${state.busy?'disabled':''}>${state.busy==='scan'?'Обновляю…':'↻ Обновить из Kaspi'}</button>
     <button class="gr-btn" data-act="preview" ${state.busy?'disabled':''}>👁 Предпросмотр</button>
     <button class="gr-btn green" data-act="test" ${state.busy||!state.selected?'disabled':''} title="Выберите заказ в таблице">✉️ Отправить тест${state.selected?' · '+esc(state.selected):''}</button>
-    <button class="gr-btn dark" data-act="close">Закрыть</button></div>`;
+    <button class="gr-btn dark" id="grClose" data-act="close">Закрыть</button></div>`;
   let body;
   if(!d)body=`<div class="gr-body"><div class="gr-card gr-empty">${state.error?`<div class="gr-alert err">${esc(state.error)}</div>`:'Загрузка…'}</div></div>`;
   else body=`<div class="gr-body">${state.error?`<div class="gr-alert err">${esc(state.error)}</div>`:''}${state.notice?`<div class="gr-alert ${state.notice.cls}">${esc(state.notice.text)}</div>`:''}${robotBlock(d)}${settingsBlock(d)}${tableBlock(d)}${logBlock(d)}</div>`;
@@ -183,7 +183,7 @@ async function load(){
 function modal(html){
   const m=document.createElement('div');m.className='gr-modal';m.innerHTML=`<div class="gr-dialog">${html}<div style="margin-top:14px;text-align:right"><button class="gr-btn dark" data-close>Закрыть</button></div></div>`;
   m.addEventListener('click',e=>{if(e.target===m||e.target.closest('[data-close]'))m.remove()});
-  document.body.appendChild(m);return m;
+  build().appendChild(m);return m;
 }
 
 async function showPreview(){

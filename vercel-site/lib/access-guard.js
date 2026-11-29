@@ -4,6 +4,33 @@ const crypto = require('node:crypto');
 
 let hasWarnedAboutDisabledGuard = false;
 
+// HTTP headers can carry only ISO-8859-1, so the browser sends the code
+// encodeURIComponent()-encoded (a Cyrillic code would otherwise fail to be set
+// at all). The server decodes it; a plain, unencoded code is still accepted.
+function decodeCode(value) {
+  try {
+    return decodeURIComponent(value);
+  } catch {
+    return value; // not percent-encoded (or a stray '%'): use as is
+  }
+}
+
+function sameSecret(given, expected) {
+  const a = crypto.createHash('sha256').update(String(given)).digest();
+  const b = crypto.createHash('sha256').update(String(expected)).digest();
+  return crypto.timingSafeEqual(a, b);
+}
+
+function codeMatches(supplied, expected) {
+  if (supplied == null || supplied === '') return false;
+  const raw = String(supplied);
+  const decoded = decodeCode(raw);
+  // Evaluate both comparisons so timing does not depend on which form matched.
+  const plain = sameSecret(raw, expected);
+  const viaDecode = sameSecret(decoded, expected);
+  return plain || viaDecode;
+}
+
 function protect(handler, { isPublic } = {}) {
   return function guardedHandler(req, res) {
     const expected = String(process.env.GB_ACCESS_CODE || '').trim();
@@ -23,10 +50,8 @@ function protect(handler, { isPublic } = {}) {
     const headerValue = headers['x-gb-access'] ?? headers['X-GB-Access'];
     const supplied = headerValue == null ? req.query?.access : headerValue;
     const code = Array.isArray(supplied) ? supplied[0] : supplied;
-    const givenHash = crypto.createHash('sha256').update(String(code ?? '')).digest();
-    const expectedHash = crypto.createHash('sha256').update(String(expected)).digest();
 
-    if (crypto.timingSafeEqual(givenHash, expectedHash)) {
+    if (codeMatches(code, expected)) {
       return handler(req, res);
     }
 
@@ -42,4 +67,4 @@ function protect(handler, { isPublic } = {}) {
   };
 }
 
-module.exports = { protect };
+module.exports = { protect, __test: { codeMatches, decodeCode } };

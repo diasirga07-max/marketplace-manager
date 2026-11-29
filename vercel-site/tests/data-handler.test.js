@@ -87,7 +87,7 @@ test('browser sales UI uses the active deployment and renders confirmed profit',
   const guard = read('../public/gb-api-guard.js');
   const vercel = JSON.parse(read('../vercel.json'));
 
-  assert.match(shell, /gb-api-guard\.js\?v=20261018-1/);
+  assert.match(shell, /gb-api-guard\.js\?v=20261129-1/);
   assert.match(shell, /const API_BASE='\/api\/data'/);
   assert.match(shell, /\['confirmedProfit'\]/);
   assert.match(shell, /profit=complete\?summary\.profit:confirmed/);
@@ -124,7 +124,7 @@ test('browser sales UI uses the active deployment and renders confirmed profit',
     Error,
   };
   vm.runInNewContext(apiPatch, context);
-  assert.match(context.h, /<script src='\/gb-api-guard\.js\?v=20261018-1'><\/script>/);
+  assert.match(context.h, /<script src='\/gb-api-guard\.js\?v=20261129-1'><\/script>/);
   assert.match(context.h, /const API_BASE='\/api\/data'/);
 
   const calls = [];
