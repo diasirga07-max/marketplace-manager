@@ -8,6 +8,8 @@
 //              the greeting instead: «Сәлеметсіз бе» for a Kazakh line, «Здравствуйте» otherwise.
 //   {Товар}  — product names, joined as «A», «B» (the template already has the outer quotes).
 //   {ссылка} — review link; several products → one line per product: «Name»: link.
+//              A product without a known Kaspi code gets productCode=0 (PENDING_CODE): the robot
+//              replaces it with the code from the order page (/shop/p/…-<code>) or does not send.
 //   {Заказ}  — order code.
 
 const REVIEW_URL = 'https://kaspi.kz/shop/review/productreview';
@@ -28,6 +30,9 @@ const DEFAULT_TEMPLATE = [
 
 const DEFAULT_GREETING_KZ = 'Сәлеметсіз бе';
 const DEFAULT_GREETING_RU = 'Здравствуйте';
+
+// Placeholder product code, filled in by the robot from the order page.
+const PENDING_CODE = '0';
 
 // Marker the extension looks for in a chat: our message is already there.
 const REVIEW_LINK_MARKER = 'productreview';
@@ -81,10 +86,13 @@ function renderMessage({ template, firstName, items, orderCode, greetingKz, gree
   if (!code) return { ok: false, error: 'Нет номера заказа', text: '', links: [] };
 
   const products = uniqueProducts(items);
-  const withCode = products.filter((p) => /^\d+$/.test(p.productCode));
-  if (!withCode.length) return { ok: false, error: 'Нет кода товара Kaspi (productCode) — ссылку на отзыв не собрать', text: '', links: [] };
+  if (!products.length) return { ok: false, error: 'В заказе нет товаров — ссылку на отзыв не собрать', text: '', links: [] };
 
-  const links = withCode.map((p) => ({ name: p.name, productCode: p.productCode, url: reviewUrl(code, p.productCode) }));
+  const links = products.map((p) => {
+    const known = /^\d{5,}$/.test(p.productCode);
+    const productCode = known ? p.productCode : PENDING_CODE;
+    return { name: p.name, productCode, pending: !known, url: reviewUrl(code, productCode) };
+  });
   const linkBlock = links.length === 1 ? links[0].url : links.map((l) => `«${l.name}»: ${l.url}`).join('\n');
   const goods = products.map((p) => p.name).join('», «');
   const name = normalizeName(firstName);
@@ -103,13 +111,14 @@ function renderMessage({ template, firstName, items, orderCode, greetingKz, gree
     return out.split('{Товар}').join(goods).split('{Заказ}').join(code);
   });
   const text = lines.join('\n').split('{ссылка}').join(linkBlock).trim();
-  return { ok: true, text, links, error: '' };
+  return { ok: true, text, links, pending: links.some((l) => l.pending), error: '' };
 }
 
 module.exports = {
   DEFAULT_GREETING_KZ,
   DEFAULT_GREETING_RU,
   DEFAULT_TEMPLATE,
+  PENDING_CODE,
   REVIEW_LINK_MARKER,
   normalizeName,
   renderMessage,

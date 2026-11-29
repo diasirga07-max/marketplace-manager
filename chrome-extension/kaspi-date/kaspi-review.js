@@ -1,34 +1,41 @@
 // GRANTS BOOK · «Отзывы»: helpers that run inside the kaspi.kz/mc tab.
-// Injected by reviews-robot.js / popup.js with chrome.scripting.executeScript({ files: ['kaspi-review.js'] }),
+// Injected with chrome.scripting.executeScript({ files: ['review-links.js', 'kaspi-review.js'] }),
 // then called as window.__GB_REVIEW__[name](args). Re-injection is safe.
 //
-// What the cabinet looks like (snapshot 29.11.2026):
-//   • the chat is NOT part of the page: it is the web component <webchat-widget> with its own
-//     shadow DOM — a «Сообщения» panel on the right (search «Поиск в чатах», tabs Все / Новые /
-//     Заказы / Товары, conversation view with the field «Сообщение…»). Ordinary querySelector
-//     does not see inside it, so every lookup here walks the shadow roots too
-//     (chrome.dom.openOrClosedShadowRoot also opens closed roots for an extension).
-//   • there is no /orders/{code} page: an order is opened with the «Номер заказа» field + «Поиск»,
-//     the same way the date feature (kaspi-automation.js) does it.
-// Selector overrides live in chrome.storage.local.gbReviewsSelectors and arrive here as `cfg`.
+// Kaspi seller cabinet, checked on a real order (1160522435), 29.11.2026:
+//   order card   https://kaspi.kz/mc/#/orders/{code}?from=ARCHIVED → div.single-order
+//   products     a[href*="/shop/p/"] in the card; the number at the end is the Kaspi product code
+//   open chat    div.web-chat-trigger («Сообщения по заказу», block «Покупатель») → click
+//   chat widget  <webchat-widget>, OPEN shadow root, no iframe; stable data-testid:
+//                textarea[data-testid="composer-input"] (placeholder «Сообщение...»)
+//                div[data-testid="composer-send"] — a DIV; visible (parent
+//                  .chat-composer-input__send--visible) only when the field has text
+//                [data-testid="message-bubble"], [data-testid="message-list"],
+//                [data-testid="chat-header"], [data-testid="frame-control-close"]
+//   typing (Vue) native value setter + input event (bubbles, composed)
+// Overrides: chrome.storage.local.gbReviewsSelectors arrive here as `cfg`.
 (() => {
   'use strict';
-  if (window.__GB_REVIEW__ && window.__GB_REVIEW__.version === 3) return;
+  if (window.__GB_REVIEW__ && window.__GB_REVIEW__.version === 4) return;
 
-  const DEFAULTS = {
-    archiveHash: '#/orders?status=ARCHIVED',
-    chatButtonTexts: ['Написать покупателю', 'Чат с покупателем', 'Написать сообщение', 'Связаться с покупателем', 'Открыть чат', 'Написать', 'Чат'],
-    chatButtonSelector: '',
-    inputSelector: '',
-    sendButtonSelector: '',
-    sendButtonTexts: ['Отправить'],
-    chatRootSelector: '',
+  const SEL = {
+    orderCard: 'div.single-order',
+    productLinks: 'a[href*="/shop/p/"]',
+    chatTrigger: 'div.web-chat-trigger',
+    widget: 'webchat-widget',
+    input: 'textarea[data-testid="composer-input"]',
+    send: '[data-testid="composer-send"]',
+    sendVisibleClass: 'chat-composer-input__send--visible',
+    bubble: '[data-testid="message-bubble"]',
+    list: '[data-testid="message-list"]',
+    header: '[data-testid="chat-header"]',
+    close: '[data-testid="frame-control-close"]',
   };
 
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   const visible = (el) => !!(el && el.isConnected && (el.offsetWidth || el.offsetHeight || el.getClientRects().length));
   const textOf = (el) => String((el && (el.innerText || el.textContent)) || '').replace(/\s+/g, ' ').trim();
-  const conf = (cfg) => ({ ...DEFAULTS, ...(cfg || {}) });
+  const sel = (cfg) => ({ ...SEL, ...(cfg || {}) });
 
   async function waitFor(fn, timeout = 15000, step = 250) {
     const started = Date.now();
@@ -39,46 +46,6 @@
     return null;
   }
 
-  // ---------- shadow DOM ----------
-  function shadowOf(el) {
-    if (el.shadowRoot) return el.shadowRoot;
-    try {
-      if (typeof chrome !== 'undefined' && chrome.dom && chrome.dom.openOrClosedShadowRoot) return chrome.dom.openOrClosedShadowRoot(el) || null;
-    } catch (_) { /* not an extension context */ }
-    return null;
-  }
-
-  // document + every shadow root inside it (recursively).
-  function allRoots() {
-    const roots = [document];
-    for (let i = 0; i < roots.length; i += 1) {
-      for (const el of roots[i].querySelectorAll('*')) {
-        const sr = shadowOf(el);
-        if (sr && !roots.includes(sr)) roots.push(sr);
-      }
-    }
-    return roots;
-  }
-
-  function qa(selector, scope) {
-    const roots = scope ? [scope] : allRoots();
-    const out = [];
-    for (const r of roots) for (const el of r.querySelectorAll(selector)) out.push(el);
-    return out;
-  }
-
-  function widgetRoot() {
-    const host = document.querySelector('webchat-widget');
-    return host ? shadowOf(host) : null;
-  }
-
-  // Inside a shadow root walk up across the host boundary.
-  function parentOf(el) {
-    if (el.parentElement) return el.parentElement;
-    const root = el.getRootNode && el.getRootNode();
-    return root && root.host ? root.host : null;
-  }
-
   function click(el) {
     try { el.scrollIntoView({ block: 'center', inline: 'center' }); } catch (_) { /* ignore */ }
     for (const type of ['pointerdown', 'mousedown', 'pointerup', 'mouseup']) {
@@ -87,265 +54,169 @@
     el.click();
   }
 
-  function setNativeValue(input, value) {
-    const proto = input instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
-    const desc = Object.getOwnPropertyDescriptor(proto, 'value');
-    if (desc && desc.set) desc.set.call(input, value); else input.value = value;
-    input.dispatchEvent(new InputEvent('input', { bubbles: true, composed: true, inputType: 'insertText', data: value }));
-    input.dispatchEvent(new Event('change', { bubbles: true, composed: true }));
+  function widgetRoot(s) {
+    const host = document.querySelector(s.widget);
+    return host ? host.shadowRoot : null; // the shadow root is open
   }
+
+  const inputOf = (s) => { const r = widgetRoot(s); const el = r && r.querySelector(s.input); return visible(el) ? el : null; };
+  const bubbles = (s) => { const r = widgetRoot(s); return r ? [...r.querySelectorAll(s.bubble)] : []; };
+  const bubbleText = (b) => `${b.textContent || ''} ${[...b.querySelectorAll('a[href]')].map((a) => a.getAttribute('href')).join(' ')}`;
 
   function loginState() {
-    const href = location.href;
-    const password = qa('input[type="password"]').some(visible);
+    const password = [...document.querySelectorAll('input[type="password"]')].some(visible);
     const onMc = location.hostname === 'kaspi.kz' && location.pathname.startsWith('/mc');
     const loginRoute = /login|signin|auth|idmc/i.test(location.hash + location.pathname + location.hostname);
-    const smsHint = /код из sms|sms-код|введите код|смс/i.test(textOf(document.body).slice(0, 4000));
-    return { url: href, title: document.title, loggedIn: onMc && !password && !loginRoute, password, loginRoute, smsHint };
+    return { url: location.href, title: document.title, loggedIn: onMc && !password && !loginRoute, password, loginRoute };
   }
 
-  // ---------- order ----------
-  const orderSearchInput = () => [...document.querySelectorAll('input')].filter(visible)
-    .find((i) => /номер заказа/i.test(`${i.placeholder || ''} ${i.getAttribute('aria-label') || ''}`)) || null;
-
-  // Opens the order card by its code: Архив → «Номер заказа» → «Поиск» → the order in the results.
-  async function openOrder({ code, cfg } = {}) {
-    const c = conf(cfg);
-    const want = String(code);
-    if (!/^#\/orders/.test(location.hash)) location.hash = c.archiveHash;
-    let input = await waitFor(orderSearchInput, 15000);
-    if (!input) { location.hash = c.archiveHash; input = await waitFor(orderSearchInput, 15000); }
-    if (!input) return { ok: false, step: 'order_search', error: 'Не найдено поле «Номер заказа» в кабинете' };
-    input.focus();
-    setNativeValue(input, want);
-    const button = [...document.querySelectorAll('button')].filter(visible).find((b) => textOf(b) === 'Поиск');
-    if (button) click(button); else input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', keyCode: 13, bubbles: true }));
-    const isCode = (el) => { const t = textOf(el); return t === want || t === `№ ${want}` || t === `№${want}`; };
-    // Prefer the clickable element itself (a link / button with the number), not the table cell around it.
-    const findHit = () => {
-      const matches = [...document.querySelectorAll('a, button, [role="button"], td, span, div')].filter(visible).filter(isCode);
-      if (!matches.length) return null;
-      return matches.find((el) => el.matches('a, button, [role="button"]'))
-        || matches.map((el) => el.querySelector('a, button, [role="button"]')).find(Boolean)
-        || matches.map((el) => el.closest('a, button, [role="button"]')).find(Boolean)
-        || matches[matches.length - 1];
-    };
-    const hit = await waitFor(findHit, 20000);
-    if (!hit) return { ok: false, step: 'order_not_found', error: `Заказ ${want} не найден поиском в кабинете` };
-    const before = location.href;
-    click(hit);
-    // The card is open when the URL changed or the search list is gone while the number is still on screen.
-    const opened = await waitFor(() => location.href !== before || (!orderSearchInput() && textOf(document.body).includes(want)), 12000);
-    if (!opened) return { ok: false, step: 'order_card', error: `Карточка заказа ${want} не открылась` };
-    await sleep(1500);
-    return { ok: true, url: location.href };
-  }
-
-  // ---------- chat ----------
-  function chatInputs(c) {
-    if (c.inputSelector) return qa(c.inputSelector).filter(visible);
-    const wr = widgetRoot();
-    const pick = (scope) => {
-      const all = qa('textarea, [contenteditable="true"], [contenteditable=""], input[type="text"], input:not([type])', scope).filter(visible);
-      return all.filter((el) => !/поиск/i.test(el.getAttribute('placeholder') || '')
-        && (/сообщ|message|напиш|хабарлама|жаз/i.test(`${el.getAttribute('placeholder') || ''} ${el.getAttribute('aria-label') || ''} ${el.getAttribute('data-placeholder') || ''}`)
-          || el.tagName === 'TEXTAREA' || el.isContentEditable));
-    };
-    if (wr) { const inWidget = pick(wr); if (inWidget.length) return inWidget; }
-    return pick(null);
-  }
-
-  function chatInput(c) {
-    const list = chatInputs(c);
-    return list.length ? list[list.length - 1] : null;
-  }
-
-  function chatRoot(c, input) {
-    if (c.chatRootSelector) return qa(c.chatRootSelector)[0] || null;
-    if (!input) return null;
-    let el = parentOf(input);
-    for (let i = 0; el && i < 14; i += 1, el = parentOf(el)) {
-      if (el.tagName === 'WEBCHAT-WIDGET') return el;
-      const rect = el.getBoundingClientRect();
-      if (rect.height >= 280 && textOf(el).length > 0) return el;
+  // Products of the order card: [{ code, name, href }] — the code comes from the /shop/p/ link.
+  function orderProducts(s) {
+    const card = document.querySelector(s.orderCard);
+    if (!card) return [];
+    const seen = new Map();
+    for (const a of card.querySelectorAll(s.productLinks)) {
+      const code = globalThis.GBReviewLinks.productCodeFromHref(a.getAttribute('href'));
+      if (code && !seen.has(code)) seen.set(code, { code, name: textOf(a) || a.getAttribute('title') || '', href: a.getAttribute('href') });
     }
-    return parentOf(input);
+    return [...seen.values()];
   }
 
-  function chatButtonCandidates(c) {
-    if (c.chatButtonSelector) return qa(c.chatButtonSelector).filter(visible);
-    const nodes = qa('button, a, [role="button"], [role="tab"]').filter(visible);
-    const out = [];
-    for (const t of c.chatButtonTexts) {
-      const q = t.toLowerCase();
-      for (const el of nodes) {
-        const label = `${textOf(el)} ${el.getAttribute('aria-label') || ''} ${el.getAttribute('title') || ''}`.toLowerCase().trim();
-        if ((label === q || (q.length > 4 && label.includes(q))) && !out.includes(el)) out.push(el);
-      }
-    }
-    return out;
-  }
+  const norm = (v) => String(v || '').toLowerCase().replace(/ё/g, 'е').replace(/[^\p{L}]+/gu, '');
 
-  function sendButton(c, root, input) {
-    if (c.sendButtonSelector) return qa(c.sendButtonSelector).filter(visible).pop() || null;
-    const scope = root && root.tagName === 'WEBCHAT-WIDGET' ? widgetRoot() : root;
-    const buttons = qa('button, [role="button"]', scope || null).filter(visible);
-    const byLabel = buttons.find((b) => /отправ|send|жіберу/i.test(`${b.getAttribute('aria-label') || ''} ${b.getAttribute('title') || ''} ${b.getAttribute('type') === 'submit' ? 'send' : ''}`));
-    if (byLabel) return byLabel;
-    const byText = buttons.find((b) => c.sendButtonTexts.some((t) => textOf(b).toLowerCase() === t.toLowerCase()));
-    if (byText) return byText;
-    return null; // icon-only button unknown → Enter in the field (see sendMessage)
-  }
-
-  function describe(el) {
-    if (!el) return null;
-    const attrs = {};
-    for (const a of ['id', 'class', 'role', 'type', 'name', 'placeholder', 'aria-label', 'title', 'data-testid', 'contenteditable', 'href']) {
-      const v = el.getAttribute && el.getAttribute(a);
-      if (v != null && v !== '') attrs[a] = String(v).slice(0, 120);
-    }
-    const root = el.getRootNode && el.getRootNode();
-    return { tag: el.tagName.toLowerCase(), attrs, text: textOf(el).slice(0, 80), inShadow: Boolean(root && root.host) };
-  }
-
-  async function openChat({ code, cfg } = {}) {
-    const c = conf(cfg);
+  // The robot loads #/orders/{code}?from=ARCHIVED first; this waits for the card and opens the chat.
+  async function openChat({ code, firstName = '', cfg } = {}) {
+    const s = sel(cfg);
     const state = loginState();
     if (!state.loggedIn) return { ok: false, step: 'login', needsLogin: true, error: 'Kaspi просит вход', state };
-    const order = await openOrder({ code, cfg });
-    if (!order.ok) return order;
-    let input = chatInput(c);
-    if (!input) {
-      const candidates = chatButtonCandidates(c);
-      if (!candidates.length) return { ok: false, step: 'chat_button', error: 'В карточке заказа не найдена кнопка чата с покупателем' };
-      click(candidates[0]);
-      input = await waitFor(() => chatInput(c), 15000);
-      if (!input) return { ok: false, step: 'chat_input', error: 'Чат не открылся (нет поля «Сообщение…»)', clicked: describe(candidates[0]) };
+    // The robot loads #/orders/{code}?from=ARCHIVED; make sure the SPA really is on that route.
+    if (!location.hash.startsWith(`#/orders/${code}`)) location.hash = `#/orders/${code}?from=ARCHIVED`;
+    const card = await waitFor(() => { const c = document.querySelector(s.orderCard); return c && visible(c) && textOf(c).includes(String(code)) ? c : null; }, 25000);
+    if (!card) return { ok: false, step: 'order', error: `Карточка заказа ${code} не открылась (нет div.single-order с этим номером)` };
+    await sleep(800);
+    const products = orderProducts(s);
+    if (!inputOf(s)) {
+      const trigger = [...card.querySelectorAll(s.chatTrigger)].find(visible) || [...document.querySelectorAll(s.chatTrigger)].find(visible);
+      if (!trigger) return { ok: false, step: 'chat_trigger', error: 'В карточке нет «Сообщения по заказу» (div.web-chat-trigger)', products };
+      click(trigger);
     }
-    const root = chatRoot(c, input);
-    await sleep(1500); // let the history load
-    return { ok: true, input: describe(input), root: describe(root) };
-  }
-
-  function chatText(root) {
-    if (!root) return { text: '', hrefs: [] };
-    const scope = root.tagName === 'WEBCHAT-WIDGET' ? widgetRoot() : root;
-    const els = scope && scope.querySelectorAll ? [...scope.querySelectorAll('*')] : [];
-    const text = root.tagName === 'WEBCHAT-WIDGET' ? els.map((e) => (e.children.length ? '' : e.textContent || '')).join(' ') : textOf(root);
-    const hrefs = els.filter((e) => e.tagName === 'A').map((a) => a.getAttribute('href') || '');
-    return { text, hrefs };
+    const input = await waitFor(() => inputOf(s), 15000);
+    if (!input) return { ok: false, step: 'chat_input', error: 'Чат не открылся: нет поля composer-input', products };
+    // The chat must be with this order's buyer: the header shows the buyer's name.
+    const root = widgetRoot(s);
+    const header = textOf(root.querySelector(s.header));
+    const want = norm(firstName).slice(0, 4);
+    if (want.length >= 3 && header && !norm(header).includes(want)) {
+      return { ok: false, step: 'wrong_chat', error: `Открылся чат «${header}», а покупатель — ${firstName}`, products };
+    }
+    // Let the history load (message list present; give the bubbles a moment).
+    await waitFor(() => root.querySelector(s.list), 8000);
+    await sleep(1500);
+    return { ok: true, products, header };
   }
 
   function readChat({ cfg, marker = 'productreview' } = {}) {
-    const c = conf(cfg);
-    const input = chatInput(c);
-    if (!input) return { ok: false, error: 'Окно чата не открыто' };
-    const root = chatRoot(c, input);
-    const { text, hrefs } = chatText(root);
+    const s = sel(cfg);
+    if (!inputOf(s)) return { ok: false, error: 'Окно чата не открыто' };
+    const all = bubbles(s);
     const m = marker.toLowerCase();
-    return { ok: true, hasMarker: text.toLowerCase().includes(m) || hrefs.some((h) => h.toLowerCase().includes(m)), textLength: text.length };
+    return { ok: true, hasMarker: all.some((b) => bubbleText(b).toLowerCase().includes(m)), bubbles: all.length };
   }
 
-  function setText(input, value) {
-    input.focus();
-    if (input.isContentEditable) {
-      document.execCommand('selectAll', false, null);
-      document.execCommand('insertText', false, value);
-      if (textOf(input) !== value.replace(/\s+/g, ' ').trim()) {
-        input.textContent = value;
-        input.dispatchEvent(new InputEvent('input', { bubbles: true, composed: true, inputType: 'insertText', data: value }));
-      }
-      return;
-    }
-    setNativeValue(input, value);
+  function setValue(ta, value) {
+    ta.focus();
+    const set = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set;
+    set.call(ta, value);
+    ta.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
   }
 
-  const inputValue = (input) => (input.isContentEditable ? textOf(input) : String(input.value || '')).trim();
-  const count = (text, needle) => (needle ? text.split(needle).length - 1 : 0);
-  const occurrences = (root, needle) => { const { text, hrefs } = chatText(root); return count(`${text} ${hrefs.join(' ')}`, needle); };
+  function sendVisible(s) {
+    const r = widgetRoot(s);
+    const btn = r && r.querySelector(s.send);
+    if (!btn) return null;
+    const parentOn = btn.parentElement && btn.parentElement.classList.contains(s.sendVisibleClass);
+    return parentOn || visible(btn) ? btn : null;
+  }
 
-  // → { ok, clicked, verified, error }. `clicked` = the send action was triggered (never retry then).
+  // → { ok, clicked, verified, via, error }. `clicked` = the message may have gone out (never retry then).
   async function sendMessage({ text, code, cfg } = {}) {
-    const c = conf(cfg);
-    const input = chatInput(c);
-    if (!input) return { ok: false, clicked: false, error: 'Поле «Сообщение…» не найдено' };
-    const root = chatRoot(c, input);
+    const s = sel(cfg);
+    const ta = inputOf(s);
+    if (!ta) return { ok: false, clicked: false, error: 'Поле composer-input не найдено' };
+    const value = String(text);
     const needle = `orderCode=${code}`;
-    const before = occurrences(root, needle);
-    setText(input, String(text));
-    await sleep(600);
-    if (!inputValue(input)) return { ok: false, clicked: false, error: 'Текст не вставился в поле ввода' };
-    const button = sendButton(c, root, input);
-    if (button) {
-      if (button.disabled || button.getAttribute('aria-disabled') === 'true') return { ok: false, clicked: false, error: 'Кнопка «Отправить» неактивна' };
-      click(button);
-    } else {
-      // Icon-only send button not recognised: Enter in the field (the usual chat behaviour).
+    const before = bubbles(s).length;
+    setValue(ta, value);
+    const btn = await waitFor(() => sendVisible(s), 5000, 150);
+    if (ta.value !== value) return { ok: false, clicked: false, error: 'Текст не вставился в поле ввода' };
+    let via = 'button';
+    if (btn) click(btn);
+    else {
+      via = 'enter'; // fallback only: the send button did not appear
       for (const type of ['keydown', 'keypress', 'keyup']) {
-        input.dispatchEvent(new KeyboardEvent(type, { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true, composed: true, cancelable: true }));
+        ta.dispatchEvent(new KeyboardEvent(type, { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true, composed: true, cancelable: true }));
       }
     }
-    const verified = await waitFor(() => {
-      const field = chatInput(c);
-      const r = chatRoot(c, field) || root;
-      return occurrences(r, needle) > before && (!field || !inputValue(field));
+    // Confirmed: the field is empty and the last bubble carries our productreview link for this order.
+    const confirmed = await waitFor(() => {
+      const field = inputOf(s);
+      const list = bubbles(s);
+      const last = list[list.length - 1];
+      return (!field || field.value === '') && list.length > before && last && /productreview/i.test(bubbleText(last)) && bubbleText(last).includes(needle);
     }, 15000, 400);
-    if (!verified) {
-      const field = chatInput(c);
-      if (!button && field && inputValue(field) === inputValue({ isContentEditable: false, value: String(text) })) {
-        // Enter did nothing: our text is still in the field untouched → certainly not sent. Clear it, allow a retry.
-        setText(field, '');
-        return { ok: false, clicked: false, via: 'enter', error: 'Не найдена кнопка отправки, Enter не отправил сообщение' };
-      }
-      return { ok: false, clicked: true, verified: false, via: button ? 'button' : 'enter', error: 'Сообщение не появилось в чате за 15 секунд' };
+    if (confirmed) return { ok: true, clicked: true, verified: true, via };
+    const field = inputOf(s);
+    if (field && field.value === value && bubbles(s).length === before) {
+      // Nothing happened: our text is still in the field and no new bubble → certainly not sent.
+      setValue(field, '');
+      return { ok: false, clicked: false, via, error: via === 'button' ? 'Кнопка отправки не сработала' : 'Кнопка отправки не появилась, Enter не отправил' };
     }
-    return { ok: true, clicked: true, verified: true, via: button ? 'button' : 'enter' };
+    return { ok: false, clicked: true, verified: false, via, error: 'Отправка не подтвердилась за 15 секунд' };
   }
 
-  // What the robot would pick on this page — included in «Снять структуру чата».
+  function closeChat({ cfg } = {}) {
+    const s = sel(cfg);
+    const r = widgetRoot(s);
+    const btn = r && r.querySelector(s.close);
+    if (btn) click(btn);
+    return { ok: Boolean(btn) };
+  }
+
+  const describe = (el) => (el ? { tag: el.tagName.toLowerCase(), testid: el.getAttribute('data-testid') || '', cls: String(el.className || '').slice(0, 120), text: textOf(el).slice(0, 80) } : null);
+
   function probe({ cfg } = {}) {
-    const c = conf(cfg);
-    const input = chatInput(c);
-    const root = chatRoot(c, input);
-    const wr = widgetRoot();
+    const s = sel(cfg);
+    const r = widgetRoot(s);
     return {
       login: loginState(),
-      widget: { present: Boolean(document.querySelector('webchat-widget')), shadowReadable: Boolean(wr), elements: wr ? wr.querySelectorAll('*').length : 0 },
-      orderSearch: describe(orderSearchInput()),
-      chatButtons: chatButtonCandidates(c).slice(0, 5).map(describe),
-      inputs: chatInputs(c).slice(0, 5).map(describe),
-      chosenInput: describe(input),
-      chatRoot: describe(root),
-      sendButton: describe(sendButton(c, root, input)),
-      chatHasReviewLink: input ? readChat({ cfg }).hasMarker : null,
-      iframes: [...document.querySelectorAll('iframe')].map((f) => ({ src: String(f.src || '').slice(0, 200), visible: visible(f) })),
+      orderCard: Boolean(document.querySelector(s.orderCard)),
+      products: orderProducts(s),
+      chatTrigger: describe(document.querySelector(s.chatTrigger)),
+      widget: { present: Boolean(document.querySelector(s.widget)), shadowOpen: Boolean(r) },
+      input: describe(r && r.querySelector(s.input)),
+      send: describe(r && r.querySelector(s.send)),
+      header: describe(r && r.querySelector(s.header)),
+      bubbles: r ? r.querySelectorAll(s.bubble).length : 0,
+      chatHasReviewLink: inputOf(s) ? readChat({ cfg }).hasMarker : null,
     };
   }
 
   function snapshot({ cfg } = {}) {
+    const s = sel(cfg);
     const clone = document.documentElement.cloneNode(true);
     clone.querySelectorAll('script, noscript').forEach((el) => el.remove());
-    const live = document.querySelectorAll('input, textarea');
-    const copies = clone.querySelectorAll('input, textarea');
-    live.forEach((el, i) => { if (copies[i]) copies[i].setAttribute('data-gb-value', String(el.value || '').slice(0, 200)); });
-    // Shadow roots (the chat widget) are not part of outerHTML: append each one as a <template>.
-    const shadows = allRoots().slice(1).map((sr) => {
-      const host = describe(sr.host);
-      const html = sr.innerHTML.replace(/<script[\s\S]*?<\/script>/gi, '');
-      return `\n<!-- SHADOW ROOT of <${host.tag}> (${sr.mode || 'open'}) -->\n<template data-gb-shadow-host="${host.tag}">${html}</template>`;
-    });
-    const interactive = qa('button, a, input, textarea, select, [role], [contenteditable]').filter(visible).slice(0, 600).map(describe);
+    const r = widgetRoot(s);
+    const shadow = r ? `\n<!-- SHADOW ROOT of <webchat-widget> -->\n<template data-gb-shadow-host="webchat-widget">${r.innerHTML.replace(/<script[\s\S]*?<\/script>/gi, '')}</template>` : '';
     return {
       url: location.href,
       title: document.title,
       frame: window === window.top ? 'top' : 'iframe',
       viewport: { width: innerWidth, height: innerHeight },
       probe: probe({ cfg }),
-      shadowRoots: shadows.length,
-      interactive,
-      html: `<!-- GRANTS BOOK snapshot ${new Date().toISOString()} ${location.href} -->\n${clone.outerHTML}${shadows.join('')}`,
+      shadowRoots: r ? 1 : 0,
+      html: `<!-- GRANTS BOOK snapshot ${new Date().toISOString()} ${location.href} -->\n${clone.outerHTML}${shadow}`,
     };
   }
 
-  window.__GB_REVIEW__ = { version: 3, loginState, openOrder, openChat, readChat, sendMessage, probe, snapshot };
+  window.__GB_REVIEW__ = { version: 4, SEL, loginState, orderProducts: ({ cfg } = {}) => orderProducts(sel(cfg)), openChat, readChat, sendMessage, closeChat, probe, snapshot };
 })();

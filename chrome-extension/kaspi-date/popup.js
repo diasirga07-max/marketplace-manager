@@ -93,7 +93,7 @@ $('snap').addEventListener('click', async () => {
     const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
     if (!tab || !/^https:\/\/kaspi\.kz\//.test(tab.url || '')) throw new Error('Откройте вкладку kaspi.kz/mc с чатом и нажмите кнопку там');
     const { gbReviewsSelectors } = await chrome.storage.local.get(['gbReviewsSelectors']);
-    await chrome.scripting.executeScript({ target: { tabId: tab.id, allFrames: true }, files: ['kaspi-review.js'] });
+    await chrome.scripting.executeScript({ target: { tabId: tab.id, allFrames: true }, files: ['review-links.js', 'kaspi-review.js'] });
     const frames = await chrome.scripting.executeScript({
       target: { tabId: tab.id, allFrames: true },
       func: (cfg) => window.__GB_REVIEW__.snapshot({ cfg }),
@@ -114,7 +114,7 @@ $('snap').addEventListener('click', async () => {
     await download(`chat-${stamp}.png`, await (await fetch(png)).blob());
     const top = results[0] && results[0].probe;
     msg(`Сохранено в «Загрузки/grants-book-chat/»: chat-${stamp}.json, .html, .png\n`
-      + `Поле ввода: ${top && top.chosenInput ? 'найдено' : 'не найдено'} · кнопка «Отправить»: ${top && top.sendButton ? 'найдена' : 'не найдена'}`);
+      + `Поле ввода: ${top && top.input ? 'найдено' : 'не найдено'} · кнопка отправки: ${top && top.send ? 'найдена' : 'не найдена'} · товаров в карточке: ${top && top.products ? top.products.length : 0}`);
   } catch (error) {
     msg(`Не удалось снять структуру: ${error.message || error}`);
   } finally {

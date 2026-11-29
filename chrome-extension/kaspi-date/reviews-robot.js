@@ -26,9 +26,8 @@ const GBR = {
   HOURLY_LIMIT: 30,
   QUIET_FROM: 22,
   QUIET_TO: 9,
-  // No per-order URL in the cabinet: each order starts from the archive list and is found by
-  // «Номер заказа» + «Поиск» (kaspi-review.js openOrder).
-  ARCHIVE_URL: 'https://kaspi.kz/mc/#/orders?status=ARCHIVED',
+  // Order card (checked on a real order): #/orders/{code}?from=ARCHIVED → div.single-order.
+  ORDER_URL: 'https://kaspi.kz/mc/#/orders/{code}?from=ARCHIVED',
   HOME_URL: 'https://kaspi.kz/mc/',
   LOCK_MS: 45 * 60_000,
 };
@@ -160,7 +159,7 @@ async function gbrSetLocal(code, entry) {
 }
 
 async function gbrInPage(tabId, fn, args) {
-  await chrome.scripting.executeScript({ target: { tabId }, files: ['kaspi-review.js'] });
+  await chrome.scripting.executeScript({ target: { tabId }, files: ['review-links.js', 'kaspi-review.js'] });
   const result = await chrome.scripting.executeScript({
     target: { tabId },
     func: (name, a) => window.__GB_REVIEW__[name](a),
@@ -170,10 +169,15 @@ async function gbrInPage(tabId, fn, args) {
 }
 
 async function gbrLoad(tabId, url) {
+  // A clean page for every order. The reload must happen only after the tab is on the new #route —
+  // reloading right after tabs.update() races it and reloads the previous address.
   await chrome.tabs.update(tabId, { url });
-  await chrome.tabs.reload(tabId); // hash routes: force a clean page for every order
+  const onTarget = async () => { try { return (await chrome.tabs.get(tabId)).url === url; } catch (_) { return false; } };
+  for (let i = 0; i < 40 && !(await onTarget()); i += 1) await gbrSleep(150);
+  await chrome.tabs.reload(tabId);
   await gbrSleep(800);
   await waitTabComplete(tabId, 40_000);
+  if (!(await onTarget())) { await chrome.tabs.update(tabId, { url }); await waitTabComplete(tabId, 40_000); }
   await gbrSleep(2000);
 }
 
@@ -248,8 +252,8 @@ async function gbrCycleInner(reason) {
       }
       processed += 1;
 
-      await gbrLoad(tab.id, GBR.ARCHIVE_URL);
-      const opened = await gbrInPage(tab.id, 'openChat', { code, cfg: cfg.selectors });
+      await gbrLoad(tab.id, GBR.ORDER_URL.replace('{code}', encodeURIComponent(code)));
+      const opened = await gbrInPage(tab.id, 'openChat', { code, firstName: item.firstName || '', cfg: cfg.selectors });
       if (!opened || !opened.ok) {
         if (opened && opened.needsLogin) {
           cfg.kaspi = 'needs_login';
@@ -278,9 +282,20 @@ async function gbrCycleInner(reason) {
         await gbrReport(cfg, { code, status: 'skipped', error: 'В чате уже есть наше сообщение со ссылкой на отзыв', testId: item.testId });
         continue;
       }
+      // Review links: product code from the order card (/shop/p/…-<code>), never the seller article.
+      const fixed = GBReviewLinks.fixMessage({ message: item.message, orderCode: code, links: item.links, pageProducts: opened.products });
+      if (!fixed.ok) {
+        log(`${code}: ${fixed.error}`);
+        await gbrReport(cfg, real ? { code, status: 'error', beforeSend: true, error: fixed.error, testId: item.testId } : { code, status: 'dry_run', error: fixed.error });
+        continue;
+      }
+      const changedLinks = fixed.links.filter((l) => l.from !== l.to);
+      if (changedLinks.length) log(`${code}: код товара исправлен по странице заказа: ${changedLinks.map((l) => `${l.from} → ${l.to}`).join(', ')}`);
+      const message = fixed.text;
       if (!real) {
-        log(`DRY_RUN ${code} (${item.firstName || 'без имени'}): отправил бы ${String(item.message).length} символов, ссылок: ${(item.links || []).length}`);
-        await gbrReport(cfg, { code, status: 'dry_run', detail: String(item.message).slice(0, 300) });
+        const link = (message.match(/https:\/\/kaspi\.kz\/shop\/review\/productreview\?\S+/) || [''])[0];
+        log(`DRY_RUN ${code} (${item.firstName || 'без имени'}, чат «${opened.header || '—'}»): отправил бы ${message.length} символов · ${link}`);
+        await gbrReport(cfg, { code, status: 'dry_run', detail: `${link} · ${message.slice(0, 200)}` });
         continue;
       }
 
@@ -298,7 +313,7 @@ async function gbrCycleInner(reason) {
       }
       cfg.local = await gbrSetLocal(code, { status: 'sending', at: Date.now() });
 
-      const result = await gbrInPage(tab.id, 'sendMessage', { text: item.message, code, cfg: cfg.selectors });
+      const result = await gbrInPage(tab.id, 'sendMessage', { text: message, code, cfg: cfg.selectors });
       if (result && result.ok) {
         const at = Date.now();
         cfg.local = await gbrSetLocal(code, { status: 'sent', at });
