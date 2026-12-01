@@ -20,23 +20,50 @@ async function authToken(req) {
   return String(process.env.VERCEL_OIDC_TOKEN || '').trim();
 }
 
-async function chat(req, system, user, { maxTokens = 2000, timeout = 60000 } = {}) {
+// When the gateway refuses (e.g. 403 «needs a credit card»), remember it for 10 minutes so
+// every card does not wait for the same refusal again.
+const DOWN = globalThis.__GB_CARDS_AI_DOWN || (globalThis.__GB_CARDS_AI_DOWN = { until: 0, reason: '' });
+
+function friendly(status, message) {
+  if (status === 403 && /credit card/i.test(message)) return 'AI Gateway отключён: в аккаунте Vercel не добавлена банковская карта (Vercel → AI Gateway → Add card)';
+  if (status === 401) return 'AI Gateway: нет доступа (проверьте AI_GATEWAY_API_KEY)';
+  if (status === 429) return 'AI Gateway: превышен лимит запросов, попробуйте позже';
+  return `AI Gateway ${status}: ${message || 'ошибка'}`;
+}
+
+async function chat(req, system, user, { maxTokens = 2000, timeout = 20000, signal } = {}) {
+  if (DOWN.until > Date.now()) throw new Error(DOWN.reason);
   const token = await authToken(req);
   if (!token) throw new Error('AI недоступен: нет AI_GATEWAY_API_KEY и OIDC-токена Vercel');
-  const r = await fetch(GATEWAY, {
-    method: 'POST',
-    headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      model: MODEL,
-      max_tokens: maxTokens,
-      temperature: 0.2,
-      messages: [{ role: 'system', content: system }, { role: 'user', content: user }],
-    }),
-    signal: AbortSignal.timeout(timeout),
-  });
+  let r;
+  try {
+    r = await fetch(GATEWAY, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        model: MODEL,
+        max_tokens: maxTokens,
+        temperature: 0.2,
+        messages: [{ role: 'system', content: system }, { role: 'user', content: user }],
+      }),
+      signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(timeout)]) : AbortSignal.timeout(timeout),
+    });
+  } catch (error) {
+    if (error && (error.name === 'TimeoutError' || error.name === 'AbortError')) throw new Error(`AI не ответил за ${Math.round(timeout / 1000)} с`);
+    throw error;
+  }
   const json = await r.json().catch(() => ({}));
-  if (!r.ok) throw new Error(`AI Gateway ${r.status}: ${(json.error && (json.error.message || json.error)) || 'ошибка'}`);
+  if (!r.ok) {
+    const message = String((json.error && (json.error.message || json.error)) || '');
+    const reason = friendly(r.status, message);
+    if (r.status === 401 || r.status === 403) Object.assign(DOWN, { until: Date.now() + 10 * 60_000, reason });
+    throw new Error(reason);
+  }
   return String((json.choices && json.choices[0] && json.choices[0].message && json.choices[0].message.content) || '').trim();
+}
+
+function aiStatus() {
+  return DOWN.until > Date.now() ? DOWN.reason : '';
 }
 
 function extractJson(text) {
@@ -131,6 +158,7 @@ async function pickCategory(req, { categories, wb, learned }) {
     if (categories.some((c) => c.code === code)) return { code, by: 'ai' };
   } catch (error) {
     console.warn('cards ai category', error.message);
+    return { code: top[0].code, by: 'keywords', aiError: error.message };
   }
   return { code: top[0].code, by: 'keywords' };
 }
@@ -203,7 +231,7 @@ async function fillAttributes(req, { attrs, wb }) {
         `Характеристики WB:\n${optionsText(wb.options).slice(0, 3000)}`,
         `Описание: ${String(wb.description || '').slice(0, 1500)}`,
         `Атрибуты категории Kaspi:\n${JSON.stringify(spec)}`,
-      ].join('\n\n'), { maxTokens: 3000, timeout: 90000 });
+      ].join('\n\n'), { maxTokens: 3000 });
     const raw = extractJson(answer);
     const values = { ...base };
     for (const a of attrs) {
@@ -252,7 +280,7 @@ async function rewriteTitle(req, { title, brand, wb }) {
       { maxTokens: 200 });
     return cleanTitle(out.replace(/^["«]|["»]$/g, '')) || cleanTitle(title);
   } catch (error) {
-    const err = new Error(`AI недоступен: ${error.message}`);
+    const err = new Error(error.message.startsWith('AI') ? error.message : `AI недоступен: ${error.message}`);
     err.code = 'ai_unavailable';
     throw err;
   }
@@ -264,16 +292,17 @@ async function rewriteDescription(req, { title, description, wb }) {
       'Ты пишешь уникальные описания товаров для Kaspi.kz. Перепиши описание своими словами по-русски: 600–1500 символов, абзацы, без упоминаний Wildberries/WB, '
       + 'без цен в рублях, без ссылок, без эмодзи, без выдуманных фактов. Ответь только текстом описания.',
       `Название: ${title}\nИсходное описание:\n${String(description || '').slice(0, 4000)}\n\nХарактеристики:\n${optionsText(wb && wb.options).slice(0, 1500)}`,
-      { maxTokens: 1500, timeout: 90000 });
+      { maxTokens: 1500 });
     return cleanDescription(out);
   } catch (error) {
-    const err = new Error(`AI недоступен: ${error.message}`);
+    const err = new Error(error.message.startsWith('AI') ? error.message : `AI недоступен: ${error.message}`);
     err.code = 'ai_unavailable';
     throw err;
   }
 }
 
 module.exports = {
+  aiStatus,
   cleanDescription,
   cleanTitle,
   coerce,

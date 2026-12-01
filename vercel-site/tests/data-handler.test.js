@@ -94,14 +94,11 @@ test('browser sales UI uses the active deployment and renders confirmed profit',
   assert.match(shell, /h=h\.replace\(marker,salesUiAddon\+/);
   assert.equal(fs.existsSync(path.join(__dirname, '../api/orders-export.js')), false);
   assert.deepEqual(vercel.rewrites, [{
-    source: '/api/cards',
-    destination: '/api/data?module=cards',
-  }, {
     source: '/cards',
-    destination: '/index.html',
+    destination: '/cards.html',
   }, {
     source: '/cards/:id',
-    destination: '/index.html',
+    destination: '/cards.html',
   }, {
     source: '/api/reviews',
     destination: '/api/data?module=reviews',

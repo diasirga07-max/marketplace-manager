@@ -104,15 +104,24 @@ function priceFromDetail(json) {
   return null;
 }
 
+// Price is optional (card.wb.ru often answers datacenter IPs with an empty body): v4 and v2 in
+// parallel, 5 s total, never fails the copy.
 async function detail(nm) {
-  for (const v of ['v4', 'v2']) {
-    try {
-      const json = await get(`https://card.wb.ru/cards/${v}/detail?appType=1&curr=rub&dest=-1257786&nm=${nm}`, { timeout: 6000 });
-      const products = (json && (json.products || (json.data && json.data.products))) || [];
-      if (products.length) return { product: products[0], price: priceFromDetail(json) };
-    } catch { /* try next */ }
+  const started = Date.now();
+  const one = async (v) => {
+    const json = await get(`https://card.wb.ru/cards/${v}/detail?appType=1&curr=rub&dest=-1257786&nm=${nm}`, { timeout: 5000 });
+    const products = (json && (json.products || (json.data && json.data.products))) || [];
+    if (!products.length) throw new Error('пусто');
+    return { product: products[0], price: priceFromDetail(json) };
+  };
+  try {
+    const r = await Promise.any([one('v4'), one('v2')]);
+    console.log(`[cards] WB цена ok ${Date.now() - started}ms price=${r.price}`);
+    return r;
+  } catch {
+    console.log(`[cards] WB цена нет ${Date.now() - started}ms (card.wb.ru не ответил — цена не нужна)`);
+    return null;
   }
-  return null;
 }
 
 function optionsFrom(card) {
@@ -135,12 +144,16 @@ function optionsFrom(card) {
 async function parse(input) {
   const nm = parseNmId(input);
   if (!nm) throw new WbError('Не удалось распознать ссылку или артикул Wildberries', 'bad_request', 400);
+  let t = Date.now();
   const host = await findBasket(nm);
+  console.log(`[cards] WB basket ok ${Date.now() - t}ms ${host}`);
   const { base } = paths(nm);
+  t = Date.now();
   const [card, det] = await Promise.all([
-    get(`https://${host}${base}/info/ru/card.json`),
+    get(`https://${host}${base}/info/ru/card.json`, { timeout: 8000 }),
     detail(nm),
   ]);
+  console.log(`[cards] WB card.json+цена ok ${Date.now() - t}ms`);
   const p = det && det.product;
   const photoCount = Number((card.media && card.media.photo_count) || (p && (p.pics || p.picsCount)) || 0);
   const count = Math.min(MAX_PHOTOS, photoCount || 1);

@@ -102,6 +102,7 @@ function fakes(overrides = {}) {
       configured: () => true,
       async categories() { return [{ code: 'Master - Encyclopedias', title: 'Энциклопедии' }, { code: 'Master - Toys', title: 'Игрушки' }]; },
       async attributes() { return ATTRS; },
+      async attributesInfo() { return { attributes: ATTRS, partial: false, stats: {} }; },
       async schema() { return { type: 'array', items: { type: 'object', required: ['sku', 'title', 'category'] } }; },
       async importProducts(body) { calls.imported.push(body); return { code: 'IMP-1', status: 'UPLOADED' }; },
       async importStatus() { return { code: 'IMP-1', status: 'FINISHED' }; },
@@ -127,7 +128,10 @@ function fakes(overrides = {}) {
 
 test('full flow: parse → draft → publish → cron → price row', async () => {
   const { service, calls } = fakes();
-  const { card } = await service.createFromWb({}, { url: 'https://global.wildberries.ru/catalog/1535261538/detail.aspx' });
+  const created = await service.createFromWb({}, { url: 'https://global.wildberries.ru/catalog/1535261538/detail.aspx' });
+  assert.equal(created.card.categoryCode, '', 'parse only reads WB; category is a separate step');
+  await service.autoCategory({}, { id: created.card.id });
+  const { card } = await service.autoAttributes({}, { id: created.card.id });
   assert.equal(card.sku, 'KITAPENT00107');
   assert.equal(card.brand, 'КЛЭВРИКА');
   assert.equal(card.images.length, 10);
@@ -219,6 +223,8 @@ test('Kaspi import error marks the card as error', async () => {
   const { service, deps } = fakes();
   deps.kaspi.importProducts = async () => { const e = new Error('Kaspi 400: bad category'); e.status = 400; throw e; };
   const { card } = await service.createFromWb({}, { url: '1' });
+  await service.autoCategory({}, { id: card.id });
+  await service.autoAttributes({}, { id: card.id });
   await service.save({ id: card.id, patch: { price: 1000 } });
   await assert.rejects(service.publish({}, { id: card.id, origin: 'x' }), /bad category/);
   const c = await service.find(card.id);
@@ -231,6 +237,7 @@ test('Kaspi import error marks the card as error', async () => {
 test('learned category is remembered after a manual change', async () => {
   const { service, deps } = fakes();
   const { card } = await service.createFromWb({}, { url: '1' });
+  await service.autoCategory({}, { id: card.id });
   await service.save({ id: card.id, patch: { categoryCode: 'Master - Toys' } });
   const learned = await deps.store.getValue('learn', []);
   assert.equal(learned[0].category, 'Master - Toys');
@@ -251,4 +258,52 @@ test('Kaspi token is never sent to the browser', async () => {
   await handler.handler({ query: { op: 'health' }, headers: {} }, res);
   assert.doesNotMatch(res.body, /secret-token-123/);
   delete process.env.KASPI_API_TOKEN;
+});
+
+test('steps: a step over its budget fails with a clear message instead of hanging', async () => {
+  const { timed } = require('../lib/cards/steps');
+  const t0 = Date.now();
+  await assert.rejects(timed('Kaspi категории', () => new Promise(() => {}), { budget: 200 }), (e) => e.code === 'step_timeout' && /Kaspi категории/.test(e.message) && /не уложился/.test(e.message));
+  assert.ok(Date.now() - t0 < 1000);
+  assert.equal(await timed('fast', async () => 42), 42);
+});
+
+test('auto-category: AI failure falls back to keywords with a note, Kaspi timeout is reported', async () => {
+  const { service, deps } = fakes();
+  deps.ai.pickCategory = async () => { throw new Error('AI Gateway отключён: нет карты'); };
+  const { card } = await service.createFromWb({}, { url: '1' });
+  const r = await service.autoCategory({}, { id: card.id });
+  assert.equal(r.card.categoryCode, 'Master - Encyclopedias');
+  assert.match(r.card.auto.notes.category, /ключевым словам: AI Gateway отключён/);
+  deps.ai.fillAttributes = async () => { throw new Error('AI Gateway отключён: нет карты'); };
+  const a = await service.autoAttributes({}, { id: card.id });
+  assert.equal(a.card.attributes['Books*Pages'], 160, 'heuristic fallback by option names');
+  assert.match(a.card.auto.notes.attributes, /по совпадению названий/);
+});
+
+test('Kaspi attributes: dictionaries load with a deadline and report partial results', async () => {
+  const kaspiMod = require('../lib/cards/kaspi');
+  const realFetch = global.fetch;
+  process.env.KASPI_API_TOKEN = 't';
+  global.fetch = async (url, init) => {
+    const u = String(url);
+    const json = (v) => ({ ok: true, status: 200, text: async () => JSON.stringify(v) });
+    if (u.includes('/classification/attributes?')) return json([{ code: 'A1', type: 'string', mandatory: true }, { code: 'A2', type: 'string' }, { code: 'N', type: 'number' }]);
+    if (u.includes('a=A1')) return json([{ code: 'x', name: 'X' }]);
+    if (u.includes('a=A2')) return new Promise((_, rej) => init.signal.addEventListener('abort', () => rej(Object.assign(new Error('aborted'), { name: 'AbortError' }))));
+    throw new Error('unexpected ' + u);
+  };
+  try {
+    const t0 = Date.now();
+    const info = await kaspiMod.attributesInfo('CAT-' + Date.now(), { deadline: 1200 });
+    assert.ok(Date.now() - t0 < 3000);
+    assert.equal(info.partial, true);
+    const byCode = Object.fromEntries(info.attributes.map((a) => [a.code, a]));
+    assert.equal(byCode.A1.dictionary, true);
+    assert.equal(byCode.A2.pending, true);
+    assert.equal(byCode.N.dictionary, false);
+  } finally {
+    global.fetch = realFetch;
+    delete process.env.KASPI_API_TOKEN;
+  }
 });

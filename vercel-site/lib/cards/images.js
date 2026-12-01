@@ -41,7 +41,7 @@ function hash(value) {
 }
 
 function proxyUrl(origin, src) {
-  return `${origin}/api/data?module=cards&op=img&u=${encodeURIComponent(src)}`;
+  return `${origin}/api/cards?op=img&u=${encodeURIComponent(src)}`;
 }
 
 // Returns the URL Kaspi should download for one photo.
