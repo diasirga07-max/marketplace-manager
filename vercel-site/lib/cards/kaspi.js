@@ -11,6 +11,7 @@
 // Responses are normalised defensively: Kaspi wraps some lists ({data: [...]}) and not others.
 
 const { cached } = require('./cache');
+const { russianTitle } = require('./mapping');
 
 const HOST = 'https://kaspi.kz';
 const DAY = 86400;
@@ -80,7 +81,7 @@ function normAttribute(a) {
   const type = String(a.type || a.valueType || 'string').toLowerCase();
   return {
     code: String(a.code || a.id || ''),
-    title: String(a.title || a.name || a.displayName || a.code || ''),
+    title: String(a.title || a.name || a.displayName || a.label || a.nameRu || a.titleRu || a.description || a.code || ''),
     type,
     multiValued: bool(a.multiValued),
     mandatory: bool(a.mandatory),
@@ -124,9 +125,11 @@ async function attributesInfo(category, { deadline = 15000, signal } = {}) {
   const started = Date.now();
   const raw = await cached(`kaspi:attributes:${category}`, DAY, async () => {
     const q = new URLSearchParams({ c: category });
-    return list(await call(`/shop/api/products/classification/attributes?${q}`, { signal })).map(normAttribute).filter((a) => a.code);
+    const rawList = list(await call(`/shop/api/products/classification/attributes?${q}`, { signal }));
+    console.log(`[cards] Kaspi атрибуты ${category}: ${rawList.length} шт., пример ${JSON.stringify(rawList[0] || null).slice(0, 400)}`);
+    return rawList.map(normAttribute).filter((a) => a.code);
   });
-  const attrs = raw.map((a) => ({ ...a }));
+  const attrs = raw.map((a) => ({ ...a, title: russianTitle(a), kaspiTitle: a.title }));
   const knowsRestricted = attrs.some((a) => a.restricted != null) || attrs.some((a) => DICT_TYPES.has(a.type));
   const probe = attrs.filter((a) => a.restricted === true || DICT_TYPES.has(a.type) || (!knowsRestricted && !NON_DICT_TYPES.has(a.type)));
   attrs.forEach((a) => { a.values = []; a.dictionary = false; });

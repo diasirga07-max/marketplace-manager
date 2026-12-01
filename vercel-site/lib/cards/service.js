@@ -4,6 +4,7 @@
 
 const crypto = require('node:crypto');
 const { timed } = require('./steps');
+const mapping = require('./mapping');
 
 const STATUSES = ['draft', 'review', 'published', 'error'];
 const MAX_IMAGES = 10;
@@ -111,9 +112,46 @@ function createService({ store, wb, kaspi, ai, images, price, now = () => Date.n
         c.categoryCode = pick.code;
         c.categoryTitle = (cats.find((x) => x.code === pick.code) || {}).title || pick.code;
       }
-      note(c, 'category', pick.code ? (pick.aiError || aiError ? `Категория подобрана по ключевым словам: ${pick.aiError || aiError}` : '') : 'Категорию подобрать не удалось — выберите вручную');
+      if (pick.aiError || aiError) c.auto.aiError = shortError(pick.aiError || aiError);
+      note(c, 'category', pick.code ? (pick.aiError || aiError ? 'Категория подобрана по ключевым словам — проверьте' : '') : 'Категорию подобрать не удалось — выберите вручную');
     });
     return { card: updated };
+  }
+
+  // WB first (direct transfer, no AI), then AI only for what is still empty.
+  // existing: values already on the card (user input wins and is never overwritten).
+  async function fillPipeline(req, attrs, card, existing = {}) {
+    const wbPart = mapping.fromWb(attrs, card);
+    const values = {};
+    const sources = {};
+    for (const [k, v] of Object.entries(wbPart.values)) {
+      if (empty(existing[k])) { values[k] = v; sources[k] = 'wb'; }
+    }
+    console.log(`[cards] WB → Kaspi напрямую: ${Object.keys(values).length} из ${attrs.length} (${wbPart.matched.map((m) => `${m.code}←${m.from}`).join(', ').slice(0, 600)})`);
+    const remaining = attrs.filter((a) => empty(values[a.code]) && empty(existing[a.code]));
+    let aiError = '';
+    let aiCount = 0;
+    if (remaining.length) {
+      try {
+        const filled = await timed('AI атрибуты (только пустые)', () => ai.fillAttributes(req, { attrs: remaining, wb: card.wb, heuristic: false }),
+          { detail: (r) => `${Object.keys(r.values).length} из ${remaining.length}` });
+        if (filled.error) aiError = filled.error;
+        for (const a of remaining) {
+          const v = filled.values[a.code];
+          if (!empty(v)) { values[a.code] = v; sources[a.code] = 'ai'; aiCount += 1; }
+        }
+      } catch (error) {
+        aiError = error.message;
+      }
+    }
+    const missing = attrs.filter((a) => a.mandatory && empty(values[a.code]) && empty(existing[a.code])).map((a) => a.title);
+    return { values, sources, aiError, wbCount: Object.keys(values).length - aiCount, aiCount, missing };
+  }
+
+  function shortError(text) {
+    const s = String(text || '');
+    if (/credit card/i.test(s)) return 'AI недоступен: в Vercel AI Gateway не добавлена карта';
+    return s.length > 160 ? `${s.slice(0, 157)}…` : s;
   }
 
   async function autoAttributes(req, { id }) {
@@ -121,18 +159,16 @@ function createService({ store, wb, kaspi, ai, images, price, now = () => Date.n
     if (!card.categoryCode) throw bad('Сначала выберите категорию');
     const info = await timed('Kaspi атрибуты', (signal) => kaspi.attributesInfo(card.categoryCode, { signal, deadline: 15000 }),
       { detail: (r) => JSON.stringify(r.stats) });
-    let filled;
-    try {
-      filled = await timed('AI атрибуты', () => ai.fillAttributes(req, { attrs: info.attributes, wb: card.wb }), { detail: (r) => `${Object.keys(r.values).length} полей (${r.by})` });
-    } catch (error) {
-      filled = { values: ai.__test.heuristicAttributes(info.attributes, card.wb), by: 'heuristic', error: error.message };
-    }
+    const r = await fillPipeline(req, info.attributes, card, card.attributes || {});
     const updated = await patchCard(id, (c) => {
-      c.attributes = { ...filled.values, ...(c.attributes || {}) };
+      c.attributes = { ...r.values, ...(c.attributes || {}) };
+      c.attrSource = { ...r.sources, ...(c.attrSource || {}) };
       c.auto = c.auto || {};
-      c.auto.attributesBy = filled.by;
+      delete c.auto.error;
+      c.auto.attributesBy = r.aiCount ? 'wb+ai' : 'wb';
+      c.auto.fill = { wb: r.wbCount, ai: r.aiCount, missing: r.missing };
+      if (r.aiError) c.auto.aiError = shortError(r.aiError); else if (r.aiCount) delete c.auto.aiError;
       note(c, 'attributes', [
-        filled.error ? `Характеристики заполнены по совпадению названий: ${filled.error}` : '',
         info.partial ? 'Часть справочников Kaspi ещё не загрузилась — нажмите «Подобрать атрибуты» ещё раз через минуту' : '',
       ].filter(Boolean).join('. '));
     });
@@ -227,7 +263,7 @@ function createService({ store, wb, kaspi, ai, images, price, now = () => Date.n
   }
 
   // ---------- editing ----------
-  const EDITABLE = ['sku', 'title', 'brand', 'price', 'description', 'images', 'categoryCode', 'categoryTitle', 'attributes'];
+  const EDITABLE = ['sku', 'title', 'brand', 'price', 'description', 'images', 'categoryCode', 'categoryTitle', 'attributes', 'attrSource'];
 
   function sanitize(patch) {
     const out = {};
@@ -239,6 +275,7 @@ function createService({ store, wb, kaspi, ai, images, price, now = () => Date.n
     if ('description' in out) out.description = String(out.description || '');
     if ('images' in out) out.images = (Array.isArray(out.images) ? out.images : []).map(String).filter(Boolean).slice(0, MAX_IMAGES);
     if ('attributes' in out) out.attributes = out.attributes && typeof out.attributes === 'object' ? out.attributes : {};
+    if ('attrSource' in out) out.attrSource = out.attrSource && typeof out.attrSource === 'object' ? out.attrSource : {};
     return out;
   }
 
@@ -293,18 +330,14 @@ function createService({ store, wb, kaspi, ai, images, price, now = () => Date.n
     return { deleted: id };
   }
 
-  async function autofill(req, { id, categoryCode }) {
+  async function autofill(req, { id, categoryCode, attributes }) {
     const card = await find(id);
     const code = String(categoryCode || card.categoryCode || '');
     if (!code) throw bad('Выберите категорию');
     const info = await timed('Kaspi атрибуты', (signal) => kaspi.attributesInfo(code, { signal, deadline: 15000 }), { detail: (r) => JSON.stringify(r.stats) });
-    let filled;
-    try {
-      filled = await timed('AI атрибуты', () => ai.fillAttributes(req, { attrs: info.attributes, wb: card.wb }));
-    } catch (error) {
-      filled = { values: ai.__test.heuristicAttributes(info.attributes, card.wb), by: 'heuristic', error: error.message };
-    }
-    return { attributes: filled.values, by: filled.by, error: filled.error || '', partial: info.partial };
+    const existing = attributes && typeof attributes === 'object' ? attributes : {};
+    const r = await fillPipeline(req, info.attributes, { ...card, categoryCode: code }, existing);
+    return { attributes: r.values, sources: r.sources, error: r.aiError ? shortError(r.aiError) : '', partial: info.partial, wb: r.wbCount, ai: r.aiCount, missing: r.missing };
   }
 
   async function aiTitle(req, { title, brand, id }) {
