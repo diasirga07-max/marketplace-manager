@@ -6,7 +6,8 @@
 
 const DEFAULT_TEXT = 'Тауар карточкасындағы суреттер авторлық құқықпен қорғалған. Суреттерді құқық иесінің рұқсатынсыз көшіруге, таратуға және пайдалануға тыйым салынады.\n'
   + 'Изображения в карточке товара защищены авторским правом. Копирование, распространение и использование изображений без разрешения правообладателя запрещено.';
-const DEFAULT_IMAGE_PATH = '/cards-copyright.jpg';
+// ?v= changes when the default sheet image changes, so browsers and Kaspi do not reuse a cached copy.
+const DEFAULT_IMAGE_PATH = '/cards-copyright.jpg?v=2';
 const MAX_PHOTOS = 9; // + the copyright sheet = 10
 
 function escapeRe(s) {
@@ -49,7 +50,7 @@ function sheetUrl(settings, origin) {
 // Product photos without the sheet, at most 9.
 function productPhotos(images, settings) {
   const sheet = settings && settings.copyrightImage;
-  return (Array.isArray(images) ? images : []).filter((u) => u && u !== sheet && !String(u).endsWith(DEFAULT_IMAGE_PATH)).slice(0, MAX_PHOTOS);
+  return (Array.isArray(images) ? images : []).filter((u) => u && u !== sheet && !String(u).includes('/cards-copyright.jpg')).slice(0, MAX_PHOTOS);
 }
 
 module.exports = { DEFAULT_IMAGE_PATH, DEFAULT_TEXT, MAX_PHOTOS, applyBlock, productPhotos, sheetUrl, stripBlock };
