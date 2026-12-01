@@ -173,7 +173,7 @@ test('full flow: parse → draft → publish → cron → price row', async () =
   const sent = calls.imported[0][0];
   assert.equal(sent.sku, 'KITAPENT00107');
   assert.equal(sent.images.length, 10, '9 photos + the copyright sheet');
-  assert.equal(sent.images[9].url, 'https://site/cards-copyright.jpg', 'the sheet is always last');
+  assert.equal(sent.images[9].url, 'https://site/cards-copyright.jpg?v=2', 'the sheet is always last');
   assert.equal((sent.description.match(/авторским правом/g) || []).length, 1);
   assert.match(sent.images[0].url, /blob\.vercel-storage\.com/);
   assert.deepEqual(sent.attributes.find((a) => a.code === 'Books*Lang').value, ['ru']);
@@ -515,7 +515,7 @@ test('copyright sheet: product photos ≤ 9, the sheet never counts as a product
   assert.equal(cr.productPhotos(photos, {}).length, 9);
   assert.deepEqual(cr.productPhotos(['a', 'https://site/cards-copyright.jpg', 'b'], {}), ['a', 'b']);
   assert.deepEqual(cr.productPhotos(['a', 'https://blob/sheet.jpg'], { copyrightImage: 'https://blob/sheet.jpg' }), ['a']);
-  assert.equal(cr.sheetUrl({}, 'https://site'), 'https://site/cards-copyright.jpg');
+  assert.equal(cr.sheetUrl({}, 'https://site'), 'https://site/cards-copyright.jpg?v=2');
   assert.equal(cr.sheetUrl({ copyrightImage: 'https://blob/x.jpg' }, 'https://site'), 'https://blob/x.jpg');
 });
 
@@ -535,7 +535,7 @@ test('settings: text change applies to descriptions, AI rewrite does not duplica
   assert.match(saved.card.description, /Свой текст/);
   assert.doesNotMatch(saved.card.description, /Тауар карточкасындағы/, 'old block replaced, not duplicated');
   const v = await service.view(card.id, 'https://site');
-  assert.equal(v.settings.copyrightImage, 'https://site/cards-copyright.jpg');
+  assert.equal(v.settings.copyrightImage, 'https://site/cards-copyright.jpg?v=2');
   assert.equal(v.settings.copyrightText.startsWith('Свой текст'), true);
 });
 
