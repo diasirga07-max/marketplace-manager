@@ -9,7 +9,7 @@ const API='/api/cards';
 const STANDALONE=Boolean(window.GB_CARDS_STANDALONE);
 const TABS=[['all','Все'],['draft','Черновик'],['review','На проверке Kaspi'],['published','Опубликован'],['error','Ошибка']];
 const ST={draft:['Черновик','muted'],review:['На проверке Kaspi','warn'],published:['Опубликован','ok'],error:['Ошибка','err']};
-const S={open:false,view:'list',tab:'all',page:1,q:'',list:null,loading:false,error:'',id:'',step:1,card:null,orig:'',cats:null,attrs:null,attrsFor:'',busy:'',errors:null,payload:null,overflow:'',menu:''};
+const S={settings:null,open:false,view:'list',tab:'all',page:1,q:'',list:null,loading:false,error:'',id:'',step:1,card:null,orig:'',cats:null,attrs:null,attrsFor:'',busy:'',errors:null,payload:null,overflow:'',menu:''};
 
 const $=(s,r=document)=>r.querySelector(s);
 const esc=v=>String(v==null?'':v).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -73,6 +73,7 @@ html[data-gb-theme=dark] #gbCards,html[data-gb-theme=dark] #gcBar,html[data-gb-t
 .gc-ph .x{position:absolute;top:6px;right:6px;width:24px;height:24px;border-radius:50%;border:0;background:rgba(0,0,0,.6);color:#fff;cursor:pointer;font-size:14px;line-height:24px}
 .gc-ph .cover{position:absolute;left:6px;bottom:6px;background:var(--green);color:#fff;font-size:10px;font-weight:800;padding:2px 6px;border-radius:6px}
 .gc-ph .n{position:absolute;left:6px;top:6px;background:rgba(0,0,0,.55);color:#fff;font-size:11px;font-weight:700;padding:1px 6px;border-radius:6px}
+.gc-ph.lock{cursor:default;border:2px solid #e21b2d}.gc-ph.lock .lockbadge{position:absolute;left:6px;bottom:6px;right:6px;background:#e21b2d;color:#fff;font-size:10px;font-weight:800;padding:3px 6px;border-radius:6px;text-align:center}
 .gc-add{border:2px dashed var(--line);border-radius:12px;display:grid;place-items:center;aspect-ratio:3/4;cursor:pointer;color:var(--muted);font-weight:700;font-size:13px;text-align:center;padding:8px}
 .gc-combo{position:relative}.gc-combo-list{position:absolute;left:0;right:0;top:100%;max-height:320px;overflow:auto;background:var(--card);border:1px solid var(--line);border-radius:12px;box-shadow:0 12px 30px rgba(0,0,0,.15);z-index:6;margin-top:4px}
 .gc-combo-list button{display:block;width:100%;text-align:left;border:0;background:none;padding:8px 12px;font:inherit;font-size:13px;cursor:pointer;color:var(--ink)}.gc-combo-list button:hover,.gc-combo-list button.on{background:var(--soft)}.gc-combo-list small{color:var(--muted);margin-left:6px}
@@ -119,6 +120,7 @@ function renderHead(){
     h.innerHTML=`<div class="gc-title">📋 Копирование карточек с МП</div>
       <input class="gc-in" id="gcSearch" placeholder="Поиск: название, SKU, артикул WB" style="max-width:280px" value="${esc(S.q)}">
       <button class="gc-btn" data-act="reload">↻ Обновить</button>
+      <button class="gc-btn" data-act="settings" title="Настройки раздела">⚙ Настройки</button>
       <button class="gc-btn green" data-act="add">＋ Добавить карточку</button>
       ${STANDALONE?'':'<button class="gc-btn" data-act="close">✕ Закрыть</button>'}`;
   }else{
@@ -256,12 +258,15 @@ function dirty(){return S.card&&JSON.stringify(editable(S.card))!==S.orig}
 function editable(c){return {sku:c.sku,title:c.title,brand:c.brand,price:c.price,description:c.description,images:c.images,categoryCode:c.categoryCode,categoryTitle:c.categoryTitle,attributes:c.attributes,attrSource:c.attrSource||{}}}
 function setCard(c){S.card=JSON.parse(JSON.stringify(c));S.orig=JSON.stringify(editable(S.card));S.errors=null;S.payload=null}
 
+async function loadSettings(){try{S.settings=(await api('settings',{timeout:20000})).settings}catch{}}
+const sheet=()=>S.settings&&S.settings.copyrightImage;
+
 async function openCard(id,step=2,card=null){
   S.view='card';S.id=id;S.step=step;S.error='';S.card=null;S.errors=null;S.payload=null;writeUrl();
   if(card)setCard(card);
   render();
   try{
-    if(!card)setCard((await api('get',{params:{id}})).card);
+    if(!card){const r=await api('get',{params:{id}});if(r.settings)S.settings=r.settings;setCard(r.card)}else if(!S.settings)await loadSettings();
     render();
     loadCats();
     if(S.card.categoryCode)loadAttrs(S.card.categoryCode);
@@ -284,7 +289,7 @@ async function loadAttrs(code){
   if(S.view==='card'){if(S.step===2)renderBody();renderBar()}
 }
 
-function shortErr(t){t=String(t||'');if(/credit card/i.test(t))return 'AI недоступен: в Vercel AI Gateway не добавлена карта';return t.length>160?t.slice(0,157)+'…':t}
+function shortErr(t){t=String(t||'');if(/credit card|AI Gateway/i.test(t))return 'AI недоступен';return t.length>160?t.slice(0,157)+'…':t}
 function emptyVal(v){return v==null||v===''||(Array.isArray(v)&&!v.length)}
 
 function missing(){
@@ -334,7 +339,8 @@ function step2Html(){
   const c=S.card,miss=new Set(missing()),cls=f=>miss.has(f)?' gc-miss':'';
   const a=c.auto||{};
   const photos=c.images.map((u,i)=>`<div class="gc-ph" draggable="true" data-idx="${i}"><img src="${esc(u)}" alt="" loading="lazy"><span class="n">${i+1}</span>${i===0?'<span class="cover">ОБЛОЖКА</span>':''}<button class="x" data-act="rm-photo" data-idx="${i}" title="Удалить">×</button></div>`).join('');
-  const full=c.images.length>=10;
+  const full=c.images.length>=9;
+  const sheetTile=sheet()?`<div class="gc-ph lock" title="Лист об авторском праве — всегда последнее фото. Заменить картинку можно в настройках раздела."><img src="${esc(sheet())}" alt="Авторское право"><span class="n">${c.images.length+1}</span><span class="lockbadge">🔒 Авторское право</span></div>`:'';
   const catTitle=c.categoryCode?(c.categoryTitle||((S.cats||[]).find(x=>x.code===c.categoryCode)||{}).title||c.categoryCode):'';
   return `${errBox()}
   <div class="gc-card"><div class="gc-h">Данные карточки</div><div class="gc-grid">
@@ -344,14 +350,14 @@ function step2Html(){
     <div class="gc-f"><label>Бренд</label><input class="gc-in" data-f="brand" value="${esc(c.brand)}"><div class="hint">Если не указан — будет передан как NoName.</div></div>
     <div class="gc-f" style="grid-column:1/-1"><div class="gc-row"><label style="margin-right:auto;font-size:12px;font-weight:700;color:var(--muted)">Описание</label><button class="gc-btn violet sm" data-act="ai-desc" ${S.busy?'disabled':''}>${S.busy==='ai-desc'?'<span class="gc-spin"></span>':'✨'} Дополнить AI</button></div><textarea class="gc-ta" data-f="description">${esc(c.description)}</textarea></div>
   </div></div>
-  <div class="gc-card"><div class="gc-row" style="margin-bottom:10px"><div class="gc-h" style="margin:0">Фотографии (${c.images.length} / 10)</div><span style="font-size:12px;color:var(--muted)">Перетащите, чтобы поменять порядок. Первое фото — обложка.</span></div>
-    <div class="gc-photos${cls('images')}" id="gcPhotos" style="border-radius:12px">${photos}${full?'':`<label class="gc-add">${S.busy==='upload'?'<span class="gc-spin"></span>':'＋<br>Загрузить фото'}<input type="file" accept="image/*" multiple hidden id="gcFile"></label>`}</div>
+  <div class="gc-card"><div class="gc-row" style="margin-bottom:10px"><div class="gc-h" style="margin:0">Фотографии (${c.images.length+(sheet()?1:0)} / 10)</div><span style="font-size:12px;color:var(--muted)">Перетащите, чтобы поменять порядок. Первое фото — обложка, последнее — лист «Авторское право» (не удаляется).</span></div>
+    <div class="gc-photos${cls('images')}" id="gcPhotos" style="border-radius:12px">${photos}${full?'':`<label class="gc-add">${S.busy==='upload'?'<span class="gc-spin"></span>':'＋<br>Загрузить фото'}<input type="file" accept="image/*" multiple hidden id="gcFile"></label>`}${sheetTile}</div>
     ${full?'<div class="hint" style="margin-top:8px;font-size:12px;color:var(--muted)">Добавлено 10 из 10, удалите фото, чтобы загрузить новое.</div>':''}</div>
   <div class="gc-card"><div class="gc-row" style="margin-bottom:10px"><div class="gc-h" style="margin:0;margin-right:auto">Категория Kaspi и атрибуты</div>${c.categoryCode?`<button class="gc-btn violet sm" data-act="autofill" ${S.busy?'disabled':''} title="Сначала перенос с WB, затем AI заполняет только пустые поля">${S.busy==='autofill'?'<span class="gc-spin"></span>':'✨'} Заполнить пустые (WB → AI)</button>`:''}</div>
     <div class="gc-note info" style="margin-bottom:10px">Категория и атрибуты подобраны автоматически — проверьте перед публикацией.${a.categoryBy==='learned'?' Категория взята из вашего прошлого выбора для похожего товара.':''}</div>
     ${Object.values(a.notes||{}).filter(Boolean).map(t=>`<div class="gc-note warn" style="margin-bottom:10px">${esc(t)}</div>`).join('')}${a.aiError||a.error?`<div class="gc-note warn" style="margin-bottom:10px">${esc(shortErr(a.aiError||a.error))}</div>`:''}${a.fill?`<div class="gc-note ok" style="margin-bottom:10px">С WB перенесено: <b>${a.fill.wb}</b> <span class="gc-src wb">WB</span> · AI заполнил: <b>${a.fill.ai}</b> <span class="gc-src ai">AI</span>${a.fill.missing&&a.fill.missing.length?` · нет на WB, заполните вручную: ${esc(a.fill.missing.join(', '))}`:''}</div>`:''}${S.attrsPartial&&S.attrsFor===c.categoryCode?`<div class="gc-note warn" style="margin-bottom:10px">Часть справочников Kaspi не успела загрузиться. <button class="gc-btn sm" data-act="reload-attrs">Догрузить</button></div>`:''}
     ${S.catsError?`<div class="gc-note err" style="margin-bottom:10px">Категории Kaspi: ${esc(S.catsError)} <button class="gc-btn sm" data-act="reload-cats">Повторить</button></div>`:''}
-    <div class="gc-f gc-combo"><label>Категория *</label><input class="gc-in${cls('categoryCode')}" id="gcCat" placeholder="${S.cats?'Начните вводить: Книги, Энциклопедии…':'Загрузка категорий…'}" value="${esc(catTitle)}" autocomplete="off"><div class="hint">${c.categoryCode?'Код: '+esc(c.categoryCode):''}</div></div>
+    <div class="gc-f gc-combo"><label>Категория * ${S.busy==='category'?'<span class="gc-spin"></span> переносим характеристики…':''}</label><input class="gc-in${cls('categoryCode')}" id="gcCat" placeholder="${S.cats?'Начните вводить: Книги, Энциклопедии…':'Загрузка категорий…'}" value="${esc(catTitle)}" autocomplete="off"><div class="hint">${c.categoryCode?'Код: '+esc(c.categoryCode):''}</div></div>
     ${attrsHtml()}
   </div>`;
 }
@@ -404,7 +410,7 @@ function step3Html(){
   const byCode=Object.fromEntries((S.attrs||[]).map(a=>[a.code,a]));
   const errs=S.errors&&S.errors.length?`<div class="gc-note err"><b>Перед публикацией исправьте:</b><ul style="margin:6px 0 0 18px;padding:0">${S.errors.map(e=>`<li>${esc(e.message)}</li>`).join('')}</ul></div>`:'';
   return `${errBox()}${errs}${priceHtml()}
-  <div class="gc-card"><div class="gc-pv"><div>${c.images[0]?`<img class="gc-pv-cover" src="${esc(c.images[0])}" alt="">`:'<div class="gc-pv-cover"></div>'}<div class="gc-pv-th">${c.images.slice(1).map(u=>`<img src="${esc(u)}" alt="" loading="lazy">`).join('')}</div></div>
+  <div class="gc-card"><div class="gc-pv"><div>${c.images[0]?`<img class="gc-pv-cover" src="${esc(c.images[0])}" alt="">`:'<div class="gc-pv-cover"></div>'}<div class="gc-pv-th">${[...c.images.slice(1),...(sheet()?[sheet()]:[])].map(u=>`<img src="${esc(u)}" alt="" loading="lazy">`).join('')}</div><div style="font-size:12px;color:var(--muted);margin-top:6px">${c.images.length+(sheet()?1:0)} фото, последнее — «Авторское право»</div></div>
     <div><div style="font-size:12px;color:var(--muted)">${esc(c.categoryTitle||c.categoryCode)} · ${esc(c.sku)}</div>
     <h2 style="margin:6px 0 4px;font-size:22px;line-height:1.25">${esc(c.title)}</h2>
     <div style="color:var(--muted);margin-bottom:10px">${esc(c.brand||'NoName')}</div>
@@ -421,6 +427,28 @@ function priceHtml(){
   if(c.status!=='published')return '';
   if(c.priceRow&&c.priceRow.addedAt)return `<div class="gc-note ok">✅ Добавлено в «Прайс KASPI» (строка ${esc(c.priceRow.row)}, оптовая ${esc(money(c.priceRow.wholesale))}, цена Kaspi ${esc(money(c.priceRow.kaspiPrice))}). XML /api/kaspi: ${c.priceRow.xmlFound?'SKU найден':'SKU пока не найден'} <button class="gc-btn sm" data-act="xml">Проверить XML</button></div>`;
   return `<div class="gc-note ok">🎉 Карточка опубликована в Kaspi. Она создана без цены — добавьте товар в прайс, чтобы он появился в продаже. <button class="gc-btn green sm" data-act="price">Добавить в прайс Kaspi</button></div>`;
+}
+
+async function settingsModal(){
+  if(!S.settings)await loadSettings();
+  const st=S.settings||{};
+  const m=document.createElement('div');m.className='gc-modal';m.innerHTML=`<div class="gc-modal-box">
+    <div class="gc-row"><b style="font-size:18px;margin-right:auto">Настройки раздела</b><button class="gc-btn sm" data-close>✕</button></div>
+    <div class="gc-f"><label>Текст об авторском праве (добавляется в конец каждого описания)</label><textarea class="gc-ta" id="gsText" style="min-height:150px">${esc(st.copyrightText||'')}</textarea>
+      <div class="hint">Блок отделяется пустой строкой и не дублируется. Старый текст будет заменён в карточках при следующем сохранении.</div></div>
+    <div class="gc-f"><label>Лист «Авторское право» — всегда последнее фото</label>
+      <div class="gc-row" style="align-items:flex-start"><img id="gsImg" src="${esc(st.copyrightImage||'')}" style="width:120px;height:160px;object-fit:cover;border-radius:10px;border:1px solid var(--line)">
+      <div style="display:grid;gap:8px"><label class="gc-btn">🖼 Заменить картинку<input type="file" accept="image/*" hidden id="gsFile"></label>
+      ${st.customImage?'<button class="gc-btn" id="gsReset">Вернуть лист по умолчанию</button>':'<span class="hint" style="font-size:12px;color:var(--muted)">Сейчас стоит лист по умолчанию.</span>'}</div></div></div>
+    <div id="gsMsg"></div>
+    <div class="gc-row" style="justify-content:flex-end"><button class="gc-btn" data-close>Отмена</button><button class="gc-btn green" id="gsSave">Сохранить</button></div></div>`;
+  document.body.appendChild(m);
+  const msg=(t,k)=>{$('#gsMsg',m).innerHTML=`<div class="gc-note ${k}">${esc(t)}</div>`};
+  $('#gsFile',m).onchange=async e=>{const f=e.target.files[0];if(!f)return;msg('Загружаем картинку…','info');
+    try{const data=await resizeToJpeg(f);const r=await api('settings-image',{body:{data},label:'Загрузка листа'});S.settings=r.settings;$('#gsImg',m).src=r.settings.copyrightImage;msg('Картинка заменена — она будет последним фото во всех карточках','ok')}catch(err){msg(err.message,'err')}};
+  const rs=$('#gsReset',m);if(rs)rs.onclick=async()=>{try{const r=await api('save-settings',{body:{resetImage:true}});S.settings=r.settings;$('#gsImg',m).src=r.settings.copyrightImage;msg('Возвращён лист по умолчанию','ok')}catch(err){msg(err.message,'err')}};
+  $('#gsSave',m).onclick=async()=>{try{const r=await api('save-settings',{body:{copyrightText:$('#gsText',m).value}});S.settings=r.settings;m.remove();notice('Настройки сохранены','ok')}catch(err){msg(err.message,'err')}};
+  m.addEventListener('click',e=>{if(e.target===m||e.target.closest('[data-close]'))m.remove()});
 }
 
 async function priceModal(){
@@ -467,16 +495,20 @@ function showCatList(q){
 async function chooseCategory(code){
   const c=S.card,cat=(S.cats||[]).find(x=>x.code===code);
   if(!cat)return;
-  const changed=c.categoryCode!==code;
-  c.categoryCode=code;c.categoryTitle=cat.title;
   const box=$('#gcCatList');if(box)box.remove();
-  if(changed){
-    await loadAttrs(code);
-    const known=new Set((S.attrs||[]).map(a=>a.code));
-    c.attributes=Object.fromEntries(Object.entries(c.attributes||{}).filter(([k])=>known.has(k)));c.attrSource=Object.fromEntries(Object.entries(c.attrSource||{}).filter(([k])=>known.has(k)));
-    renderBody();renderBar();
-    if(confirm('Категория изменена. Заполнить характеристики для новой категории (сначала с WB, потом AI)?'))autofill();
-  }
+  if(c.categoryCode===code)return;
+  const old=c.categoryCode;
+  S.busy='category';c.categoryCode=code;c.categoryTitle=cat.title;S.attrs=null;S.attrsFor=code;renderBody();renderBar();
+  try{
+    const [r]=await Promise.all([
+      api('change-category',{body:{id:c.id,categoryCode:code,oldCategoryCode:old,attributes:c.attributes||{},attrSource:c.attrSource||{}},timeout:58000,label:'Смена категории'}),
+      (async()=>{S.attrsFor='';await loadAttrs(code)})(),
+    ]);
+    c.attributes=r.attributes;c.attrSource=r.attrSource;c.categoryTitle=r.categoryTitle;
+    c.auto=c.auto||{};c.auto.fill={wb:r.wb,ai:r.ai,missing:r.missing};if(r.error)c.auto.aiError=r.error;
+    notice(`Категория: ${r.categoryTitle}. Перенесено из прежней: ${r.carried}, с WB: ${r.wb}, AI: ${r.ai}${r.error?' · '+r.error:''}`,'ok');
+  }catch(e){notice(e.message,'err')}
+  finally{S.busy='';renderBody();renderBar()}
 }
 
 async function autofill(){
@@ -502,7 +534,7 @@ async function uploadFiles(files){
   const c=S.card;S.busy='upload';renderBody();renderBar();
   try{
     for(const f of files){
-      if(c.images.length>=10){notice('Добавлено 10 из 10, удалите фото, чтобы загрузить новое','warn');break}
+      if(c.images.length>=9){notice('Добавлено 10 из 10, удалите фото, чтобы загрузить новое','warn');break}
       const data=await resizeToJpeg(f);
       const r=await api('upload',{body:{id:c.id,data}});c.images.push(r.url);
     }
@@ -513,9 +545,9 @@ async function uploadFiles(files){
 let dragIdx=-1;
 function bindDnD(){
   const box=$('#gcPhotos');if(!box||box.dataset.dnd)return;box.dataset.dnd='1';
-  box.addEventListener('dragstart',e=>{const ph=e.target.closest('.gc-ph');if(!ph)return;dragIdx=Number(ph.dataset.idx);ph.classList.add('drag');e.dataTransfer.effectAllowed='move';try{e.dataTransfer.setData('text/plain',String(dragIdx))}catch{}});
-  box.addEventListener('dragover',e=>{const ph=e.target.closest('.gc-ph');if(!ph||dragIdx<0)return;e.preventDefault();box.querySelectorAll('.over').forEach(x=>x.classList.remove('over'));ph.classList.add('over')});
-  box.addEventListener('drop',e=>{const ph=e.target.closest('.gc-ph');if(!ph||dragIdx<0)return;e.preventDefault();const to=Number(ph.dataset.idx);const arr=S.card.images;const [m]=arr.splice(dragIdx,1);arr.splice(to,0,m);dragIdx=-1;renderBody();renderBar()});
+  box.addEventListener('dragstart',e=>{const ph=e.target.closest('.gc-ph');if(!ph||ph.classList.contains('lock')){e.preventDefault();return}dragIdx=Number(ph.dataset.idx);ph.classList.add('drag');e.dataTransfer.effectAllowed='move';try{e.dataTransfer.setData('text/plain',String(dragIdx))}catch{}});
+  box.addEventListener('dragover',e=>{const ph=e.target.closest('.gc-ph:not(.lock)');if(!ph||dragIdx<0)return;e.preventDefault();box.querySelectorAll('.over').forEach(x=>x.classList.remove('over'));ph.classList.add('over')});
+  box.addEventListener('drop',e=>{const ph=e.target.closest('.gc-ph:not(.lock)');if(!ph||dragIdx<0)return;e.preventDefault();const to=Number(ph.dataset.idx);const arr=S.card.images;const [m]=arr.splice(dragIdx,1);arr.splice(to,0,m);dragIdx=-1;renderBody();renderBar()});
   box.addEventListener('dragend',()=>{dragIdx=-1;box.querySelectorAll('.drag,.over').forEach(x=>x.classList.remove('drag','over'))});
 }
 
@@ -591,6 +623,7 @@ async function onClick(e){
     case 'ai-title':S.busy='ai-title';renderBody();try{const r=await api('ai-title',{body:{id:S.card.id,title:S.card.title,brand:S.card.brand}});S.card.title=r.title;notice('Название обновлено — проверьте','ok')}catch(err){notice(err.message,'err')}S.busy='';renderBody();return renderBar();
     case 'ai-desc':S.busy='ai-desc';renderBody();try{const r=await api('ai-description',{body:{id:S.card.id,title:S.card.title,description:S.card.description}});S.card.description=r.description;notice('Описание переписано — проверьте','ok')}catch(err){notice(err.message,'err')}S.busy='';renderBody();return renderBar();
     case 'price':return priceModal();
+    case 'settings':return settingsModal();
     case 'xml':try{const r=await api('xml-check',{body:{id:S.card.id}});notice(r.xml.found?'SKU найден в XML /api/kaspi':'SKU пока нет в XML /api/kaspi',r.xml.found?'ok':'warn');setCard((await api('get',{params:{id:S.card.id}})).card);render()}catch(err){notice(err.message,'err')}return;
   }
 }
@@ -618,7 +651,7 @@ function setAttr(t){
 
 function onChange(e){
   const t=e.target;
-  if(t.id==='gcFile'){const files=[...t.files].slice(0,10-S.card.images.length);t.value='';if(files.length)uploadFiles(files);return}
+  if(t.id==='gcFile'){const files=[...t.files].slice(0,9-S.card.images.length);t.value='';if(files.length)uploadFiles(files);return}
   if(t.dataset.attr&&t.tagName==='SELECT'){
     if(t.dataset.multi){if(!t.value)return;const a=S.card.attributes||(S.card.attributes={});const cur=Array.isArray(a[t.dataset.attr])?a[t.dataset.attr]:emptyVal(a[t.dataset.attr])?[]:[a[t.dataset.attr]];if(!cur.includes(t.value))cur.push(t.value);a[t.dataset.attr]=cur;markManual(t.dataset.attr)}
     else setAttr(t);
@@ -657,7 +690,7 @@ function open(target){
   const root=build();if(!S.open)S.overflow=document.body.style.overflow;
   S.open=true;document.body.style.overflow='hidden';root.style.display='flex';
   if(target&&target.id){openCard(target.id,target.step||2);return}
-  S.view='list';writeUrl();render();loadList();
+  S.view='list';writeUrl();render();loadList();if(!S.settings)loadSettings();
 }
 
 function close(){

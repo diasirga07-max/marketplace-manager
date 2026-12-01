@@ -134,7 +134,8 @@ test('full flow: parse → draft → publish → cron → price row', async () =
   const { card } = await service.autoAttributes({}, { id: created.card.id });
   assert.equal(card.sku, 'KITAPENT00107');
   assert.equal(card.brand, 'КЛЭВРИКА');
-  assert.equal(card.images.length, 10);
+  assert.equal(card.images.length, 9, 'max 9 WB photos + the copyright sheet');
+  assert.match(card.description, /\n\nТауар карточкасындағы суреттер авторлық құқықпен қорғалған\./);
   assert.equal(card.categoryCode, 'Master - Encyclopedias');
   assert.equal(card.attributes['Books*Pages'], 160);
   assert.equal(card.status, 'draft');
@@ -145,20 +146,20 @@ test('full flow: parse → draft → publish → cron → price row', async () =
   assert.equal(await service.nextSku(), 'KITAPENT00108');
 
   // Price is mandatory.
-  let v = await service.validate({ id: card.id });
+  let v = await service.validate({}, { id: card.id, origin: 'https://site' });
   assert.equal(v.ok, false);
   assert.ok(v.errors.some((e) => e.field === 'price'));
 
   // Missing mandatory attribute is reported.
   await service.save({ id: card.id, patch: { price: 4990, attributes: { 'Books*Pages': 160 } } });
-  v = await service.validate({ id: card.id });
+  v = await service.validate({}, { id: card.id, origin: 'https://site' });
   assert.ok(v.errors.some((e) => e.field === 'attr:Books*Cover'));
   // Value outside the dictionary is rejected.
   await service.save({ id: card.id, patch: { attributes: { 'Books*Pages': 160, 'Books*Cover': 'leather' } } });
-  v = await service.validate({ id: card.id });
+  v = await service.validate({}, { id: card.id, origin: 'https://site' });
   assert.ok(v.errors.some((e) => /справочника/.test(e.message)));
   await service.save({ id: card.id, patch: { attributes: { 'Books*Pages': 160, 'Books*Cover': 'hard', 'Books*Lang': ['ru'] }, brand: '' } });
-  v = await service.validate({ id: card.id });
+  v = await service.validate({}, { id: card.id, origin: 'https://site' });
   assert.equal(v.ok, true, JSON.stringify(v.errors));
   assert.equal(v.payload[0].brand, 'NoName');
 
@@ -171,7 +172,9 @@ test('full flow: parse → draft → publish → cron → price row', async () =
   assert.equal(pub.card.kaspiImportCode, 'IMP-1');
   const sent = calls.imported[0][0];
   assert.equal(sent.sku, 'KITAPENT00107');
-  assert.equal(sent.images.length, 10);
+  assert.equal(sent.images.length, 10, '9 photos + the copyright sheet');
+  assert.equal(sent.images[9].url, 'https://site/cards-copyright.jpg', 'the sheet is always last');
+  assert.equal((sent.description.match(/авторским правом/g) || []).length, 1);
   assert.match(sent.images[0].url, /blob\.vercel-storage\.com/);
   assert.deepEqual(sent.attributes.find((a) => a.code === 'Books*Lang').value, ['ru']);
   assert.equal('price' in sent, false);
@@ -275,7 +278,7 @@ test('auto-category: AI failure falls back to keywords with a note, Kaspi timeou
   const r = await service.autoCategory({}, { id: card.id });
   assert.equal(r.card.categoryCode, 'Master - Encyclopedias');
   assert.match(r.card.auto.notes.category, /ключевым словам/);
-  assert.equal(r.card.auto.aiError, 'AI Gateway отключён: нет карты');
+  assert.equal(r.card.auto.aiError, 'AI Gateway отключён: нет карты'.replace(/.*/, 'AI недоступен'));
   deps.ai.fillAttributes = async () => { throw new Error('AI Gateway отключён: нет карты'); };
   const a = await service.autoAttributes({}, { id: card.id });
   assert.equal(a.card.attributes['Books*Pages'], 160, 'direct WB transfer works without AI');
@@ -420,12 +423,12 @@ test('pipeline: WB first, AI only for empty fields, AI outage keeps WB values', 
   const second = fakes();
   second.deps.kaspi.attributesInfo = deps.kaspi.attributesInfo;
   second.deps.wb.parse = deps.wb.parse;
-  second.deps.ai.fillAttributes = async () => { throw new Error('AI недоступен: в Vercel AI Gateway не добавлена карта'); };
+  second.deps.ai.fillAttributes = async () => { throw new Error('AI недоступен'); };
   const c2 = (await second.service.createFromWb({}, { url: '891111406' })).card;
   await second.service.autoCategory({}, { id: c2.id });
   const r2 = (await second.service.autoAttributes({}, { id: c2.id })).card;
   assert.equal(r2.auto.fill.wb, 10);
-  assert.equal(r2.auto.aiError, 'AI недоступен: в Vercel AI Gateway не добавлена карта');
+  assert.equal(r2.auto.aiError, 'AI недоступен');
   assert.equal((r2.auto.notes || {}).attributes, undefined, 'the AI error is shown once, not per step');
   assert.deepEqual(r2.auto.fill.missing.sort(), ['ISBN', 'Автор']);
 });
@@ -490,4 +493,133 @@ test('WB «Книги» → only Kaspi book categories; colouring only with «р
   assert.equal(codes('Раскраска для девочек')[0], 'Master - Coloring books');
   // not a book → all categories stay available
   assert.ok(ai.__test.candidatePool(cats, { title: 'Краски', subject: 'Краски', subjectRoot: 'Творчество' }).length === cats.length);
+});
+
+// ---------- copyright block & sheet ----------
+const cr = require('../lib/cards/copyright');
+
+test('copyright block: appended once after an empty line, idempotent, replaced when the text changes', () => {
+  const d1 = cr.applyBlock('Описание книги.', {});
+  assert.ok(d1.startsWith('Описание книги.\n\nТауар карточкасындағы'));
+  assert.ok(d1.endsWith('без разрешения правообладателя запрещено.'));
+  assert.equal(cr.applyBlock(d1, {}), d1, 'no duplicate on repeated apply');
+  assert.equal(cr.applyBlock(d1.replace(/\n/g, ' \n  '), {}), d1, 'tolerates changed whitespace');
+  const custom = { copyrightText: 'Новый текст об авторском праве для всех карточек магазина GRANTS BOOK.', previousTexts: [cr.DEFAULT_TEXT] };
+  const d2 = cr.applyBlock(d1, custom);
+  assert.equal(d2, 'Описание книги.\n\nНовый текст об авторском праве для всех карточек магазина GRANTS BOOK.');
+  assert.equal(cr.applyBlock('', {}), cr.DEFAULT_TEXT);
+});
+
+test('copyright sheet: product photos ≤ 9, the sheet never counts as a product photo', () => {
+  const photos = Array.from({ length: 12 }, (_, i) => `https://basket-01.wbbasket.ru/vol1/part1/1/images/big/${i + 1}.webp`);
+  assert.equal(cr.productPhotos(photos, {}).length, 9);
+  assert.deepEqual(cr.productPhotos(['a', 'https://site/cards-copyright.jpg', 'b'], {}), ['a', 'b']);
+  assert.deepEqual(cr.productPhotos(['a', 'https://blob/sheet.jpg'], { copyrightImage: 'https://blob/sheet.jpg' }), ['a']);
+  assert.equal(cr.sheetUrl({}, 'https://site'), 'https://site/cards-copyright.jpg');
+  assert.equal(cr.sheetUrl({ copyrightImage: 'https://blob/x.jpg' }, 'https://site'), 'https://blob/x.jpg');
+});
+
+test('settings: text change applies to descriptions, AI rewrite does not duplicate the block', async () => {
+  const { service, deps } = fakes();
+  deps.ai.rewriteDescription = async (req, { description }) => {
+    assert.doesNotMatch(description, /авторским правом/, 'AI gets the description without the block');
+    return 'Переписанное описание.';
+  };
+  const { card } = await service.createFromWb({}, { url: '1' });
+  const r1 = await service.aiDescription({}, { id: card.id });
+  assert.equal((r1.description.match(/авторским правом/g) || []).length, 1);
+  const r2 = await service.aiDescription({}, { id: card.id, description: r1.description });
+  assert.equal(r2.description, r1.description);
+  await service.saveSettings({ copyrightText: 'Свой текст: фото защищены авторским правом GRANTS BOOK и не подлежат копированию.', origin: 'https://site' });
+  const saved = await service.save({ id: card.id, patch: { description: r1.description } });
+  assert.match(saved.card.description, /Свой текст/);
+  assert.doesNotMatch(saved.card.description, /Тауар карточкасындағы/, 'old block replaced, not duplicated');
+  const v = await service.view(card.id, 'https://site');
+  assert.equal(v.settings.copyrightImage, 'https://site/cards-copyright.jpg');
+  assert.equal(v.settings.copyrightText.startsWith('Свой текст'), true);
+});
+
+// ---------- Russian names ----------
+test('Russian labels: Kaspi title → dictionary → AI (cached), codes unchanged', async () => {
+  const { service, deps } = fakes();
+  let calls = 0;
+  deps.ai.translateLabels = async (req, texts) => { calls += 1; return Object.fromEntries(texts.map((t) => [t, t === 'Kids books*Sparkle effect' ? 'Эффект блёсток' : t === 'Matte' ? 'Матовая' : t])); };
+  const attrs = [
+    { code: 'Kids books*Large font', kaspiTitle: 'Kids books*Large font', title: 'x', type: 'boolean', values: [] },
+    { code: 'Kids books*Cover color', kaspiTitle: 'Цвет обложки (Kaspi)', title: 'x', type: 'string', values: [] },
+    { code: 'Kids books*Sparkle effect', kaspiTitle: 'Kids books*Sparkle effect', title: 'Sparkle effect', type: 'enum', dictionary: true, values: [{ code: 'm', name: 'Matte' }, { code: 'g', name: 'Глянцевая' }] },
+  ];
+  deps.kaspi.attributesInfo = async () => ({ attributes: attrs, partial: false, stats: {} });
+  const r = await service.attributesRu({}, 'Master - Kids books');
+  const t = Object.fromEntries(r.attributes.map((a) => [a.code, a]));
+  assert.equal(t['Kids books*Large font'].title, 'Крупный шрифт');
+  assert.equal(t['Kids books*Cover color'].title, 'Цвет обложки (Kaspi)');
+  assert.equal(t['Kids books*Sparkle effect'].title, 'Эффект блёсток');
+  assert.equal(t['Kids books*Sparkle effect'].values[0].name, 'Матовая');
+  assert.equal(t['Kids books*Sparkle effect'].values[0].code, 'm', 'the code sent to Kaspi is unchanged');
+  assert.equal(attrs[2].values[0].name, 'Matte', 'cached Kaspi data is not mutated');
+  await service.attributesRu({}, 'Master - Kids books');
+  assert.equal(calls, 1, 'translation is cached');
+});
+
+// ---------- category change ----------
+test('category change: values carried by meaning, WB fills the rest, choice remembered', async () => {
+  const { service, deps } = fakes();
+  const dictA = [{ code: 'hard-a', name: 'Твердый переплет' }];
+  const dictB = [{ code: 'hard-b', name: 'Твёрдая обложка' }, { code: 'soft-b', name: 'Мягкая обложка' }];
+  const A = [
+    { code: 'Books*Author', title: 'Автор', type: 'string', values: [] },
+    { code: 'Books*Bind', title: 'Переплет', type: 'enum', dictionary: true, values: dictA },
+  ];
+  const B = [
+    { code: 'Encyclopedias*Author', title: 'Автор', type: 'string', mandatory: true, values: [] },
+    { code: 'Encyclopedias*Cover', title: 'Обложка', type: 'enum', dictionary: true, values: dictB },
+    { code: 'Encyclopedias*Number of pages', title: 'Количество страниц', type: 'number', values: [] },
+  ];
+  deps.kaspi.attributesInfo = async (code) => ({ attributes: code === 'Master - Toys' ? B : A, partial: false, stats: {} });
+  deps.kaspi.categories = async () => [{ code: 'Master - Encyclopedias', title: 'Энциклопедии' }, { code: 'Master - Toys', title: 'Энциклопедии и справочники' }];
+  deps.ai.fillAttributes = async () => ({ values: {}, by: 'ai' });
+  const { card } = await service.createFromWb({}, { url: '1' });
+  await service.autoCategory({}, { id: card.id });
+  const r = await service.changeCategory({}, { id: card.id, categoryCode: 'Master - Toys', oldCategoryCode: 'Master - Encyclopedias', attributes: { 'Books*Author': 'Иванова А.', 'Books*Bind': 'hard-a' }, attrSource: { 'Books*Author': 'manual', 'Books*Bind': 'wb' } });
+  assert.equal(r.attributes['Encyclopedias*Author'], 'Иванова А.', 'same Russian name → carried');
+  assert.equal(r.attrSource['Encyclopedias*Author'], 'manual');
+  assert.equal(r.attributes['Encyclopedias*Number of pages'], 160, 'WB transfer for the new category');
+  assert.equal(r.categoryTitle, 'Энциклопедии и справочники');
+  const learned = await deps.store.getValue('learn', []);
+  assert.equal(learned[0].category, 'Master - Toys');
+});
+
+// ---------- Gemini ----------
+test('Gemini: no key → «AI недоступен», 404 model → next model, 429 → limit message', async () => {
+  delete require.cache[require.resolve('../lib/cards/ai')];
+  const realFetch = global.fetch;
+  const seen = [];
+  try {
+    delete process.env.GEMINI_API_KEY;
+    let aiMod = require('../lib/cards/ai');
+    globalThis.__GB_CARDS_AI_DOWN = { until: 0, reason: '', model: '' };
+    await assert.rejects(aiMod.rewriteTitle({}, { title: 'x' }), /^Error: AI недоступен: нет ключа GEMINI_API_KEY$/);
+    process.env.GEMINI_API_KEY = 'k';
+    delete require.cache[require.resolve('../lib/cards/ai')];
+    globalThis.__GB_CARDS_AI_DOWN = { until: 0, reason: '', model: '' };
+    aiMod = require('../lib/cards/ai');
+    global.fetch = async (url, init) => {
+      seen.push(String(url));
+      assert.equal(init.headers['x-goog-api-key'], 'k');
+      if (/gemini-3\.5-flash-lite/.test(url)) return { ok: false, status: 404, json: async () => ({ error: { message: 'not found' } }) };
+      return { ok: true, status: 200, json: async () => ({ candidates: [{ content: { parts: [{ text: 'Книга для детей Сказки КЛЭВРИКА' }] } }] }) };
+    };
+    assert.equal(await aiMod.rewriteTitle({}, { title: 'x', brand: 'b' }), 'Книга для детей Сказки КЛЭВРИКА');
+    assert.ok(seen.some((u) => /gemini-3\.1-flash-lite:generateContent/.test(u)));
+    assert.ok(!seen.some((u) => /ai-gateway/.test(u)), 'AI Gateway is not called');
+    global.fetch = async () => ({ ok: false, status: 429, json: async () => ({ error: { message: 'Resource has been exhausted (e.g. check quota).' } }) });
+    globalThis.__GB_CARDS_AI_DOWN.model = '';
+    await assert.rejects(aiMod.rewriteDescription({}, { title: 't', description: 'd' }), /AI недоступен: исчерпан лимит Gemini/);
+  } finally {
+    global.fetch = realFetch;
+    delete process.env.GEMINI_API_KEY;
+    globalThis.__GB_CARDS_AI_DOWN = { until: 0, reason: '', model: '' };
+    delete require.cache[require.resolve('../lib/cards/ai')];
+  }
 });

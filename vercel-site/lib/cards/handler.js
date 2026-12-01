@@ -66,11 +66,11 @@ function cronAuthorized(req) {
 function origin(req) {
   const h = req.headers || {};
   const host = h['x-forwarded-host'] || h.host || process.env.VERCEL_PROJECT_PRODUCTION_URL || 'grants-book-kaspi-assistant.vercel.app';
-  const proto = h['x-forwarded-proto'] || 'https';
+  const proto = h['x-forwarded-proto'] || (/^(localhost|127\.0\.0\.1)(:\d+)?$/.test(String(host)) ? 'http' : 'https');
   return `${proto}://${host}`;
 }
 
-const POST_OPS = new Set(['parse', 'auto-category', 'auto-attributes', 'manual', 'save', 'autofill', 'ai-title', 'ai-description', 'upload', 'validate', 'publish', 'check', 'duplicate', 'delete', 'price-add', 'xml-check']);
+const POST_OPS = new Set(['parse', 'auto-category', 'auto-attributes', 'save-settings', 'settings-image', 'change-category', 'manual', 'save', 'autofill', 'ai-title', 'ai-description', 'upload', 'validate', 'publish', 'check', 'duplicate', 'delete', 'price-add', 'xml-check']);
 
 function statusFor(error) {
   if (error && (error.code === 'not_configured' || error.code === 'ai_unavailable')) return 503;
@@ -109,7 +109,7 @@ async function handler(req, res) {
         ok: true,
         kaspi: kaspi.configured() ? 'KASPI_API_TOKEN задан' : 'нет KASPI_API_TOKEN',
         blob: images.blobConfigured() ? 'Vercel Blob подключён' : 'нет BLOB_READ_WRITE_TOKEN — фото отдаются через op=img',
-        ai: ai.aiStatus() || (process.env.AI_GATEWAY_API_KEY ? 'AI_GATEWAY_API_KEY' : 'AI Gateway через OIDC'),
+        ai: ai.aiStatus(),
         cron: process.env.CRON_SECRET ? 'CRON_SECRET задан' : 'нет CRON_SECRET',
         ...store.status(),
         probe: await store.probe().catch((e) => ({ ok: false, reason: e.message })),
@@ -123,11 +123,15 @@ async function handler(req, res) {
     const b = body(req);
     switch (op) {
       case 'list': return send(res, 200, { ok: true, ...(await service.list({ status: q.status, page: q.page, q: q.q })) });
-      case 'get': return send(res, 200, { ok: true, card: await service.find(String(q.id || '')) });
+      case 'get': return send(res, 200, { ok: true, ...(await service.view(String(q.id || ''), origin(req))) });
+      case 'settings': return send(res, 200, { ok: true, ...(await service.settings({ origin: origin(req) })) });
+      case 'save-settings': return send(res, 200, { ok: true, ...(await service.saveSettings({ ...b, origin: origin(req) })) });
+      case 'settings-image': return send(res, 200, { ok: true, ...(await service.settingsImage({ ...b, origin: origin(req) })) });
+      case 'change-category': return send(res, 200, { ok: true, ...(await service.changeCategory(req, b)) });
       case 'next-sku': return send(res, 200, { ok: true, sku: await service.nextSku() });
       case 'categories': return send(res, 200, { ok: true, categories: await timed('Kaspi категории', (signal) => kaspi.categories({ signal })) });
       case 'attributes': {
-        const info = await timed('Kaspi атрибуты', (signal) => kaspi.attributesInfo(String(q.category || ''), { signal, deadline: 15000 }), { detail: (r) => JSON.stringify(r.stats) });
+        const info = await service.attributesRu(req, String(q.category || ''));
         return send(res, 200, { ok: true, attributes: info.attributes, partial: info.partial });
       }
       case 'auto-category': return send(res, 200, { ok: true, ...(await service.autoCategory(req, b)) });
@@ -139,7 +143,7 @@ async function handler(req, res) {
       case 'ai-title': return send(res, 200, { ok: true, ...(await service.aiTitle(req, b)) });
       case 'ai-description': return send(res, 200, { ok: true, ...(await service.aiDescription(req, b)) });
       case 'upload': return send(res, 200, { ok: true, ...(await service.upload(b)) });
-      case 'validate': return send(res, 200, { ok: true, ...(await service.validate(b)) });
+      case 'validate': return send(res, 200, { ok: true, ...(await service.validate(req, { ...b, origin: origin(req) })) });
       case 'publish': return send(res, 200, await service.publish(req, { ...b, origin: origin(req) }));
       case 'check': return send(res, 200, { ok: true, ...(await service.check(b)) });
       case 'duplicate': return send(res, 200, { ok: true, ...(await service.duplicate(b)) });

@@ -1,69 +1,77 @@
 'use strict';
 
-// AI helpers through Vercel AI Gateway (OpenAI-compatible endpoint).
-// Auth: AI_GATEWAY_API_KEY, or the deployment's OIDC token (works on Vercel without a key).
-// Every helper has a deterministic fallback, so the section works even when AI is unavailable.
+// AI helpers through the Google Gemini API (key: GEMINI_API_KEY) — the cheapest current
+// Flash-Lite model. Every helper has a deterministic fallback (WB transfer, keywords), so the
+// section keeps working without AI; errors are reported as one short line «AI недоступен…».
 
-const GATEWAY = 'https://ai-gateway.vercel.sh/v1/chat/completions';
-const MODEL = String(process.env.CARDS_AI_MODEL || 'anthropic/claude-sonnet-5.5').trim();
+const GEMINI = 'https://generativelanguage.googleapis.com/v1beta/models';
+// First available wins; GEMINI_MODEL overrides. A model that answers 404 is skipped and remembered.
+const MODELS = [String(process.env.GEMINI_MODEL || '').trim(), 'gemini-3.5-flash-lite', 'gemini-3.1-flash-lite', 'gemini-2.5-flash-lite'].filter(Boolean);
 
-async function authToken(req) {
-  const key = String(process.env.AI_GATEWAY_API_KEY || '').trim();
-  if (key) return key;
-  try {
-    const { getVercelOidcToken } = require('@vercel/functions/oidc');
-    const t = await getVercelOidcToken();
-    if (t) return t;
-  } catch { /* not on Vercel */ }
-  const h = req && req.headers && req.headers['x-vercel-oidc-token'];
-  if (h) return String(h);
-  return String(process.env.VERCEL_OIDC_TOKEN || '').trim();
+function apiKey() {
+  return String(process.env.GEMINI_API_KEY || '').trim();
 }
 
-// When the gateway refuses (e.g. 403 «needs a credit card»), remember it for 10 minutes so
-// every card does not wait for the same refusal again.
-const DOWN = globalThis.__GB_CARDS_AI_DOWN || (globalThis.__GB_CARDS_AI_DOWN = { until: 0, reason: '' });
+// After a refusal (no key / bad key / quota) remember it for a while, so every card does not
+// wait for the same refusal again.
+const DOWN = globalThis.__GB_CARDS_AI_DOWN || (globalThis.__GB_CARDS_AI_DOWN = { until: 0, reason: '', model: '' });
 
 function friendly(status, message) {
-  if (status === 403 && /credit card/i.test(message)) return 'AI недоступен: в Vercel AI Gateway не добавлена карта';
-  if (status === 401) return 'AI недоступен: нет доступа к AI Gateway';
-  if (status === 429) return 'AI недоступен: превышен лимит запросов';
-  return `AI недоступен: ошибка ${status}`;
+  if (status === 429 || /quota|RESOURCE_EXHAUSTED/i.test(message)) return 'AI недоступен: исчерпан лимит Gemini';
+  if (status === 400 && /API key/i.test(message)) return 'AI недоступен: неверный GEMINI_API_KEY';
+  if (status === 401 || status === 403) return 'AI недоступен: нет доступа к Gemini API';
+  return `AI недоступен: ошибка Gemini ${status}`;
 }
 
-async function chat(req, system, user, { maxTokens = 2000, timeout = 20000, signal } = {}) {
+async function callModel(model, system, user, { maxTokens, timeout, signal, json }) {
+  const r = await fetch(`${GEMINI}/${encodeURIComponent(model)}:generateContent`, {
+    method: 'POST',
+    headers: { 'x-goog-api-key': apiKey(), 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      systemInstruction: { parts: [{ text: system }] },
+      contents: [{ role: 'user', parts: [{ text: user }] }],
+      generationConfig: { temperature: 0.2, maxOutputTokens: maxTokens, ...(json ? { responseMimeType: 'application/json' } : {}) },
+    }),
+    signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(timeout)]) : AbortSignal.timeout(timeout),
+  });
+  const body = await r.json().catch(() => ({}));
+  return { r, body };
+}
+
+// req is unused (kept for the call sites); json: ask Gemini for a JSON answer.
+async function chat(req, system, user, { maxTokens = 2000, timeout = 20000, signal, json = false } = {}) {
+  if (!apiKey()) throw new Error('AI недоступен: нет ключа GEMINI_API_KEY');
   if (DOWN.until > Date.now()) throw new Error(DOWN.reason);
-  const token = await authToken(req);
-  if (!token) throw new Error('AI недоступен: нет ключа AI Gateway');
-  let r;
-  try {
-    r = await fetch(GATEWAY, {
-      method: 'POST',
-      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        model: MODEL,
-        max_tokens: maxTokens,
-        temperature: 0.2,
-        messages: [{ role: 'system', content: system }, { role: 'user', content: user }],
-      }),
-      signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(timeout)]) : AbortSignal.timeout(timeout),
-    });
-  } catch (error) {
-    if (error && (error.name === 'TimeoutError' || error.name === 'AbortError')) throw new Error(`AI недоступен: не ответил за ${Math.round(timeout / 1000)} с`);
-    throw error;
+  const models = DOWN.model ? [DOWN.model, ...MODELS.filter((m) => m !== DOWN.model)] : MODELS;
+  for (const model of models) {
+    let res;
+    try {
+      res = await callModel(model, system, user, { maxTokens, timeout, signal, json });
+    } catch (error) {
+      if (error && (error.name === 'TimeoutError' || error.name === 'AbortError')) throw new Error(`AI недоступен: Gemini не ответил за ${Math.round(timeout / 1000)} с`);
+      throw new Error('AI недоступен: нет связи с Gemini');
+    }
+    const { r, body } = res;
+    if (r.status === 404) continue; // model not available for this key — try the next one
+    if (!r.ok) {
+      const message = String((body.error && (body.error.message || body.error.status)) || '');
+      const reason = friendly(r.status, message);
+      console.warn(`[cards] Gemini ${model} ${r.status}: ${message.slice(0, 200)}`);
+      if ([400, 401, 403, 429].includes(r.status)) Object.assign(DOWN, { until: Date.now() + (r.status === 429 ? 60_000 : 10 * 60_000), reason });
+      throw new Error(reason);
+    }
+    DOWN.model = model;
+    const parts = (body.candidates && body.candidates[0] && body.candidates[0].content && body.candidates[0].content.parts) || [];
+    const text = parts.map((p) => p.text || '').join('').trim();
+    if (!text) throw new Error('AI недоступен: пустой ответ Gemini');
+    return text;
   }
-  const json = await r.json().catch(() => ({}));
-  if (!r.ok) {
-    const message = String((json.error && (json.error.message || json.error)) || '');
-    const reason = friendly(r.status, message);
-    if (r.status === 401 || r.status === 403) Object.assign(DOWN, { until: Date.now() + 10 * 60_000, reason });
-    throw new Error(reason);
-  }
-  return String((json.choices && json.choices[0] && json.choices[0].message && json.choices[0].message.content) || '').trim();
+  throw new Error('AI недоступен: модель Gemini Flash-Lite не найдена');
 }
 
 function aiStatus() {
-  return DOWN.until > Date.now() ? DOWN.reason : '';
+  if (!apiKey()) return 'AI недоступен: нет ключа GEMINI_API_KEY';
+  return DOWN.until > Date.now() ? DOWN.reason : `Gemini${DOWN.model ? ` (${DOWN.model})` : ''}`;
 }
 
 function extractJson(text) {
@@ -174,7 +182,7 @@ async function pickCategory(req, { categories, wb, learned }) {
         `Описание: ${String(wb.description || '').slice(0, 1200)}`,
         mine ? `Пользователь раньше выбирал для похожего товара категорию ${mine.category} — предпочти её, если она подходит.` : '',
         `Кандидаты (code — title):\n${top.map((c) => `${c.code} — ${c.title}`).join('\n')}`,
-      ].filter(Boolean).join('\n\n'), { maxTokens: 200 });
+      ].filter(Boolean).join('\n\n'), { maxTokens: 200, json: true });
     const code = String(extractJson(answer).code || '');
     if (categories.some((c) => c.code === code) && (pool.has(code) || (mine && code === mine.category))) return { code, by: 'ai' };
   } catch (error) {
@@ -252,7 +260,7 @@ async function fillAttributes(req, { attrs, wb, heuristic = true }) {
         `Характеристики WB:\n${optionsText(wb.options).slice(0, 3000)}`,
         `Описание: ${String(wb.description || '').slice(0, 1500)}`,
         `Атрибуты категории Kaspi:\n${JSON.stringify(spec)}`,
-      ].join('\n\n'), { maxTokens: 3000 });
+      ].join('\n\n'), { maxTokens: 3000, json: true });
     const raw = extractJson(answer);
     const values = { ...base };
     for (const a of attrs) {
@@ -322,8 +330,28 @@ async function rewriteDescription(req, { title, description, wb }) {
   }
 }
 
+// Russian names for Kaspi attribute codes / values that came without a Russian title.
+// texts: array of strings → { text: russian }. Only strings that are not Russian yet are sent.
+async function translateLabels(req, texts) {
+  const list = [...new Set(texts.map((t) => String(t || '').trim()).filter(Boolean))].slice(0, 150);
+  if (!list.length) return {};
+  const answer = await chat(req,
+    'Ты переводишь названия характеристик и значения из каталога маркетплейса Kaspi.kz на русский язык. '
+    + 'Отвечай только JSON-объектом {"исходная строка": "перевод"}. Перевод короткий, как подпись поля в интернет-магазине, с заглавной буквы. '
+    + 'Код вида «Kids books*Large font» переводи по смыслу части после «*» («Крупный шрифт»). Единицы, бренды, артикулы и числа не переводи.',
+    JSON.stringify(list), { maxTokens: 4000, json: true });
+  const raw = extractJson(answer);
+  const out = {};
+  for (const t of list) {
+    const v = raw && typeof raw[t] === 'string' ? raw[t].trim() : '';
+    if (v && /[а-яё]/i.test(v)) out[t] = v.slice(0, 120);
+  }
+  return out;
+}
+
 module.exports = {
   aiStatus,
+  translateLabels,
   cleanDescription,
   cleanTitle,
   coerce,
