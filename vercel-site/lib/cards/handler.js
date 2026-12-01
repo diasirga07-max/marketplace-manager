@@ -1,0 +1,150 @@
+'use strict';
+
+// «Копирование карточек с МП» API. Served by api/data.js with module=cards (/api/cards is rewritten there).
+// Every op requires GB_ACCESS_CODE (lib/access-guard.js) except:
+//   op=health, op=img (public JPG of a WB photo — Kaspi downloads it), op=cron (CRON_SECRET).
+//   GET  op=list&status=&page=&q=      table
+//   GET  op=get&id=                    one card
+//   GET  op=next-sku
+//   GET  op=categories                 Kaspi categories (24h cache)
+//   GET  op=attributes&category=       Kaspi attributes + dictionary values (24h cache)
+//   POST op=parse {url}                WB → new draft (category + attributes picked automatically)
+//   POST op=manual {...}               new draft from data typed by hand (when WB blocks the server)
+//   POST op=save {id, patch}           «Сохранить черновик»
+//   POST op=autofill {id, categoryCode}
+//   POST op=ai-title / op=ai-description
+//   POST op=upload {id, data(base64)}  own photo → JPG → Vercel Blob
+//   POST op=validate {id}
+//   POST op=publish {id}               → Kaspi import
+//   POST op=check {id}                 «Проверить статус»
+//   POST op=duplicate {id} / op=delete {id}
+//   GET  op=price-preview&id=&wholesale=
+//   POST op=price-add {id, wholesale}  row in «Прайс KASPI» (only after explicit confirmation in the UI)
+//   POST op=xml-check {id}
+//   GET  op=cron                       Vercel Cron every 15 min → status of every «На проверке Kaspi» card
+
+const crypto = require('node:crypto');
+const store = require('./store');
+const wb = require('./wb');
+const kaspi = require('./kaspi');
+const ai = require('./ai');
+const images = require('./images');
+const price = require('./price');
+const { createService } = require('./service');
+
+const service = createService({ store, wb, kaspi, ai, images, price });
+
+function send(res, status, data) {
+  res.statusCode = status;
+  res.setHeader('Content-Type', 'application/json; charset=utf-8');
+  res.setHeader('Cache-Control', 'no-store, max-age=0');
+  res.end(JSON.stringify(data));
+}
+
+function body(req) {
+  let value = req.body || {};
+  if (typeof value === 'string') {
+    try { value = JSON.parse(value); } catch { value = {}; }
+  }
+  return value && typeof value === 'object' ? value : {};
+}
+
+function cronAuthorized(req) {
+  const secret = String(process.env.CRON_SECRET || '').trim();
+  if (!secret) return false;
+  const headers = req.headers || {};
+  const given = String(headers.authorization || headers.Authorization || '');
+  const a = crypto.createHash('sha256').update(given).digest();
+  const b = crypto.createHash('sha256').update(`Bearer ${secret}`).digest();
+  return crypto.timingSafeEqual(a, b);
+}
+
+function origin(req) {
+  const h = req.headers || {};
+  const host = h['x-forwarded-host'] || h.host || process.env.VERCEL_PROJECT_PRODUCTION_URL || 'grants-book-kaspi-assistant.vercel.app';
+  const proto = h['x-forwarded-proto'] || 'https';
+  return `${proto}://${host}`;
+}
+
+const POST_OPS = new Set(['parse', 'manual', 'save', 'autofill', 'ai-title', 'ai-description', 'upload', 'validate', 'publish', 'check', 'duplicate', 'delete', 'price-add', 'xml-check']);
+
+function statusFor(error) {
+  if (error && (error.code === 'not_configured' || error.code === 'ai_unavailable')) return 503;
+  if (error && error.code === 'bad_request') return 400;
+  if (error && (error.code === 'wb_blocked' || error.code === 'wb_not_found')) return 502;
+  if (error && error.status) return 502;
+  return 500;
+}
+
+async function img(req, res) {
+  const src = String((req.query && req.query.u) || '');
+  try {
+    const jpg = await images.toJpeg(await wb.image(src));
+    res.statusCode = 200;
+    res.setHeader('Content-Type', 'image/jpeg');
+    res.setHeader('Cache-Control', 'public, max-age=31536000, s-maxage=31536000, immutable');
+    return res.end(jpg);
+  } catch (error) {
+    return send(res, error.code === 'bad_request' ? 400 : 502, { ok: false, error: error.message });
+  }
+}
+
+async function handler(req, res) {
+  const q = req.query || {};
+  const op = String(q.op || 'health');
+  try {
+    if (POST_OPS.has(op) && req.method !== 'POST') {
+      res.setHeader('Allow', 'POST');
+      return send(res, 405, { ok: false, error: 'Нужен POST' });
+    }
+    if (op === 'health') {
+      return send(res, 200, {
+        ok: true,
+        kaspi: kaspi.configured() ? 'KASPI_API_TOKEN задан' : 'нет KASPI_API_TOKEN',
+        blob: images.blobConfigured() ? 'Vercel Blob подключён' : 'нет BLOB_READ_WRITE_TOKEN — фото отдаются через op=img',
+        ai: process.env.AI_GATEWAY_API_KEY ? 'AI_GATEWAY_API_KEY' : 'AI Gateway через OIDC',
+        cron: process.env.CRON_SECRET ? 'CRON_SECRET задан' : 'нет CRON_SECRET',
+        ...store.status(),
+      });
+    }
+    if (op === 'img') return img(req, res);
+    if (op === 'cron') {
+      if (!cronAuthorized(req)) return send(res, 401, { ok: false, error: 'Unauthorized' });
+      return send(res, 200, { ok: true, ...(await service.cron()) });
+    }
+    const b = body(req);
+    switch (op) {
+      case 'list': return send(res, 200, { ok: true, ...(await service.list({ status: q.status, page: q.page, q: q.q })) });
+      case 'get': return send(res, 200, { ok: true, card: await service.find(String(q.id || '')) });
+      case 'next-sku': return send(res, 200, { ok: true, sku: await service.nextSku() });
+      case 'categories': return send(res, 200, { ok: true, categories: await kaspi.categories() });
+      case 'attributes': return send(res, 200, { ok: true, attributes: await kaspi.attributes(String(q.category || '')) });
+      case 'parse': return send(res, 200, { ok: true, ...(await service.createFromWb(req, b)) });
+      case 'manual': return send(res, 200, { ok: true, ...(await service.createManual(req, b)) });
+      case 'save': return send(res, 200, { ok: true, ...(await service.save(b)) });
+      case 'autofill': return send(res, 200, { ok: true, ...(await service.autofill(req, b)) });
+      case 'ai-title': return send(res, 200, { ok: true, ...(await service.aiTitle(req, b)) });
+      case 'ai-description': return send(res, 200, { ok: true, ...(await service.aiDescription(req, b)) });
+      case 'upload': return send(res, 200, { ok: true, ...(await service.upload(b)) });
+      case 'validate': return send(res, 200, { ok: true, ...(await service.validate(b)) });
+      case 'publish': return send(res, 200, await service.publish(req, { ...b, origin: origin(req) }));
+      case 'check': return send(res, 200, { ok: true, ...(await service.check(b)) });
+      case 'duplicate': return send(res, 200, { ok: true, ...(await service.duplicate(b)) });
+      case 'delete': return send(res, 200, { ok: true, ...(await service.remove(b)) });
+      case 'price-preview': return send(res, 200, { ok: true, ...(await service.pricePreview({ id: String(q.id || ''), wholesale: q.wholesale })) });
+      case 'price-add': return send(res, 200, { ok: true, ...(await service.priceAdd(b)) });
+      case 'xml-check': return send(res, 200, { ok: true, ...(await service.xmlCheck(b)) });
+      default: return send(res, 400, { ok: false, error: `Неизвестная операция ${op}` });
+    }
+  } catch (error) {
+    console.error('cards', op, error);
+    return send(res, statusFor(error), { ok: false, code: error.code || '', error: error.message || String(error) });
+  }
+}
+
+function isPublic(req) {
+  const op = String((req.query && req.query.op) || 'health');
+  return op === 'health' || op === 'cron' || op === 'img';
+}
+
+module.exports = { handler, isPublic, service };

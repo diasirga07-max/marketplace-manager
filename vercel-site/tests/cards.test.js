@@ -1,0 +1,254 @@
+'use strict';
+
+const test = require('node:test');
+const assert = require('node:assert/strict');
+
+const wb = require('../lib/cards/wb');
+const price = require('../lib/cards/price');
+const ai = require('../lib/cards/ai');
+const kaspi = require('../lib/cards/kaspi');
+const { createService } = require('../lib/cards/service');
+const handler = require('../lib/cards/handler');
+
+test('WB link / article parsing', () => {
+  assert.equal(wb.parseNmId('https://global.wildberries.ru/catalog/1535261538/detail.aspx'), 1535261538);
+  assert.equal(wb.parseNmId('https://www.wildberries.ru/catalog/598732175/detail.aspx?targetUrl=SN'), 598732175);
+  assert.equal(wb.parseNmId('123456'), 123456);
+  assert.equal(wb.parseNmId('https://wb.ru/x?nm=777777'), 777777);
+  assert.equal(wb.parseNmId('hello'), null);
+  assert.deepEqual(wb.__test.paths(1535261538), { vol: 15352, part: 1535261, base: '/vol15352/part1535261/1535261538' });
+  assert.equal(wb.isWbImage('https://basket-48.wbbasket.ru/vol15352/part1535261/1535261538/images/big/1.webp'), true);
+  assert.equal(wb.isWbImage('https://evil.example.com/images/big/1.webp'), false);
+  assert.equal(wb.isWbImage('http://basket-48.wbbasket.ru/vol1/part1/1/images/big/1.webp'), false);
+});
+
+test('price maths matches the «Прайс KASPI» formulas', () => {
+  // Row 2 of the sheet: C=1570 → N=2670, profit 479.
+  const r = price.compute(1570);
+  assert.equal(r.kaspiPrice, 2670);
+  assert.equal(r.profit, 479);
+  // Row KITAPENT231015: C=3800 → J≈5969 → L=799 → N=6770.
+  assert.equal(price.compute(3800).kaspiPrice, 6770);
+  for (const target of [990, 2670, 4990, 6770, 12990]) {
+    const c = price.wholesaleFor(target);
+    assert.ok(c > 0, `wholesale for ${target}`);
+    assert.ok(price.compute(c).kaspiPrice <= target);
+    assert.ok(price.compute(c + 1).kaspiPrice > target);
+  }
+  const p = price.preview({ sku: 'KITAPENT00107', title: 'T', price: 4990, categoryTitle: 'Книги', sourceUrl: 'u' });
+  assert.equal(p.columns.A, 'KITAPENT00107');
+  assert.equal(p.columns.W, 2);
+  assert.ok(p.kaspiPrice <= 4990);
+});
+
+test('AI helpers: cleaning and coercion', () => {
+  assert.equal(ai.cleanTitle('ХИТ! Книга WB для детей 🔥.'), '! Книга для детей');
+  assert.equal(ai.cleanDescription('Цена 500 руб. Смотрите https://wb.ru/x на WB'), 'Цена Смотрите на');
+  const dict = { code: 'a', type: 'enum', dictionary: true, multiValued: false, values: [{ code: 'hard', name: 'Твёрдая' }] };
+  assert.equal(ai.coerce(dict, 'твёрдая'), 'hard');
+  assert.equal(ai.coerce(dict, 'мягкая'), null);
+  assert.equal(ai.coerce({ type: 'number', values: [] }, '160 страниц'), 160);
+  assert.equal(ai.coerce({ type: 'boolean', values: [] }, 'да'), true);
+  assert.deepEqual(ai.coerce({ type: 'string', multiValued: true, values: [] }, ['a', 'a', 'b']), ['a', 'b']);
+  assert.deepEqual(ai.__test.extractJson('```json\n{"code":"X"}\n```'), { code: 'X' });
+});
+
+test('category ranking prefers book categories for books', () => {
+  const cats = [{ code: 'Master - Toys', title: 'Игрушки' }, { code: 'Master - Encyclopedias', title: 'Энциклопедии и справочники' }, { code: 'Master - Phones', title: 'Смартфоны' }];
+  const top = ai.__test.rankCategories(cats, { title: 'Энциклопедия для мальчиков', subject: 'Книги', subjectRoot: 'Книжная продукция', options: [] });
+  assert.equal(top[0].code, 'Master - Encyclopedias');
+});
+
+test('Kaspi response normalisation', () => {
+  assert.deepEqual(kaspi.__test.list({ data: [1] }), [1]);
+  assert.deepEqual(kaspi.__test.normAttribute({ code: 'Books*Pages', type: 'NUMBER', multiValued: 'false', mandatory: true }),
+    { code: 'Books*Pages', title: 'Books*Pages', type: 'number', multiValued: false, mandatory: true, restricted: null });
+  assert.deepEqual(kaspi.__test.normValue({ code: 'ru', name: 'Русский' }), { code: 'ru', name: 'Русский' });
+});
+
+function memStore() {
+  const data = new Map();
+  return {
+    durable: () => false,
+    async getValue(key, fallback) { return data.has(key) ? JSON.parse(JSON.stringify(data.get(key))) : fallback; },
+    async set(key, value) { data.set(key, JSON.parse(JSON.stringify(value))); return { persisted: true }; },
+    status: () => ({}),
+  };
+}
+
+const ATTRS = [
+  { code: 'Books*Pages', title: 'Количество страниц', type: 'number', mandatory: true, multiValued: false, dictionary: false, values: [] },
+  { code: 'Books*Cover', title: 'Обложка', type: 'enum', mandatory: true, multiValued: false, dictionary: true, values: [{ code: 'hard', name: 'Твердая' }, { code: 'soft', name: 'Мягкая' }] },
+  { code: 'Books*Lang', title: 'Язык', type: 'enum', mandatory: false, multiValued: true, dictionary: true, values: [{ code: 'ru', name: 'Русский' }] },
+];
+
+function fakes(overrides = {}) {
+  const calls = { imported: [], appended: [] };
+  const deps = {
+    store: memStore(),
+    wb: {
+      parseNmId: wb.parseNmId,
+      async parse() {
+        return {
+          source: 'WB', sourceId: '1535261538', sourceUrl: 'https://www.wildberries.ru/catalog/1535261538/detail.aspx',
+          title: 'Энциклопедия для мальчиков. Книга для мальчиков 8 лет.', brand: 'КЛЭВРИКА', description: 'Описание WB. 990 руб.',
+          subject: 'Книги', subjectRoot: 'Книжная продукция', options: [{ name: 'Количество страниц', value: '160 страниц' }, { name: 'Обложка', value: 'твердая' }],
+          images: Array.from({ length: 10 }, (_, i) => `https://basket-48.wbbasket.ru/vol15352/part1535261/1535261538/images/big/${i + 1}.webp`),
+          photoTotal: 18, wbPriceRub: null,
+        };
+      },
+    },
+    kaspi: {
+      configured: () => true,
+      async categories() { return [{ code: 'Master - Encyclopedias', title: 'Энциклопедии' }, { code: 'Master - Toys', title: 'Игрушки' }]; },
+      async attributes() { return ATTRS; },
+      async schema() { return { type: 'array', items: { type: 'object', required: ['sku', 'title', 'category'] } }; },
+      async importProducts(body) { calls.imported.push(body); return { code: 'IMP-1', status: 'UPLOADED' }; },
+      async importStatus() { return { code: 'IMP-1', status: 'FINISHED' }; },
+      async importResult() { return [{ sku: 'KITAPENT00107', status: 'SUCCESS' }]; },
+    },
+    ai: {
+      ...ai,
+      async pickCategory() { return { code: 'Master - Encyclopedias', by: 'ai' }; },
+      async fillAttributes(req, { attrs }) { return { values: { 'Books*Pages': 160, 'Books*Cover': 'hard' }, by: 'ai', attrs }; },
+    },
+    images: { async publish(src) { return src.replace(/^.*\/(\d+)\.webp$/, 'https://x.public.blob.vercel-storage.com/cards/$1.jpg'); }, async upload() { return 'https://x.public.blob.vercel-storage.com/u.jpg'; } },
+    price: {
+      ...price,
+      async nextSku(extra) { return extra.includes('KITAPENT00107') ? 'KITAPENT00108' : 'KITAPENT00107'; },
+      async skuExists() { return false; },
+      async appendRow(card, w) { calls.appended.push({ sku: card.sku, w }); return { row: 6452, ...price.preview(card, w) }; },
+      async xmlHasSku() { return { found: true }; },
+    },
+    ...overrides,
+  };
+  return { service: createService(deps), calls, deps };
+}
+
+test('full flow: parse → draft → publish → cron → price row', async () => {
+  const { service, calls } = fakes();
+  const { card } = await service.createFromWb({}, { url: 'https://global.wildberries.ru/catalog/1535261538/detail.aspx' });
+  assert.equal(card.sku, 'KITAPENT00107');
+  assert.equal(card.brand, 'КЛЭВРИКА');
+  assert.equal(card.images.length, 10);
+  assert.equal(card.categoryCode, 'Master - Encyclopedias');
+  assert.equal(card.attributes['Books*Pages'], 160);
+  assert.equal(card.status, 'draft');
+  assert.doesNotMatch(card.description, /руб/);
+
+  // Draft survives a reload; next SKU skips the one already taken by this draft.
+  assert.equal((await service.find(card.id)).title, card.title);
+  assert.equal(await service.nextSku(), 'KITAPENT00108');
+
+  // Price is mandatory.
+  let v = await service.validate({ id: card.id });
+  assert.equal(v.ok, false);
+  assert.ok(v.errors.some((e) => e.field === 'price'));
+
+  // Missing mandatory attribute is reported.
+  await service.save({ id: card.id, patch: { price: 4990, attributes: { 'Books*Pages': 160 } } });
+  v = await service.validate({ id: card.id });
+  assert.ok(v.errors.some((e) => e.field === 'attr:Books*Cover'));
+  // Value outside the dictionary is rejected.
+  await service.save({ id: card.id, patch: { attributes: { 'Books*Pages': 160, 'Books*Cover': 'leather' } } });
+  v = await service.validate({ id: card.id });
+  assert.ok(v.errors.some((e) => /справочника/.test(e.message)));
+  await service.save({ id: card.id, patch: { attributes: { 'Books*Pages': 160, 'Books*Cover': 'hard', 'Books*Lang': ['ru'] }, brand: '' } });
+  v = await service.validate({ id: card.id });
+  assert.equal(v.ok, true, JSON.stringify(v.errors));
+  assert.equal(v.payload[0].brand, 'NoName');
+
+  // Price row cannot be added before publication.
+  await assert.rejects(service.priceAdd({ id: card.id }), /после статуса/);
+
+  const pub = await service.publish({}, { id: card.id, origin: 'https://site' });
+  assert.equal(pub.ok, true);
+  assert.equal(pub.card.status, 'review');
+  assert.equal(pub.card.kaspiImportCode, 'IMP-1');
+  const sent = calls.imported[0][0];
+  assert.equal(sent.sku, 'KITAPENT00107');
+  assert.equal(sent.images.length, 10);
+  assert.match(sent.images[0].url, /blob\.vercel-storage\.com/);
+  assert.deepEqual(sent.attributes.find((a) => a.code === 'Books*Lang').value, ['ru']);
+  assert.equal('price' in sent, false);
+  await assert.rejects(service.publish({}, { id: card.id, origin: 'x' }), /уже на проверке/);
+
+  const cron = await service.cron();
+  assert.equal(cron.checked, 1);
+  const after = await service.find(card.id);
+  assert.equal(after.status, 'published');
+
+  const preview = await service.pricePreview({ id: card.id });
+  assert.equal(preview.preview.columns.A, 'KITAPENT00107');
+  const added = await service.priceAdd({ id: card.id, wholesale: preview.preview.wholesale });
+  assert.equal(added.card.priceRow.row, 6452);
+  assert.equal(added.card.priceRow.xmlFound, true);
+  assert.equal(calls.appended.length, 1);
+});
+
+test('list filters, pagination, duplicate and delete', async () => {
+  const { service } = fakes();
+  for (let i = 0; i < 22; i += 1) await service.createFromWb({}, { url: '1535261538' });
+  let l = await service.list({ status: 'all', page: 1 });
+  assert.equal(l.items.length, 20);
+  assert.equal(l.pages, 2);
+  assert.equal(l.counts.draft, 22);
+  assert.equal((await service.list({ status: 'published' })).items.length, 0);
+  const id = l.items[0].id;
+  const dup = await service.duplicate({ id });
+  assert.notEqual(dup.card.id, id);
+  assert.equal(dup.card.status, 'draft');
+  await service.remove({ id: dup.card.id });
+  l = await service.list({ status: 'all', page: 2 });
+  assert.equal(l.total, 22);
+});
+
+test('Kaspi status interpretation', () => {
+  const { service } = fakes();
+  const i = service.__test.interpret;
+  assert.equal(i({ status: 'UPLOADED' }).status, 'review');
+  assert.equal(i({ status: 'PROCESSING' }).status, 'review');
+  assert.equal(i({ status: 'FINISHED' }, [{ sku: 'A', status: 'SUCCESS' }], 'A').status, 'published');
+  const bad = i({ status: 'FINISHED' }, [{ sku: 'A', status: 'ERROR', errors: ['Неверная категория'] }], 'A');
+  assert.equal(bad.status, 'error');
+  assert.match(bad.error, /Неверная категория/);
+  assert.equal(i({ status: 'ABORTED', message: 'Bad file' }, null, 'A').status, 'error');
+});
+
+test('Kaspi import error marks the card as error', async () => {
+  const { service, deps } = fakes();
+  deps.kaspi.importProducts = async () => { const e = new Error('Kaspi 400: bad category'); e.status = 400; throw e; };
+  const { card } = await service.createFromWb({}, { url: '1' });
+  await service.save({ id: card.id, patch: { price: 1000 } });
+  await assert.rejects(service.publish({}, { id: card.id, origin: 'x' }), /bad category/);
+  const c = await service.find(card.id);
+  assert.equal(c.status, 'error');
+  assert.match(c.kaspiError, /bad category/);
+  // Editing an errored card returns it to draft.
+  assert.equal((await service.save({ id: card.id, patch: { title: 'Новое' } })).card.status, 'draft');
+});
+
+test('learned category is remembered after a manual change', async () => {
+  const { service, deps } = fakes();
+  const { card } = await service.createFromWb({}, { url: '1' });
+  await service.save({ id: card.id, patch: { categoryCode: 'Master - Toys' } });
+  const learned = await deps.store.getValue('learn', []);
+  assert.equal(learned[0].category, 'Master - Toys');
+  const match = ai.__test.learnedMatch(learned, { title: card.wb.title, subject: 'Книги' });
+  assert.equal(match.category, 'Master - Toys');
+});
+
+test('access: only health, img and cron are public', () => {
+  assert.equal(handler.isPublic({ query: { op: 'img' } }), true);
+  assert.equal(handler.isPublic({ query: { op: 'cron' } }), true);
+  assert.equal(handler.isPublic({ query: { op: 'publish' } }), false);
+  assert.equal(handler.isPublic({ query: { op: 'categories' } }), false);
+});
+
+test('Kaspi token is never sent to the browser', async () => {
+  process.env.KASPI_API_TOKEN = 'secret-token-123';
+  const res = { headers: {}, setHeader(k, v) { this.headers[k] = v; }, end(b) { this.body = b; } };
+  await handler.handler({ query: { op: 'health' }, headers: {} }, res);
+  assert.doesNotMatch(res.body, /secret-token-123/);
+  delete process.env.KASPI_API_TOKEN;
+});

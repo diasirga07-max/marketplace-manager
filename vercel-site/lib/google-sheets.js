@@ -171,8 +171,21 @@ async function clearValues(sheet, range = 'A2:Z') {
   });
 }
 
+async function batchUpdate(requests, label = 'Google Sheets batchUpdate') {
+  return request(':batchUpdate', { method: 'POST', label, body: { requests } });
+}
+
+async function sheetId(title) {
+  const json = await request('?fields=sheets.properties(sheetId,title)', { label: 'Google Sheets meta' });
+  const hit = (json.sheets || []).find((sheet) => sheet.properties.title === title);
+  if (!hit) throw new Error(`Лист «${title}» не найден`);
+  return hit.properties.sheetId;
+}
+
 module.exports = {
   SPREADSHEET_ID,
+  batchUpdate,
+  sheetId,
   batchGetValues,
   clearValues,
   configured,
