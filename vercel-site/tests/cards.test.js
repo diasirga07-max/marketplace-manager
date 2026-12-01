@@ -429,3 +429,65 @@ test('pipeline: WB first, AI only for empty fields, AI outage keeps WB values', 
   assert.equal((r2.auto.notes || {}).attributes, undefined, 'the AI error is shown once, not per step');
   assert.deepEqual(r2.auto.fill.missing.sort(), ['ISBN', 'Автор']);
 });
+
+// ---------- Blob storage ----------
+test('blob store: versions are immutable, latest wins, sheet copy runs in background, migration from sheet', async () => {
+  const blobs = new Map();
+  let seq = 0;
+  const fakeBlob = {
+    async put(pathname, body) { const url = `https://blob.test/${pathname}?v=${seq++}`; blobs.set(pathname, { pathname, url, body }); return { url, pathname }; },
+    async list({ prefix }) { return { blobs: [...blobs.values()].filter((b) => b.pathname.startsWith(prefix)).map(({ pathname, url }) => ({ pathname, url })), hasMore: false }; },
+    async del(urls) { for (const [k, b] of blobs) if (urls.includes(b.url)) blobs.delete(k); },
+  };
+  const blobPath = require.resolve('@vercel/blob');
+  const storePath = require.resolve('../lib/cards/store');
+  const savedBlob = require.cache[blobPath];
+  const savedStore = require.cache[storePath];
+  const sheetWrites = [];
+  require.cache[blobPath] = { id: blobPath, filename: blobPath, loaded: true, exports: fakeBlob };
+  require.cache[storePath] = { id: storePath, filename: storePath, loaded: true, exports: {
+    durable: () => true,
+    async get(key) { return key === 'learn' ? { savedAt: 1, value: [{ category: 'X' }] } : null; },
+    async set(key, value) { sheetWrites.push(key); return { persisted: true }; },
+    status: () => ({}),
+  } };
+  delete require.cache[require.resolve('../lib/cards/blob-store')];
+  const realFetch = global.fetch;
+  global.fetch = async (url) => { const b = [...blobs.values()].find((x) => x.url === url); return { ok: Boolean(b), status: b ? 200 : 404, json: async () => JSON.parse(b.body) }; };
+  process.env.BLOB_READ_WRITE_TOKEN = 'vercel_blob_rw_test_secret';
+  try {
+    const store = require('../lib/cards/blob-store');
+    assert.equal(await store.getValue('cards', []).then((v) => v.length), 0);
+    await store.set('cards', [{ id: 'a' }]);
+    await new Promise((r) => setTimeout(r, 5));
+    await store.set('cards', [{ id: 'a' }, { id: 'b' }]);
+    assert.deepEqual((await store.getValue('cards', [], { fresh: true })).map((c) => c.id), ['a', 'b']);
+    assert.ok([...blobs.keys()].every((k) => k.startsWith(store.__test.prefix('cards').replace(/cards\/$/, '')) || k.includes('/learn/')));
+    assert.doesNotMatch(store.__test.prefix('cards'), /secret/, 'path does not leak the token');
+    await new Promise((r) => setTimeout(r, 10));
+    assert.ok(sheetWrites.filter((k) => k === 'cards').length >= 2, 'history copy in GB_Cards');
+    assert.deepEqual(await store.getValue('learn', []), [{ category: 'X' }], 'migrated from the Google Sheet');
+    assert.ok([...blobs.keys()].some((k) => k.includes('/learn/')));
+  } finally {
+    global.fetch = realFetch;
+    delete process.env.BLOB_READ_WRITE_TOKEN;
+    if (savedBlob) require.cache[blobPath] = savedBlob; else delete require.cache[blobPath];
+    if (savedStore) require.cache[storePath] = savedStore; else delete require.cache[storePath];
+    delete require.cache[require.resolve('../lib/cards/blob-store')];
+  }
+});
+
+// ---------- category pool ----------
+test('WB «Книги» → only Kaspi book categories; colouring only with «раскраска» in the title', () => {
+  const cats = [{ code: 'Master - Coloring books', title: 'Раскраски' }, { code: 'Master - Kids books', title: 'Детская литература' }, { code: 'Master - Books', title: 'Книги' }, { code: 'Master - Paints', title: 'Краски' }, { code: 'Master - Toys', title: 'Игрушки' }];
+  const wbOf = (title) => ({ title, subject: 'Книги', subjectRoot: 'Книжная продукция и диски', options: [{ name: 'Возрастные ограничения', value: '3+' }] });
+  const codes = (t) => ai.__test.rankCategories(cats, wbOf(t)).map((c) => c.code);
+  for (const t of ['Учимся читать для малышей читаем слова сами по слогам', 'Пальчиковые новогодние краски для малышей', 'Сказки для детей']) {
+    const r = codes(t);
+    assert.equal(r[0], 'Master - Kids books', t);
+    assert.ok(!r.includes('Master - Coloring books') && !r.includes('Master - Paints') && !r.includes('Master - Toys'), t);
+  }
+  assert.equal(codes('Раскраска для девочек')[0], 'Master - Coloring books');
+  // not a book → all categories stay available
+  assert.ok(ai.__test.candidatePool(cats, { title: 'Краски', subject: 'Краски', subjectRoot: 'Творчество' }).length === cats.length);
+});

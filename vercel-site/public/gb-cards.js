@@ -193,13 +193,13 @@ function addModal(prefill=''){
   const go=async()=>{
     const url=inp.value.trim();if(!url)return;
     const btn=$('#gcGo',m);btn.disabled=true;btn.innerHTML='<span class="gc-spin"></span> Копируем…';
-    const steps=[['wb','Данные и фото с Wildberries'],['cat','Категория Kaspi'],['attr','Характеристики Kaspi']];
+    const steps=[['wb','Данные с Wildberries и черновик'],['cat','Категория Kaspi'],['attr','Характеристики Kaspi']];
     const st={};
     const draw=()=>{$('#gcAddMsg',m).innerHTML='<div class="gc-card" style="padding:10px 12px;display:grid;gap:6px">'+steps.map(([k,t])=>{const x=st[k]||{};const icon=x.state==='ok'?'✅':x.state==='err'?'❌':x.state==='run'?'<span class="gc-spin"></span>':'⏳';return `<div style="display:flex;gap:8px;align-items:flex-start;font-size:13px"><span style="width:18px">${icon}</span><div><b>${esc(t)}</b>${x.ms!=null?` <span style="color:var(--muted)">${(x.ms/1000).toFixed(1)} с</span>`:''}${x.msg?`<div style="color:${x.state==='err'?'var(--red)':'var(--muted)'}">${esc(x.msg)}</div>`:''}</div></div>`}).join('')+'</div>'};
     const run=async(k,fn)=>{st[k]={state:'run'};draw();const t0=Date.now();try{const r=await fn();st[k]={state:'ok',ms:Date.now()-t0};draw();return r}catch(e){st[k]={state:'err',ms:Date.now()-t0,msg:e.message};draw();throw e}};
     let card=null;
     try{
-      const r=await run('wb',()=>api('parse',{body:{url},timeout:30000,label:'Данные с Wildberries'}));
+      const r=await run('wb',()=>api('parse',{body:{url},timeout:45000,label:'Создание черновика (WB → фото → артикул → сохранение)'}));
       card=r.card;if(r.duplicateOf)notice('Этот товар WB уже копировался раньше — создана ещё одна карточка','warn');
     }catch(e){
       btn.disabled=false;btn.textContent='Скопировать карточку';

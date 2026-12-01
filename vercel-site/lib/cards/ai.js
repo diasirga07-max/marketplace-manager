@@ -107,15 +107,35 @@ function isBook(wb) {
 
 // ---------- category ----------
 
+const BOOK_CAT = /book|книг|литератур|энциклопед|учебн|словар|комикс|манга|сказк|азбук|букварь|пособи/i;
+const COLORING_CAT = /coloring|colouring|раскраск/i;
+const KIDS_HINT = /малыш|детск|для детей|ребен|ребён|дошкол|школьник|сказк|\b[0-9]\s*\+|от [0-9] лет/i;
+
+// For a WB book only Kaspi book categories are candidates; colouring books only when the
+// WB title says «раскраска». Falls back to all categories if Kaspi has no book categories.
+function candidatePool(categories, wb) {
+  if (!isBook(wb)) return categories;
+  const wantsColoring = /раскраск/i.test(`${wb.title}`);
+  const pool = categories.filter((c) => {
+    const text = `${c.code} ${c.title}`;
+    if (COLORING_CAT.test(text)) return wantsColoring;
+    return BOOK_CAT.test(text);
+  });
+  return pool.length ? pool : categories;
+}
+
 function rankCategories(categories, wb, limit = 30) {
   const target = stems(`${wb.title} ${wb.subject} ${optionsText((wb.options || []).filter((o) => /жанр|тематик|тип|назначен|вид/i.test(o.name)))}`);
-  const book = isBook(wb);
-  return categories
+  const pool = candidatePool(categories, wb);
+  const kids = KIDS_HINT.test(`${wb.title} ${optionsText(wb.options)}`);
+  return pool
     .map((c) => {
-      const cs = stems(`${c.title} ${c.code}`);
+      const text = `${c.title} ${c.code}`;
+      const cs = stems(text);
       let score = overlap(cs, target);
-      if (book && /книг|литератур|book|энциклопед/i.test(`${c.title} ${c.code}`)) score += 1;
       if (wb.subject && stems(wb.subject).some((s) => cs.includes(s))) score += 0.5;
+      if (isBook(wb) && kids && /kids|детск/i.test(text)) score += 1;
+      if (isBook(wb) && /раскраск/i.test(wb.title || '') && COLORING_CAT.test(text)) score += 2;
       return { ...c, score };
     })
     .sort((a, b) => b.score - a.score)
@@ -139,6 +159,7 @@ async function pickCategory(req, { categories, wb, learned }) {
     return { code: mine.category, by: 'learned' };
   }
   const top = rankCategories(categories, wb);
+  const pool = new Set(candidatePool(categories, wb).map((c) => c.code));
   if (mine) {
     const c = categories.find((x) => x.code === mine.category);
     if (c && !top.some((x) => x.code === c.code)) top.unshift({ ...c, score: 99 });
@@ -155,7 +176,7 @@ async function pickCategory(req, { categories, wb, learned }) {
         `Кандидаты (code — title):\n${top.map((c) => `${c.code} — ${c.title}`).join('\n')}`,
       ].filter(Boolean).join('\n\n'), { maxTokens: 200 });
     const code = String(extractJson(answer).code || '');
-    if (categories.some((c) => c.code === code)) return { code, by: 'ai' };
+    if (categories.some((c) => c.code === code) && (pool.has(code) || (mine && code === mine.category))) return { code, by: 'ai' };
   } catch (error) {
     console.warn('cards ai category', error.message);
     return { code: top[0].code, by: 'keywords', aiError: error.message };
@@ -311,5 +332,5 @@ module.exports = {
   rewriteDescription,
   rewriteTitle,
   stems,
-  __test: { extractJson, heuristicAttributes, learnedMatch, rankCategories },
+  __test: { candidatePool, extractJson, heuristicAttributes, learnedMatch, rankCategories },
 };

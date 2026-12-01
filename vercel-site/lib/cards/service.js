@@ -205,15 +205,19 @@ function createService({ store, wb, kaspi, ai, images, price, now = () => Date.n
 
   async function safeNextSku() {
     try {
-      return await timed('SKU из «Прайс KASPI»', () => nextSku(), { budget: 10000, detail: (r) => r });
+      return await timed('SKU из «Прайс KASPI»', () => nextSku(), { budget: 8000, detail: (r) => r });
     } catch {
       return '';
     }
   }
 
   async function createFromWb(req, { url }) {
-    const data = await timed('WB card.json', () => wb.parse(url), { detail: (r) => `nm=${r.sourceId} ${r.basket} фото=${r.images.length} опций=${r.options.length}` });
-    const existing = (await all()).find((c) => c.source === 'WB' && c.sourceId === data.sourceId);
+    const data = await timed('WB card.json', () => wb.parse(url), { budget: 15000, detail: (r) => `nm=${r.sourceId} ${r.basket} опций=${r.options.length}` });
+    // Photos are NOT downloaded here: the card keeps WB links and the browser shows WB previews.
+    // JPG conversion + Blob upload happen only on publish.
+    const photoUrls = await timed('Фото', async () => data.images.slice(0, MAX_IMAGES), { budget: 1000, detail: (r) => `${r.length} ссылок WB, без загрузки` });
+    const existing = await timed('Проверка дубликатов', async () => (await all()).find((c) => c.source === 'WB' && c.sourceId === data.sourceId), { budget: 8000 })
+      .catch(() => null);
     const card = baseCard({
       sourceUrl: data.sourceUrl,
       sourceId: data.sourceId,
@@ -221,7 +225,7 @@ function createService({ store, wb, kaspi, ai, images, price, now = () => Date.n
       title: ai.cleanTitle(data.title),
       brand: data.brand,
       description: ai.cleanDescription(data.description),
-      images: data.images.slice(0, MAX_IMAGES),
+      images: photoUrls,
       wb: {
         title: data.title,
         description: data.description,
@@ -234,7 +238,7 @@ function createService({ store, wb, kaspi, ai, images, price, now = () => Date.n
       },
     });
     if (!card.sku) note(card, 'sku', 'Не удалось прочитать «Прайс KASPI» — укажите артикул вручную');
-    await timed('Сохранение черновика', () => mutate((list) => { list.push(card); }));
+    await timed('Сохранение черновика', () => mutate((list) => { list.push(card); }), { budget: 10000 });
     return { card, duplicateOf: existing ? existing.id : '' };
   }
 
@@ -433,14 +437,14 @@ function createService({ store, wb, kaspi, ai, images, price, now = () => Date.n
     const urls = await timed('Фото → JPG → Blob', async () => {
       const out = new Array(card.images.length);
       let i = 0;
-      await Promise.all(Array.from({ length: Math.min(4, card.images.length) }, async () => {
+      await Promise.all(Array.from({ length: Math.min(5, card.images.length) }, async () => {
         while (i < card.images.length) {
           const idx = i++;
-          out[idx] = await images.publish(card.images[idx], { origin, folder });
+          out[idx] = await timed(`Фото ${idx + 1}/${card.images.length}`, () => images.publish(card.images[idx], { origin, folder }), { budget: 15000 });
         }
       }));
       return out;
-    }, { detail: (r) => `${r.length} шт.` });
+    }, { budget: 25000, detail: (r) => `${r.length} шт., по 5 параллельно` });
     const body = payload(card, urls);
     let res;
     try {
