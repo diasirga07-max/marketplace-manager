@@ -77,6 +77,7 @@ html[data-gb-theme=dark] #gbCards,html[data-gb-theme=dark] #gcBar,html[data-gb-t
 .gc-combo{position:relative}.gc-combo-list{position:absolute;left:0;right:0;top:100%;max-height:320px;overflow:auto;background:var(--card);border:1px solid var(--line);border-radius:12px;box-shadow:0 12px 30px rgba(0,0,0,.15);z-index:6;margin-top:4px}
 .gc-combo-list button{display:block;width:100%;text-align:left;border:0;background:none;padding:8px 12px;font:inherit;font-size:13px;cursor:pointer;color:var(--ink)}.gc-combo-list button:hover,.gc-combo-list button.on{background:var(--soft)}.gc-combo-list small{color:var(--muted);margin-left:6px}
 .gc-attrs{display:grid;grid-template-columns:1fr 1fr;gap:10px 14px}@media(max-width:760px){.gc-attrs{grid-template-columns:1fr}}
+.gc-src{display:inline-block;font-size:10px;font-weight:800;padding:1px 6px;border-radius:6px;margin-left:6px;vertical-align:1px;letter-spacing:.03em}.gc-src.wb{background:#cb11ab;color:#fff}.gc-src.ai{background:var(--violet);color:#fff}
 .gc-chips{display:flex;flex-wrap:wrap;gap:5px;margin-bottom:5px}.gc-chip{background:var(--soft);border-radius:999px;padding:3px 4px 3px 10px;font-size:12px;font-weight:600;display:inline-flex;align-items:center;gap:4px}.gc-chip button{border:0;background:none;cursor:pointer;color:var(--muted);font-size:14px}
 .gc-bar{position:fixed;left:0;right:0;bottom:0;z-index:2147483251;background:var(--card);border-top:1px solid var(--line);padding:12px 18px;display:none;justify-content:center}
 .gc-bar-in{max-width:1200px;width:100%;display:flex;gap:8px;align-items:center}.gc-bar-in .sp{margin-left:auto}
@@ -252,7 +253,7 @@ function manualModal(url){
 
 // ---------- card ----------
 function dirty(){return S.card&&JSON.stringify(editable(S.card))!==S.orig}
-function editable(c){return {sku:c.sku,title:c.title,brand:c.brand,price:c.price,description:c.description,images:c.images,categoryCode:c.categoryCode,categoryTitle:c.categoryTitle,attributes:c.attributes}}
+function editable(c){return {sku:c.sku,title:c.title,brand:c.brand,price:c.price,description:c.description,images:c.images,categoryCode:c.categoryCode,categoryTitle:c.categoryTitle,attributes:c.attributes,attrSource:c.attrSource||{}}}
 function setCard(c){S.card=JSON.parse(JSON.stringify(c));S.orig=JSON.stringify(editable(S.card));S.errors=null;S.payload=null}
 
 async function openCard(id,step=2,card=null){
@@ -283,6 +284,7 @@ async function loadAttrs(code){
   if(S.view==='card'){if(S.step===2)renderBody();renderBar()}
 }
 
+function shortErr(t){t=String(t||'');if(/credit card/i.test(t))return 'AI недоступен: в Vercel AI Gateway не добавлена карта';return t.length>160?t.slice(0,157)+'…':t}
 function emptyVal(v){return v==null||v===''||(Array.isArray(v)&&!v.length)}
 
 function missing(){
@@ -345,9 +347,9 @@ function step2Html(){
   <div class="gc-card"><div class="gc-row" style="margin-bottom:10px"><div class="gc-h" style="margin:0">Фотографии (${c.images.length} / 10)</div><span style="font-size:12px;color:var(--muted)">Перетащите, чтобы поменять порядок. Первое фото — обложка.</span></div>
     <div class="gc-photos${cls('images')}" id="gcPhotos" style="border-radius:12px">${photos}${full?'':`<label class="gc-add">${S.busy==='upload'?'<span class="gc-spin"></span>':'＋<br>Загрузить фото'}<input type="file" accept="image/*" multiple hidden id="gcFile"></label>`}</div>
     ${full?'<div class="hint" style="margin-top:8px;font-size:12px;color:var(--muted)">Добавлено 10 из 10, удалите фото, чтобы загрузить новое.</div>':''}</div>
-  <div class="gc-card"><div class="gc-row" style="margin-bottom:10px"><div class="gc-h" style="margin:0;margin-right:auto">Категория Kaspi и атрибуты</div>${c.categoryCode?`<button class="gc-btn violet sm" data-act="autofill" ${S.busy?'disabled':''}>${S.busy==='autofill'?'<span class="gc-spin"></span>':'✨'} Подобрать атрибуты AI</button>`:''}</div>
+  <div class="gc-card"><div class="gc-row" style="margin-bottom:10px"><div class="gc-h" style="margin:0;margin-right:auto">Категория Kaspi и атрибуты</div>${c.categoryCode?`<button class="gc-btn violet sm" data-act="autofill" ${S.busy?'disabled':''} title="Сначала перенос с WB, затем AI заполняет только пустые поля">${S.busy==='autofill'?'<span class="gc-spin"></span>':'✨'} Заполнить пустые (WB → AI)</button>`:''}</div>
     <div class="gc-note info" style="margin-bottom:10px">Категория и атрибуты подобраны автоматически — проверьте перед публикацией.${a.categoryBy==='learned'?' Категория взята из вашего прошлого выбора для похожего товара.':''}</div>
-    ${Object.values(a.notes||{}).filter(Boolean).map(t=>`<div class="gc-note warn" style="margin-bottom:10px">${esc(t)}</div>`).join('')}${a.error?`<div class="gc-note warn" style="margin-bottom:10px">${esc(a.error)}</div>`:''}${S.attrsPartial&&S.attrsFor===c.categoryCode?`<div class="gc-note warn" style="margin-bottom:10px">Часть справочников Kaspi не успела загрузиться. <button class="gc-btn sm" data-act="reload-attrs">Догрузить</button></div>`:''}
+    ${Object.values(a.notes||{}).filter(Boolean).map(t=>`<div class="gc-note warn" style="margin-bottom:10px">${esc(t)}</div>`).join('')}${a.aiError||a.error?`<div class="gc-note warn" style="margin-bottom:10px">${esc(shortErr(a.aiError||a.error))}</div>`:''}${a.fill?`<div class="gc-note ok" style="margin-bottom:10px">С WB перенесено: <b>${a.fill.wb}</b> <span class="gc-src wb">WB</span> · AI заполнил: <b>${a.fill.ai}</b> <span class="gc-src ai">AI</span>${a.fill.missing&&a.fill.missing.length?` · нет на WB, заполните вручную: ${esc(a.fill.missing.join(', '))}`:''}</div>`:''}${S.attrsPartial&&S.attrsFor===c.categoryCode?`<div class="gc-note warn" style="margin-bottom:10px">Часть справочников Kaspi не успела загрузиться. <button class="gc-btn sm" data-act="reload-attrs">Догрузить</button></div>`:''}
     ${S.catsError?`<div class="gc-note err" style="margin-bottom:10px">Категории Kaspi: ${esc(S.catsError)} <button class="gc-btn sm" data-act="reload-cats">Повторить</button></div>`:''}
     <div class="gc-f gc-combo"><label>Категория *</label><input class="gc-in${cls('categoryCode')}" id="gcCat" placeholder="${S.cats?'Начните вводить: Книги, Энциклопедии…':'Загрузка категорий…'}" value="${esc(catTitle)}" autocomplete="off"><div class="hint">${c.categoryCode?'Код: '+esc(c.categoryCode):''}</div></div>
     ${attrsHtml()}
@@ -366,7 +368,9 @@ function attrsHtml(){
 function attrField(a){
   const v=(S.card.attributes||{})[a.code];
   const miss=a.mandatory&&emptyVal(v)?' gc-miss':'';
-  const label=`<label>${esc(a.title)}${a.mandatory?' *':''}${a.multiValued?' <span style="font-weight:500">(несколько)</span>':''}</label>`;
+  const src=((S.card.attrSource||{})[a.code])||'';
+  const badge=src==='wb'?'<span class="gc-src wb" title="Перенесено с Wildberries">WB</span>':src==='ai'?'<span class="gc-src ai" title="Заполнено AI — проверьте">AI</span>':'';
+  const label=`<label title="${esc(a.code)}">${esc(a.title)}${a.mandatory?' *':''}${a.multiValued?' <span style="font-weight:500">(несколько)</span>':''}${badge}</label>`;
   let input;
   if(a.dictionary){
     const name=code=>{const x=a.values.find(d=>d.code===String(code));return x?x.name:String(code)};
@@ -469,15 +473,17 @@ async function chooseCategory(code){
   if(changed){
     await loadAttrs(code);
     const known=new Set((S.attrs||[]).map(a=>a.code));
-    c.attributes=Object.fromEntries(Object.entries(c.attributes||{}).filter(([k])=>known.has(k)));
+    c.attributes=Object.fromEntries(Object.entries(c.attributes||{}).filter(([k])=>known.has(k)));c.attrSource=Object.fromEntries(Object.entries(c.attrSource||{}).filter(([k])=>known.has(k)));
     renderBody();renderBar();
-    if(confirm('Категория изменена. Подобрать характеристики для новой категории автоматически?'))autofill();
+    if(confirm('Категория изменена. Заполнить характеристики для новой категории (сначала с WB, потом AI)?'))autofill();
   }
 }
 
 async function autofill(){
   S.busy='autofill';renderBody();renderBar();
-  try{const r=await api('autofill',{body:{id:S.card.id,categoryCode:S.card.categoryCode},timeout:55000,label:'Подбор характеристик'});S.card.attributes={...(S.card.attributes||{}),...r.attributes};notice(r.error?`${r.error} — заполнено по совпадению названий`:'Характеристики подобраны — проверьте',r.error?'warn':'ok')}
+  try{const cur=S.card.attributes||{};const r=await api('autofill',{body:{id:S.card.id,categoryCode:S.card.categoryCode,attributes:cur},timeout:55000,label:'Подбор характеристик'});
+    const src=S.card.attrSource||(S.card.attrSource={});for(const [k,v] of Object.entries(r.attributes||{})){if(emptyVal(cur[k])){cur[k]=v;src[k]=(r.sources||{})[k]||''}}S.card.attributes=cur;S.attrsPartial=Boolean(r.partial);
+    notice(`С WB перенесено: ${r.wb||0}, AI заполнил: ${r.ai||0}${r.error?' · '+r.error:''}`,r.error?'warn':'ok')}
   catch(e){notice(e.message,'err')}
   finally{S.busy='';renderBody();renderBar()}
 }
@@ -581,7 +587,7 @@ async function onClick(e){
     case 'autofill':return autofill();
     case 'reload-cats':S.catsError='';renderBody();return loadCats();
     case 'reload-attrs':{const code=S.card.categoryCode;S.attrsFor='';S.attrs=null;return loadAttrs(code)}
-    case 'chip-rm':{const a=S.card.attributes||{};const code=t.dataset.code;a[code]=(Array.isArray(a[code])?a[code]:[a[code]]).filter(x=>String(x)!==t.dataset.val);if(!a[code].length)delete a[code];S.card.attributes=a;renderBody();return renderBar()}
+    case 'chip-rm':{const a=S.card.attributes||{};const code=t.dataset.code;markManual(code);a[code]=(Array.isArray(a[code])?a[code]:[a[code]]).filter(x=>String(x)!==t.dataset.val);if(!a[code].length)delete a[code];S.card.attributes=a;renderBody();return renderBar()}
     case 'ai-title':S.busy='ai-title';renderBody();try{const r=await api('ai-title',{body:{id:S.card.id,title:S.card.title,brand:S.card.brand}});S.card.title=r.title;notice('Название обновлено — проверьте','ok')}catch(err){notice(err.message,'err')}S.busy='';renderBody();return renderBar();
     case 'ai-desc':S.busy='ai-desc';renderBody();try{const r=await api('ai-description',{body:{id:S.card.id,title:S.card.title,description:S.card.description}});S.card.description=r.description;notice('Описание переписано — проверьте','ok')}catch(err){notice(err.message,'err')}S.busy='';renderBody();return renderBar();
     case 'price':return priceModal();
@@ -600,8 +606,9 @@ function onInput(e){
   if(t.dataset.attr&&t.tagName==='INPUT'){setAttr(t);t.classList.toggle('gc-miss',t.closest('.gc-f').querySelector('label').textContent.includes('*')&&!t.value.trim());renderBar()}
 }
 
+function markManual(code){const m=S.card.attrSource||(S.card.attrSource={});if(m[code])delete m[code]}
 function setAttr(t){
-  const a=S.card.attributes||(S.card.attributes={});const code=t.dataset.attr;const v=t.value;
+  const a=S.card.attributes||(S.card.attributes={});const code=t.dataset.attr;const v=t.value;markManual(code);
   if(v===''){delete a[code];return}
   if(t.dataset.type==='number')a[code]=Number(v);
   else if(t.dataset.type==='boolean')a[code]=v==='true';
@@ -613,7 +620,7 @@ function onChange(e){
   const t=e.target;
   if(t.id==='gcFile'){const files=[...t.files].slice(0,10-S.card.images.length);t.value='';if(files.length)uploadFiles(files);return}
   if(t.dataset.attr&&t.tagName==='SELECT'){
-    if(t.dataset.multi){if(!t.value)return;const a=S.card.attributes||(S.card.attributes={});const cur=Array.isArray(a[t.dataset.attr])?a[t.dataset.attr]:emptyVal(a[t.dataset.attr])?[]:[a[t.dataset.attr]];if(!cur.includes(t.value))cur.push(t.value);a[t.dataset.attr]=cur}
+    if(t.dataset.multi){if(!t.value)return;const a=S.card.attributes||(S.card.attributes={});const cur=Array.isArray(a[t.dataset.attr])?a[t.dataset.attr]:emptyVal(a[t.dataset.attr])?[]:[a[t.dataset.attr]];if(!cur.includes(t.value))cur.push(t.value);a[t.dataset.attr]=cur;markManual(t.dataset.attr)}
     else setAttr(t);
     renderBody();renderBar();
   }

@@ -25,16 +25,16 @@ async function authToken(req) {
 const DOWN = globalThis.__GB_CARDS_AI_DOWN || (globalThis.__GB_CARDS_AI_DOWN = { until: 0, reason: '' });
 
 function friendly(status, message) {
-  if (status === 403 && /credit card/i.test(message)) return 'AI Gateway отключён: в аккаунте Vercel не добавлена банковская карта (Vercel → AI Gateway → Add card)';
-  if (status === 401) return 'AI Gateway: нет доступа (проверьте AI_GATEWAY_API_KEY)';
-  if (status === 429) return 'AI Gateway: превышен лимит запросов, попробуйте позже';
-  return `AI Gateway ${status}: ${message || 'ошибка'}`;
+  if (status === 403 && /credit card/i.test(message)) return 'AI недоступен: в Vercel AI Gateway не добавлена карта';
+  if (status === 401) return 'AI недоступен: нет доступа к AI Gateway';
+  if (status === 429) return 'AI недоступен: превышен лимит запросов';
+  return `AI недоступен: ошибка ${status}`;
 }
 
 async function chat(req, system, user, { maxTokens = 2000, timeout = 20000, signal } = {}) {
   if (DOWN.until > Date.now()) throw new Error(DOWN.reason);
   const token = await authToken(req);
-  if (!token) throw new Error('AI недоступен: нет AI_GATEWAY_API_KEY и OIDC-токена Vercel');
+  if (!token) throw new Error('AI недоступен: нет ключа AI Gateway');
   let r;
   try {
     r = await fetch(GATEWAY, {
@@ -49,7 +49,7 @@ async function chat(req, system, user, { maxTokens = 2000, timeout = 20000, sign
       signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(timeout)]) : AbortSignal.timeout(timeout),
     });
   } catch (error) {
-    if (error && (error.name === 'TimeoutError' || error.name === 'AbortError')) throw new Error(`AI не ответил за ${Math.round(timeout / 1000)} с`);
+    if (error && (error.name === 'TimeoutError' || error.name === 'AbortError')) throw new Error(`AI недоступен: не ответил за ${Math.round(timeout / 1000)} с`);
     throw error;
   }
   const json = await r.json().catch(() => ({}));
@@ -210,8 +210,8 @@ function heuristicAttributes(attrs, wb) {
   return out;
 }
 
-async function fillAttributes(req, { attrs, wb }) {
-  const base = heuristicAttributes(attrs, wb);
+async function fillAttributes(req, { attrs, wb, heuristic = true }) {
+  const base = heuristic ? heuristicAttributes(attrs, wb) : {};
   if (!attrs.length) return { values: base, by: 'none' };
   const spec = attrs.map((a) => ({
     code: a.code,

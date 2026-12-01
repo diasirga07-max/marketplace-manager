@@ -274,11 +274,14 @@ test('auto-category: AI failure falls back to keywords with a note, Kaspi timeou
   const { card } = await service.createFromWb({}, { url: '1' });
   const r = await service.autoCategory({}, { id: card.id });
   assert.equal(r.card.categoryCode, 'Master - Encyclopedias');
-  assert.match(r.card.auto.notes.category, /ключевым словам: AI Gateway отключён/);
+  assert.match(r.card.auto.notes.category, /ключевым словам/);
+  assert.equal(r.card.auto.aiError, 'AI Gateway отключён: нет карты');
   deps.ai.fillAttributes = async () => { throw new Error('AI Gateway отключён: нет карты'); };
   const a = await service.autoAttributes({}, { id: card.id });
-  assert.equal(a.card.attributes['Books*Pages'], 160, 'heuristic fallback by option names');
-  assert.match(a.card.auto.notes.attributes, /по совпадению названий/);
+  assert.equal(a.card.attributes['Books*Pages'], 160, 'direct WB transfer works without AI');
+  assert.equal(a.card.attrSource['Books*Pages'], 'wb');
+  assert.deepEqual(a.card.attributes['Books*Lang'], ['ru'], 'language defaults to «русский»');
+  assert.equal((a.card.auto.notes || {}).attributes, undefined, 'everything came from WB — AI was not needed');
 });
 
 test('Kaspi attributes: dictionaries load with a deadline and report partial results', async () => {
@@ -306,4 +309,123 @@ test('Kaspi attributes: dictionaries load with a deadline and report partial res
     global.fetch = realFetch;
     delete process.env.KASPI_API_TOKEN;
   }
+});
+
+// ---------- direct WB → Kaspi transfer ----------
+const mapping = require('../lib/cards/mapping');
+
+// Real WB options of 891111406 («Сказки для детей», КЛЭВРИКА) and a Kids books attribute set
+// shaped like Kaspi's answer (codes only, no Russian titles).
+const WB_891111406 = {
+  title: 'Сказки для детей', brand: 'КЛЭВРИКА', categoryCode: 'Master - Kids books',
+  wb: {
+    title: 'Сказки для детей', brand: 'КЛЭВРИКА', options: [
+      { name: 'Языки', value: 'русский' }, { name: 'Жанры/тематика', value: 'Сказки для детей; Познавательная литература для детей; Детские книги для чтения' },
+      { name: 'Количество страниц', value: '79 страниц' }, { name: 'Обложка', value: 'твердая' }, { name: 'Вид бумаги', value: 'офсетная; мелованная; картон' },
+      { name: 'Серия', value: 'детские сказки; сказки перед сном' }, { name: 'Тип книги', value: 'новая' }, { name: 'Год выпуска', value: '2026' },
+      { name: 'Возрастные ограничения', value: '3+' }, { name: 'Высота предмета', value: '27 см' }, { name: 'Глубина предмета', value: '1 см' },
+      { name: 'Ширина предмета', value: '21 см' }, { name: 'Страна производства', value: 'Россия' }, { name: 'Комплектация', value: 'Книга 1 шт.' },
+    ],
+  },
+};
+const dict = (...names) => names.map((n, i) => ({ code: `v${i}`, name: n }));
+const KIDS_ATTRS = [
+  { code: 'Books*Author', type: 'string', mandatory: true },
+  { code: 'Books*Publisher', type: 'string', mandatory: true },
+  { code: 'Books*ISBN', type: 'string', mandatory: true },
+  { code: 'Books*Number of pages', type: 'number', mandatory: true },
+  { code: 'Kids books*Age', type: 'enum', mandatory: true, multiValued: true, values: dict('от 0 лет', 'от 3 лет', 'от 6 лет', 'от 12 лет') },
+  { code: 'Books*Year', type: 'number', mandatory: true },
+  { code: 'Books*Bind', type: 'enum', mandatory: true, values: dict('Твёрдый переплёт', 'Мягкий переплет', 'Пружина') },
+  { code: 'Books*Language', type: 'enum', mandatory: true, values: dict('Казахский', 'Русский', 'Английский') },
+  { code: 'Books*Name', type: 'string', mandatory: true },
+  { code: 'Books*Size', type: 'string', mandatory: true },
+  { code: 'Books*Type of paper', type: 'enum', mandatory: true, values: dict('Газетная', 'Офсетная', 'Мелованная') },
+  { code: 'Kids books*Genre', type: 'enum', mandatory: true, multiValued: true, values: dict('Сказки', 'Стихи', 'Энциклопедии') },
+  { code: 'Books*Large print', type: 'boolean', mandatory: false },
+  { code: 'Books*Illustrations', type: 'boolean', mandatory: false },
+].map((a) => ({ multiValued: false, ...a, title: a.code, values: a.values || [], dictionary: Boolean(a.values && a.values.length) }))
+  .map((a) => ({ ...a, title: mapping.russianTitle(a) }));
+
+test('Russian labels for Kaspi codes', () => {
+  const t = Object.fromEntries(KIDS_ATTRS.map((a) => [a.code, a.title]));
+  assert.equal(t['Books*Author'], 'Автор');
+  assert.equal(t['Books*Publisher'], 'Издательство');
+  assert.equal(t['Books*Number of pages'], 'Количество страниц');
+  assert.equal(t['Kids books*Age'], 'Возраст');
+  assert.equal(t['Books*Type of paper'], 'Тип бумаги');
+  assert.equal(t['Books*Large print'], 'Крупный шрифт');
+  assert.equal(mapping.russianTitle({ code: 'X*Y', title: 'Цвет корпуса' }), 'Цвет корпуса');
+});
+
+test('dictionary matching: case, ё/е, «твердая» = «Твёрдый переплёт», «3+» = «от 3 лет»', () => {
+  const bind = KIDS_ATTRS.find((a) => a.code === 'Books*Bind');
+  assert.equal(mapping.fit(bind, 'твердая'), 'v0');
+  assert.equal(mapping.fit(bind, 'твёрдый переплёт'), 'v0');
+  assert.equal(mapping.fit(bind, 'МЯГКАЯ обложка'), 'v1');
+  assert.equal(mapping.fit(bind, 'кожаный'), null, 'never outside the dictionary');
+  const age = KIDS_ATTRS.find((a) => a.code === 'Kids books*Age');
+  assert.deepEqual(mapping.fit(age, '3+'), ['v1']);
+  assert.deepEqual(mapping.fit(age, 'От 6 лет'), ['v2']);
+  const pages = KIDS_ATTRS.find((a) => a.code === 'Books*Number of pages');
+  assert.equal(mapping.fit(pages, '79 страниц'), 79);
+});
+
+test('WB 891111406 → Kids books: mandatory fields filled from WB without AI', () => {
+  const r = mapping.fromWb(KIDS_ATTRS, WB_891111406);
+  const v = r.values;
+  assert.equal(v['Books*Publisher'], 'КЛЭВРИКА', 'no publisher on WB → brand');
+  assert.equal(v['Books*Number of pages'], 79);
+  assert.deepEqual(v['Kids books*Age'], ['v1']);
+  assert.equal(v['Books*Year'], 2026);
+  assert.equal(v['Books*Bind'], 'v0');
+  assert.equal(v['Books*Language'], 'v1');
+  assert.equal(v['Books*Name'], 'Сказки для детей');
+  assert.equal(v['Books*Size'], '21x27 см');
+  assert.equal(v['Books*Type of paper'], 'v1');
+  assert.deepEqual(v['Kids books*Genre'], ['v0']);
+  assert.equal(v['Books*Author'], undefined, 'not on WB');
+  assert.equal(v['Books*ISBN'], undefined, 'not on WB');
+  assert.equal(Object.values(r.sources).every((x) => x === 'wb'), true);
+  const mandatory = KIDS_ATTRS.filter((a) => a.mandatory);
+  const filled = mandatory.filter((a) => v[a.code] != null);
+  assert.equal(filled.length, 10, `filled ${filled.length} of ${mandatory.length}`);
+});
+
+test('pipeline: WB first, AI only for empty fields, AI outage keeps WB values', async () => {
+  const seen = [];
+  const { service, deps } = fakes();
+  deps.kaspi.attributesInfo = async () => ({ attributes: KIDS_ATTRS, partial: false, stats: {} });
+  deps.wb.parse = async () => ({ source: 'WB', sourceId: '891111406', sourceUrl: 'u', title: WB_891111406.title, brand: 'КЛЭВРИКА', description: 'd', subject: 'Книги', subjectRoot: '', options: WB_891111406.wb.options, images: ['https://basket-39.wbbasket.ru/vol8911/part891111/891111406/images/big/1.webp'], photoTotal: 10 });
+  deps.kaspi.categories = async () => [{ code: 'Master - Kids books', title: 'Детская литература' }];
+  deps.ai.pickCategory = async () => ({ code: 'Master - Kids books', by: 'ai' });
+  deps.ai.fillAttributes = async (req, { attrs }) => {
+    seen.push(...attrs.map((a) => a.code));
+    return { values: { 'Books*Author': 'Иванова А.', 'Books*Large print': false, 'Books*Bind': 'v2' }, by: 'ai' };
+  };
+  const { card } = await service.createFromWb({}, { url: '891111406' });
+  await service.autoCategory({}, { id: card.id });
+  const r = await service.autoAttributes({}, { id: card.id });
+  const c = r.card;
+  assert.ok(!seen.includes('Books*Bind'), 'AI is not asked about fields filled from WB');
+  assert.ok(seen.includes('Books*Author') && seen.includes('Books*ISBN'));
+  assert.equal(c.attributes['Books*Bind'], 'v0', 'WB value is not overwritten by AI');
+  assert.equal(c.attrSource['Books*Bind'], 'wb');
+  assert.equal(c.attributes['Books*Author'], 'Иванова А.');
+  assert.equal(c.attrSource['Books*Author'], 'ai');
+  assert.equal(c.auto.fill.wb, 10);
+  assert.deepEqual(c.auto.fill.missing, ['ISBN']);
+
+  // AI down: WB transfer still works, error is one short line.
+  const second = fakes();
+  second.deps.kaspi.attributesInfo = deps.kaspi.attributesInfo;
+  second.deps.wb.parse = deps.wb.parse;
+  second.deps.ai.fillAttributes = async () => { throw new Error('AI недоступен: в Vercel AI Gateway не добавлена карта'); };
+  const c2 = (await second.service.createFromWb({}, { url: '891111406' })).card;
+  await second.service.autoCategory({}, { id: c2.id });
+  const r2 = (await second.service.autoAttributes({}, { id: c2.id })).card;
+  assert.equal(r2.auto.fill.wb, 10);
+  assert.equal(r2.auto.aiError, 'AI недоступен: в Vercel AI Gateway не добавлена карта');
+  assert.equal((r2.auto.notes || {}).attributes, undefined, 'the AI error is shown once, not per step');
+  assert.deepEqual(r2.auto.fill.missing.sort(), ['ISBN', 'Автор']);
 });
