@@ -27,7 +27,7 @@
 //   GET  op=cron                       Vercel Cron every 15 min → status of every «На проверке Kaspi» card
 
 const crypto = require('node:crypto');
-const store = require('./store');
+const store = require('./blob-store');
 const wb = require('./wb');
 const kaspi = require('./kaspi');
 const ai = require('./ai');
@@ -112,6 +112,7 @@ async function handler(req, res) {
         ai: ai.aiStatus() || (process.env.AI_GATEWAY_API_KEY ? 'AI_GATEWAY_API_KEY' : 'AI Gateway через OIDC'),
         cron: process.env.CRON_SECRET ? 'CRON_SECRET задан' : 'нет CRON_SECRET',
         ...store.status(),
+        probe: await store.probe().catch((e) => ({ ok: false, reason: e.message })),
       });
     }
     if (op === 'img') return img(req, res);
