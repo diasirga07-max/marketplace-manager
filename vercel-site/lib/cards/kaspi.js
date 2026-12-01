@@ -31,7 +31,7 @@ class KaspiError extends Error {
   }
 }
 
-async function call(path, { method = 'GET', body, contentType, timeout = 20000 } = {}) {
+async function call(path, { method = 'GET', body, contentType, timeout = 10000, signal } = {}) {
   const t = token();
   if (!t) {
     const err = new KaspiError('KASPI_API_TOKEN не настроен');
@@ -45,7 +45,7 @@ async function call(path, { method = 'GET', body, contentType, timeout = 20000 }
     headers,
     body: body == null ? undefined : body,
     cache: 'no-store',
-    signal: AbortSignal.timeout(timeout),
+    signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(timeout)]) : AbortSignal.timeout(timeout),
   });
   const text = await r.text();
   let json = null;
@@ -93,16 +93,16 @@ function normValue(v) {
   return { code: String(v.code != null ? v.code : v.id != null ? v.id : v.name), name: String(v.name || v.title || v.value || v.code || '') };
 }
 
-async function categories() {
+async function categories({ signal } = {}) {
   return cached('kaspi:categories', DAY, async () =>
-    list(await call('/shop/api/products/classification/categories')).map(normCategory).filter((c) => c.code));
+    list(await call('/shop/api/products/classification/categories', { signal, timeout: 15000 })).map(normCategory).filter((c) => c.code));
 }
 
-async function attributeValues(category, attribute) {
+async function attributeValues(category, attribute, { signal, timeout = 6000 } = {}) {
   return cached(`kaspi:values:${category}:${attribute}`, DAY, async () => {
     const q = new URLSearchParams({ c: category, a: attribute });
     try {
-      return list(await call(`/shop/api/products/classification/attribute/values?${q}`)).map(normValue).filter((v) => v.code);
+      return list(await call(`/shop/api/products/classification/attribute/values?${q}`, { signal, timeout })).map(normValue).filter((v) => v.code);
     } catch (error) {
       if (error.status === 400 || error.status === 404) return []; // not a dictionary attribute
       throw error;
@@ -110,36 +110,56 @@ async function attributeValues(category, attribute) {
   });
 }
 
-async function mapLimit(items, limit, fn) {
-  const out = new Array(items.length);
-  let i = 0;
-  const workers = Array.from({ length: Math.min(limit, items.length) }, async () => {
-    while (i < items.length) {
-      const idx = i++;
-      out[idx] = await fn(items[idx], idx);
-    }
+const DICT_TYPES = new Set(['enum', 'list', 'dictionary', 'select']);
+const NON_DICT_TYPES = new Set(['number', 'boolean', 'integer', 'double', 'float']);
+const FULL = globalThis.__GB_KASPI_ATTRS_FULL || (globalThis.__GB_KASPI_ATTRS_FULL = new Map());
+
+// Attributes with their dictionary values. Values are fetched in parallel until `deadline`
+// (ms from now); attributes whose values did not arrive in time are marked `pending` and the
+// result is `partial` — a repeated call continues, because every value list is cached 24 h.
+async function attributesInfo(category, { deadline = 15000, signal } = {}) {
+  if (!category) return { attributes: [], partial: false, stats: {} };
+  const hit = FULL.get(category);
+  if (hit && hit.exp > Date.now()) return { attributes: hit.attributes, partial: false, stats: { cached: true } };
+  const started = Date.now();
+  const raw = await cached(`kaspi:attributes:${category}`, DAY, async () => {
+    const q = new URLSearchParams({ c: category });
+    return list(await call(`/shop/api/products/classification/attributes?${q}`, { signal })).map(normAttribute).filter((a) => a.code);
   });
-  await Promise.all(workers);
-  return out;
+  const attrs = raw.map((a) => ({ ...a }));
+  const knowsRestricted = attrs.some((a) => a.restricted != null) || attrs.some((a) => DICT_TYPES.has(a.type));
+  const probe = attrs.filter((a) => a.restricted === true || DICT_TYPES.has(a.type) || (!knowsRestricted && !NON_DICT_TYPES.has(a.type)));
+  attrs.forEach((a) => { a.values = []; a.dictionary = false; });
+  const stop = new AbortController();
+  const timer = setTimeout(() => stop.abort(), Math.max(1000, deadline - (Date.now() - started)));
+  const both = signal ? AbortSignal.any([signal, stop.signal]) : stop.signal;
+  let failed = 0;
+  let pending = 0;
+  let i = 0;
+  const worker = async () => {
+    while (i < probe.length) {
+      const a = probe[i++];
+      if (both.aborted) { a.pending = true; pending += 1; continue; }
+      try {
+        a.values = await attributeValues(category, a.code, { signal: both });
+        a.dictionary = a.values.length > 0;
+      } catch (error) {
+        if (both.aborted) { a.pending = true; pending += 1; } else { failed += 1; a.valuesError = error.message; }
+      }
+    }
+  };
+  try {
+    await Promise.all(Array.from({ length: Math.min(12, probe.length) }, worker));
+  } finally {
+    clearTimeout(timer);
+  }
+  const partial = pending > 0;
+  if (!partial && !failed) FULL.set(category, { attributes: attrs, exp: Date.now() + DAY * 1000 });
+  return { attributes: attrs, partial, stats: { total: attrs.length, probed: probe.length, pending, failed, knowsRestricted } };
 }
 
-const DICT_TYPES = new Set(['enum', 'list', 'dictionary', 'select']);
-
-// Attributes with their dictionary values (if any). When Kaspi says nothing about which
-// attributes are dictionaries, every non-numeric/boolean attribute is probed for values.
-async function attributes(category) {
-  return cached(`kaspi:attributes-full:${category}`, DAY, async () => {
-    const q = new URLSearchParams({ c: category });
-    const attrs = list(await call(`/shop/api/products/classification/attributes?${q}`)).map(normAttribute).filter((a) => a.code);
-    const knowsRestricted = attrs.some((a) => a.restricted != null) || attrs.some((a) => DICT_TYPES.has(a.type));
-    await mapLimit(attrs, 6, async (a) => {
-      const isDict = a.restricted === true || DICT_TYPES.has(a.type);
-      const maybe = !knowsRestricted && !['number', 'boolean', 'integer', 'double', 'float'].includes(a.type);
-      a.values = isDict || maybe ? await attributeValues(category, a.code) : [];
-      a.dictionary = a.values.length > 0;
-    });
-    return attrs;
-  });
+async function attributes(category, options) {
+  return (await attributesInfo(category, options)).attributes;
 }
 
 async function schema() {
@@ -150,10 +170,10 @@ async function schema() {
 async function importProducts(products) {
   const body = JSON.stringify(products);
   try {
-    return await call('/shop/api/products/import', { method: 'POST', body, contentType: 'text/plain', timeout: 60000 });
+    return await call('/shop/api/products/import', { method: 'POST', body, contentType: 'text/plain', timeout: 20000 });
   } catch (error) {
     if (![400, 406, 415].includes(error.status)) throw error;
-    return call('/shop/api/products/import', { method: 'POST', body, contentType: 'application/json', timeout: 60000 });
+    return call('/shop/api/products/import', { method: 'POST', body, contentType: 'application/json', timeout: 15000 });
   }
 }
 
@@ -169,6 +189,7 @@ module.exports = {
   KaspiError,
   attributeValues,
   attributes,
+  attributesInfo,
   categories,
   configured,
   importProducts,

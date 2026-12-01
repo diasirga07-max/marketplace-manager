@@ -5,16 +5,12 @@
   ],
   "rewrites": [
     {
-      "source": "/api/cards",
-      "destination": "/api/data?module=cards"
-    },
-    {
       "source": "/cards",
-      "destination": "/index.html"
+      "destination": "/cards.html"
     },
     {
       "source": "/cards/:id",
-      "destination": "/index.html"
+      "destination": "/cards.html"
     },
     {
       "source": "/api/reviews",
@@ -51,6 +47,9 @@
     },
     "api/data.js": {
       "maxDuration": 300
+    },
+    "api/cards.js": {
+      "maxDuration": 60
     }
   },
   "crons": [
@@ -71,7 +70,7 @@
       "schedule": "*/20 * * * *"
     },
     {
-      "path": "/api/data?module=cards&op=cron",
+      "path": "/api/cards?op=cron",
       "schedule": "*/15 * * * *"
     }
   ]

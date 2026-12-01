@@ -1,6 +1,7 @@
 'use strict';
 
-// «Копирование карточек с МП» API. Served by api/data.js with module=cards (/api/cards is rewritten there).
+// «Копирование карточек с МП» API — its own Vercel function api/cards.js (maxDuration 60 s).
+// Long work is split into separate requests (parse → auto-category → auto-attributes), each step ≤ 20 s.
 // Every op requires GB_ACCESS_CODE (lib/access-guard.js) except:
 //   op=health, op=img (public JPG of a WB photo — Kaspi downloads it), op=cron (CRON_SECRET).
 //   GET  op=list&status=&page=&q=      table
@@ -8,7 +9,9 @@
 //   GET  op=next-sku
 //   GET  op=categories                 Kaspi categories (24h cache)
 //   GET  op=attributes&category=       Kaspi attributes + dictionary values (24h cache)
-//   POST op=parse {url}                WB → new draft (category + attributes picked automatically)
+//   POST op=parse {url}                WB → new draft (WB data only)
+//   POST op=auto-category {id}         Kaspi categories + AI pick → saved on the card
+//   POST op=auto-attributes {id}       Kaspi attributes + AI fill → saved on the card
 //   POST op=manual {...}               new draft from data typed by hand (when WB blocks the server)
 //   POST op=save {id, patch}           «Сохранить черновик»
 //   POST op=autofill {id, categoryCode}
@@ -31,6 +34,7 @@ const ai = require('./ai');
 const images = require('./images');
 const price = require('./price');
 const { createService } = require('./service');
+const { timed } = require('./steps');
 
 const service = createService({ store, wb, kaspi, ai, images, price });
 
@@ -66,10 +70,11 @@ function origin(req) {
   return `${proto}://${host}`;
 }
 
-const POST_OPS = new Set(['parse', 'manual', 'save', 'autofill', 'ai-title', 'ai-description', 'upload', 'validate', 'publish', 'check', 'duplicate', 'delete', 'price-add', 'xml-check']);
+const POST_OPS = new Set(['parse', 'auto-category', 'auto-attributes', 'manual', 'save', 'autofill', 'ai-title', 'ai-description', 'upload', 'validate', 'publish', 'check', 'duplicate', 'delete', 'price-add', 'xml-check']);
 
 function statusFor(error) {
   if (error && (error.code === 'not_configured' || error.code === 'ai_unavailable')) return 503;
+  if (error && error.code === 'step_timeout') return 504;
   if (error && error.code === 'bad_request') return 400;
   if (error && (error.code === 'wb_blocked' || error.code === 'wb_not_found')) return 502;
   if (error && error.status) return 502;
@@ -92,6 +97,8 @@ async function img(req, res) {
 async function handler(req, res) {
   const q = req.query || {};
   const op = String(q.op || 'health');
+  const started = Date.now();
+  if (op !== 'health' && op !== 'img') res.on && res.on('finish', () => console.log(`[cards] op=${op} ${res.statusCode} ${Date.now() - started}ms`));
   try {
     if (POST_OPS.has(op) && req.method !== 'POST') {
       res.setHeader('Allow', 'POST');
@@ -102,7 +109,7 @@ async function handler(req, res) {
         ok: true,
         kaspi: kaspi.configured() ? 'KASPI_API_TOKEN задан' : 'нет KASPI_API_TOKEN',
         blob: images.blobConfigured() ? 'Vercel Blob подключён' : 'нет BLOB_READ_WRITE_TOKEN — фото отдаются через op=img',
-        ai: process.env.AI_GATEWAY_API_KEY ? 'AI_GATEWAY_API_KEY' : 'AI Gateway через OIDC',
+        ai: ai.aiStatus() || (process.env.AI_GATEWAY_API_KEY ? 'AI_GATEWAY_API_KEY' : 'AI Gateway через OIDC'),
         cron: process.env.CRON_SECRET ? 'CRON_SECRET задан' : 'нет CRON_SECRET',
         ...store.status(),
       });
@@ -117,8 +124,13 @@ async function handler(req, res) {
       case 'list': return send(res, 200, { ok: true, ...(await service.list({ status: q.status, page: q.page, q: q.q })) });
       case 'get': return send(res, 200, { ok: true, card: await service.find(String(q.id || '')) });
       case 'next-sku': return send(res, 200, { ok: true, sku: await service.nextSku() });
-      case 'categories': return send(res, 200, { ok: true, categories: await kaspi.categories() });
-      case 'attributes': return send(res, 200, { ok: true, attributes: await kaspi.attributes(String(q.category || '')) });
+      case 'categories': return send(res, 200, { ok: true, categories: await timed('Kaspi категории', (signal) => kaspi.categories({ signal })) });
+      case 'attributes': {
+        const info = await timed('Kaspi атрибуты', (signal) => kaspi.attributesInfo(String(q.category || ''), { signal, deadline: 15000 }), { detail: (r) => JSON.stringify(r.stats) });
+        return send(res, 200, { ok: true, attributes: info.attributes, partial: info.partial });
+      }
+      case 'auto-category': return send(res, 200, { ok: true, ...(await service.autoCategory(req, b)) });
+      case 'auto-attributes': return send(res, 200, { ok: true, ...(await service.autoAttributes(req, b)) });
       case 'parse': return send(res, 200, { ok: true, ...(await service.createFromWb(req, b)) });
       case 'manual': return send(res, 200, { ok: true, ...(await service.createManual(req, b)) });
       case 'save': return send(res, 200, { ok: true, ...(await service.save(b)) });

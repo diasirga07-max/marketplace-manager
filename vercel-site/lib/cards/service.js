@@ -3,6 +3,7 @@
 // «Копирование карточек с МП»: WB card → draft → Kaspi content import → price row.
 
 const crypto = require('node:crypto');
+const { timed } = require('./steps');
 
 const STATUSES = ['draft', 'review', 'published', 'error'];
 const MAX_IMAGES = 10;
@@ -69,30 +70,73 @@ function createService({ store, wb, kaspi, ai, images, price, now = () => Date.n
     return price.nextSku((await all()).map((c) => c.sku));
   }
 
-  async function autoCategory(req, card) {
-    const out = { categoryCode: '', categoryTitle: '', attributes: {}, auto: {} };
+  // ---------- automatic category & attributes (separate requests, each ≤ 20 s per step) ----------
+  async function patchCard(id, fn) {
+    return mutate((list) => {
+      const c = list.find((x) => x.id === id);
+      if (!c) throw bad('Карточка не найдена');
+      fn(c);
+      c.updatedAt = now();
+      return c;
+    });
+  }
+
+  function note(card, key, text) {
+    card.auto = card.auto || {};
+    card.auto.notes = { ...(card.auto.notes || {}), [key]: text || undefined };
+    if (!text) delete card.auto.notes[key];
+  }
+
+  async function autoCategory(req, { id }) {
+    const card = await find(id);
     if (!kaspi.configured()) {
-      out.auto.error = 'KASPI_API_TOKEN не настроен — категорию выберите вручную';
-      return out;
+      return { card: await patchCard(id, (c) => note(c, 'category', 'KASPI_API_TOKEN не настроен — выберите категорию вручную')) };
     }
+    const cats = await timed('Kaspi категории', (signal) => kaspi.categories({ signal }), { detail: (r) => `${r.length} шт.` });
+    const learned = await store.getValue('learn', []);
+    let pick;
+    let aiError = '';
     try {
-      const cats = await kaspi.categories();
-      const learned = await store.getValue('learn', []);
-      const pick = await ai.pickCategory(req, { categories: cats, wb: card.wb, learned });
-      out.auto.categoryBy = pick.by;
-      if (!pick.code) return out;
-      out.categoryCode = pick.code;
-      out.categoryTitle = (cats.find((c) => c.code === pick.code) || {}).title || pick.code;
-      out.auto.suggestedCategory = pick.code;
-      const attrs = await kaspi.attributes(pick.code);
-      const filled = await ai.fillAttributes(req, { attrs, wb: card.wb });
-      out.attributes = filled.values;
-      out.auto.attributesBy = filled.by;
-      if (filled.error) out.auto.error = `AI: ${filled.error}`;
+      pick = await timed('AI категория', () => ai.pickCategory(req, { categories: cats, wb: card.wb, learned }), { detail: (r) => `${r.code} (${r.by})` });
     } catch (error) {
-      out.auto.error = error.message;
+      aiError = error.message;
+      const top = ai.__test.rankCategories(cats, card.wb);
+      pick = { code: top[0] ? top[0].code : '', by: 'keywords' };
     }
-    return out;
+    const updated = await patchCard(id, (c) => {
+      c.auto = c.auto || {};
+      c.auto.categoryBy = pick.by;
+      c.auto.suggestedCategory = pick.code;
+      if (pick.code) {
+        c.categoryCode = pick.code;
+        c.categoryTitle = (cats.find((x) => x.code === pick.code) || {}).title || pick.code;
+      }
+      note(c, 'category', pick.code ? (pick.aiError || aiError ? `Категория подобрана по ключевым словам: ${pick.aiError || aiError}` : '') : 'Категорию подобрать не удалось — выберите вручную');
+    });
+    return { card: updated };
+  }
+
+  async function autoAttributes(req, { id }) {
+    const card = await find(id);
+    if (!card.categoryCode) throw bad('Сначала выберите категорию');
+    const info = await timed('Kaspi атрибуты', (signal) => kaspi.attributesInfo(card.categoryCode, { signal, deadline: 15000 }),
+      { detail: (r) => JSON.stringify(r.stats) });
+    let filled;
+    try {
+      filled = await timed('AI атрибуты', () => ai.fillAttributes(req, { attrs: info.attributes, wb: card.wb }), { detail: (r) => `${Object.keys(r.values).length} полей (${r.by})` });
+    } catch (error) {
+      filled = { values: ai.__test.heuristicAttributes(info.attributes, card.wb), by: 'heuristic', error: error.message };
+    }
+    const updated = await patchCard(id, (c) => {
+      c.attributes = { ...filled.values, ...(c.attributes || {}) };
+      c.auto = c.auto || {};
+      c.auto.attributesBy = filled.by;
+      note(c, 'attributes', [
+        filled.error ? `Характеристики заполнены по совпадению названий: ${filled.error}` : '',
+        info.partial ? 'Часть справочников Kaspi ещё не загрузилась — нажмите «Подобрать атрибуты» ещё раз через минуту' : '',
+      ].filter(Boolean).join('. '));
+    });
+    return { card: updated, partial: info.partial };
   }
 
   function baseCard(fields) {
@@ -123,13 +167,21 @@ function createService({ store, wb, kaspi, ai, images, price, now = () => Date.n
     };
   }
 
+  async function safeNextSku() {
+    try {
+      return await timed('SKU из «Прайс KASPI»', () => nextSku(), { budget: 10000, detail: (r) => r });
+    } catch {
+      return '';
+    }
+  }
+
   async function createFromWb(req, { url }) {
-    const data = await wb.parse(url);
+    const data = await timed('WB card.json', () => wb.parse(url), { detail: (r) => `nm=${r.sourceId} ${r.basket} фото=${r.images.length} опций=${r.options.length}` });
     const existing = (await all()).find((c) => c.source === 'WB' && c.sourceId === data.sourceId);
     const card = baseCard({
       sourceUrl: data.sourceUrl,
       sourceId: data.sourceId,
-      sku: await nextSku(),
+      sku: await safeNextSku(),
       title: ai.cleanTitle(data.title),
       brand: data.brand,
       description: ai.cleanDescription(data.description),
@@ -145,8 +197,8 @@ function createService({ store, wb, kaspi, ai, images, price, now = () => Date.n
         priceRub: data.wbPriceRub,
       },
     });
-    Object.assign(card, await autoCategory(req, card));
-    await mutate((list) => { list.push(card); });
+    if (!card.sku) note(card, 'sku', 'Не удалось прочитать «Прайс KASPI» — укажите артикул вручную');
+    await timed('Сохранение черновика', () => mutate((list) => { list.push(card); }));
     return { card, duplicateOf: existing ? existing.id : '' };
   }
 
@@ -155,7 +207,7 @@ function createService({ store, wb, kaspi, ai, images, price, now = () => Date.n
     const card = baseCard({
       sourceUrl: String(body.sourceUrl || '').trim(),
       sourceId: String((wb.parseNmId(body.sourceUrl) || body.sourceId || '')).trim(),
-      sku: await nextSku(),
+      sku: await safeNextSku(),
       title: ai.cleanTitle(body.title),
       brand: String(body.brand || '').trim(),
       description: ai.cleanDescription(body.description),
@@ -169,7 +221,7 @@ function createService({ store, wb, kaspi, ai, images, price, now = () => Date.n
       },
     });
     if (!card.title) throw bad('Укажите название товара');
-    Object.assign(card, await autoCategory(req, card));
+    if (!card.sku) note(card, 'sku', 'Не удалось прочитать «Прайс KASPI» — укажите артикул вручную');
     await mutate((list) => { list.push(card); });
     return { card };
   }
@@ -245,19 +297,24 @@ function createService({ store, wb, kaspi, ai, images, price, now = () => Date.n
     const card = await find(id);
     const code = String(categoryCode || card.categoryCode || '');
     if (!code) throw bad('Выберите категорию');
-    const attrs = await kaspi.attributes(code);
-    const filled = await ai.fillAttributes(req, { attrs, wb: card.wb });
-    return { attributes: filled.values, by: filled.by, error: filled.error || '' };
+    const info = await timed('Kaspi атрибуты', (signal) => kaspi.attributesInfo(code, { signal, deadline: 15000 }), { detail: (r) => JSON.stringify(r.stats) });
+    let filled;
+    try {
+      filled = await timed('AI атрибуты', () => ai.fillAttributes(req, { attrs: info.attributes, wb: card.wb }));
+    } catch (error) {
+      filled = { values: ai.__test.heuristicAttributes(info.attributes, card.wb), by: 'heuristic', error: error.message };
+    }
+    return { attributes: filled.values, by: filled.by, error: filled.error || '', partial: info.partial };
   }
 
   async function aiTitle(req, { title, brand, id }) {
     const card = id ? await find(id).catch(() => null) : null;
-    return { title: await ai.rewriteTitle(req, { title: title || (card && card.title), brand: brand || (card && card.brand), wb: card && card.wb }) };
+    return { title: await timed('AI название', () => ai.rewriteTitle(req, { title: title || (card && card.title), brand: brand || (card && card.brand), wb: card && card.wb })) };
   }
 
   async function aiDescription(req, { title, description, id }) {
     const card = id ? await find(id).catch(() => null) : null;
-    return { description: await ai.rewriteDescription(req, { title: title || (card && card.title), description: description || (card && card.description), wb: card && card.wb }) };
+    return { description: await timed('AI описание', () => ai.rewriteDescription(req, { title: title || (card && card.title), description: description || (card && card.description), wb: card && card.wb })) };
   }
 
   async function upload({ id, data }) {
@@ -267,7 +324,7 @@ function createService({ store, wb, kaspi, ai, images, price, now = () => Date.n
     const buf = Buffer.from(b64, 'base64');
     if (!buf.length) throw bad('Пустой файл');
     if (buf.length > 4 * 1024 * 1024) throw bad('Файл больше 4 МБ');
-    const url = await images.upload(buf, { folder: card.sourceId || card.id });
+    const url = await timed('Загрузка своего фото', () => images.upload(buf, { folder: card.sourceId || card.id }));
     return { url };
   }
 
@@ -303,7 +360,7 @@ function createService({ store, wb, kaspi, ai, images, price, now = () => Date.n
     if (!card.categoryCode) errors.push({ field: 'categoryCode', message: 'Выберите категорию Kaspi' });
     let attrs = [];
     if (card.categoryCode && kaspi.configured()) {
-      attrs = await kaspi.attributes(card.categoryCode);
+      attrs = (await timed('Kaspi атрибуты (проверка)', (signal) => kaspi.attributesInfo(card.categoryCode, { signal, deadline: 15000 }))).attributes;
       for (const a of attrs) {
         const v = (card.attributes || {})[a.code];
         if (a.mandatory && empty(v)) errors.push({ field: `attr:${a.code}`, message: `Обязательная характеристика «${a.title}»` });
@@ -317,7 +374,7 @@ function createService({ store, wb, kaspi, ai, images, price, now = () => Date.n
     // JSON-schema check against Kaspi's own import schema, when it is a JSON Schema.
     if (kaspi.configured() && !errors.length) {
       try {
-        const schema = await kaspi.schema();
+        const schema = await timed('Kaspi схема', () => kaspi.schema(), { budget: 10000 });
         if (schema && typeof schema === 'object' && (schema.$schema || schema.type || schema.properties || schema.items)) {
           const Ajv = require('ajv');
           const ajvi = new Ajv({ allErrors: true, strict: false, validateFormats: false });
@@ -340,12 +397,21 @@ function createService({ store, wb, kaspi, ai, images, price, now = () => Date.n
     const v = await validate({ card });
     if (!v.ok) return { ok: false, errors: v.errors };
     const folder = card.sourceId || card.id;
-    const urls = [];
-    for (const src of card.images) urls.push(await images.publish(src, { origin, folder }));
+    const urls = await timed('Фото → JPG → Blob', async () => {
+      const out = new Array(card.images.length);
+      let i = 0;
+      await Promise.all(Array.from({ length: Math.min(4, card.images.length) }, async () => {
+        while (i < card.images.length) {
+          const idx = i++;
+          out[idx] = await images.publish(card.images[idx], { origin, folder });
+        }
+      }));
+      return out;
+    }, { detail: (r) => `${r.length} шт.` });
     const body = payload(card, urls);
     let res;
     try {
-      res = await kaspi.importProducts(body);
+      res = await timed('Kaspi импорт', () => kaspi.importProducts(body), { budget: 25000, detail: (r) => JSON.stringify(r).slice(0, 200) });
     } catch (error) {
       await mutate((list) => {
         const c = list.find((x) => x.id === id);
@@ -407,11 +473,11 @@ function createService({ store, wb, kaspi, ai, images, price, now = () => Date.n
   async function check({ id }) {
     const card = await find(id);
     if (!card.kaspiImportCode) throw bad('Карточка ещё не отправлялась в Kaspi');
-    const statusRes = await kaspi.importStatus(card.kaspiImportCode);
+    const statusRes = await timed('Kaspi статус', () => kaspi.importStatus(card.kaspiImportCode), { detail: (r) => JSON.stringify(r).slice(0, 200) });
     let resultRes = null;
     const raw = String((statusRes && statusRes.status) || '').toUpperCase();
     if (raw && !['UPLOADED', 'PROCESSING', 'IN_PROGRESS'].includes(raw)) {
-      resultRes = await kaspi.importResult(card.kaspiImportCode).catch((e) => ({ error: e.message }));
+      resultRes = await timed('Kaspi результат', () => kaspi.importResult(card.kaspiImportCode), { detail: (r) => JSON.stringify(r).slice(0, 300) }).catch((e) => ({ error: e.message }));
     }
     const verdict = interpret(statusRes, resultRes, card.sku);
     const updated = await mutate((list) => {
@@ -478,7 +544,7 @@ function createService({ store, wb, kaspi, ai, images, price, now = () => Date.n
   }
 
   return {
-    aiDescription, aiTitle, autofill, check, createFromWb, createManual, cron, duplicate, find, list,
+    aiDescription, aiTitle, autoAttributes, autoCategory, autofill, check, createFromWb, createManual, cron, duplicate, find, list,
     nextSku, priceAdd, pricePreview, publish, remove, save, upload, validate, xmlCheck,
     __test: { interpret, payload },
   };
