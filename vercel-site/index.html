@@ -253,6 +253,16 @@
   }
   gbLoadReviews();
 `;
+  const cardsAddon=`
+  function gbLoadCards(){
+    if(window.GB_CARDS_LOADED||document.getElementById('gbCardsRuntime'))return;
+    fetch('/gb-cards.js?v=20261201-1',{cache:'no-store'})
+      .then(r=>{if(!r.ok)throw new Error('cards '+r.status);return r.text()})
+      .then(code=>{const s=document.createElement('script');s.id='gbCardsRuntime';s.textContent=code;document.body.appendChild(s)})
+      .catch(e=>console.error('Cards load failed',e));
+  }
+  gbLoadCards();
+`;
   try{
     let h=await(await fetch(SOURCE,{cache:'no-store'})).text();
     if(!h.includes('gbScannerResponsive'))throw new Error('base build not ready');
@@ -269,7 +279,7 @@
     h=h.replace('<div id="boot" style="font-family:Arial,sans-serif;padding:24px">Загрузка GRANTS BOOK…</div>',()=>'<script>'+appleEarly+'</'+'script>'+appleBootStyle+'<div class="gb-boot" id="gbBoot"><div class="gb-boot-logo">GB</div><div class="gb-boot-bar"></div><div class="gb-boot-text">Загрузка GRANTS BOOK…</div></div>');
     const marker='  gbLoadKaspiAmounts();';
     if(!h.includes(marker))throw new Error('addon injection point not found');
-    h=h.replace(marker,salesUiAddon+exportAddon+excelSyncAddon+priceEditorAddon+dynamicsAddon+warehouseAddon+acceptanceAddon+preorderAddon+qualityAddon+consumablesAddon+calendarAddon+copyButtonsAddon+wbLinkColumnAddon+ordersFinanceAddon+flipAddon+reviewsAddon+marker);
+    h=h.replace(marker,salesUiAddon+exportAddon+excelSyncAddon+priceEditorAddon+dynamicsAddon+warehouseAddon+acceptanceAddon+preorderAddon+qualityAddon+consumablesAddon+calendarAddon+copyButtonsAddon+wbLinkColumnAddon+ordersFinanceAddon+flipAddon+reviewsAddon+cardsAddon+marker);
     h=h.replaceAll('v13.4.17','v13.4.39');
     document.open();document.write(h);document.close();
   }catch(e){document.body.innerHTML='<pre style="padding:20px">Ошибка загрузки GRANTS BOOK: '+String(e)+'</pre>'}
