@@ -57,24 +57,52 @@ const LABELS = {
   subject: 'Тематика', theme: 'Тематика', 'age restrictions': 'Возрастные ограничения', 'publication year': 'Год издания',
   'year of publication': 'Год издания', 'cover type': 'Тип обложки', 'binding type': 'Тип переплета', 'paper type': 'Тип бумаги',
   'reading level': 'Уровень чтения', 'interactive elements': 'Интерактивные элементы', 'additional': 'Дополнительно',
+  'large font': 'Крупный шрифт', 'big font': 'Крупный шрифт', font: 'Шрифт', 'with illustrations': 'С иллюстрациями',
+  'number of illustrations': 'Количество иллюстраций', 'cover material': 'Материал обложки', 'paper density': 'Плотность бумаги',
+  'original name': 'Оригинальное название', 'original language': 'Язык оригинала', 'book series': 'Серия', 'cycle': 'Цикл',
+  'educational level': 'Уровень образования', grade: 'Класс', class: 'Класс', 'school subject': 'Предмет', 'subject area': 'Предмет',
+  'target audience': 'Для кого', audience: 'Для кого', 'gender of the child': 'Пол ребенка', 'child gender': 'Пол ребенка',
+  'age group': 'Возрастная группа', 'min age': 'Минимальный возраст', 'max age': 'Максимальный возраст', 'age from': 'Возраст от', 'age to': 'Возраст до',
+  'country of manufacture': 'Страна производства', manufacturer: 'Производитель', warranty: 'Гарантия', 'warranty period': 'Гарантийный срок',
+  'package contents': 'Комплектация', equipment: 'Комплектация', set: 'Комплект', 'quantity in package': 'Количество в упаковке', quantity: 'Количество',
+  'number of items': 'Количество предметов', 'number of pieces': 'Количество предметов', dimensions: 'Размеры', 'package dimensions': 'Размеры упаковки',
+  'package weight': 'Вес упаковки', 'net weight': 'Вес нетто', 'gross weight': 'Вес брутто', diameter: 'Диаметр', thickness: 'Толщина',
+  'main color': 'Основной цвет', 'color of the cover': 'Цвет обложки', pattern: 'Рисунок', print: 'Принт', shape: 'Форма', style: 'Стиль',
+  purpose: 'Назначение', application: 'Применение', features: 'Особенности', 'special features': 'Особенности', composition: 'Состав',
+  'power source': 'Источник питания', 'battery type': 'Тип батареек', 'batteries included': 'Батарейки в комплекте', voltage: 'Напряжение', power: 'Мощность',
+  capacity: 'Объем', 'volume, ml': 'Объем, мл', season: 'Сезон', 'sleeve length': 'Длина рукава', 'clothing size': 'Размер одежды', 'shoe size': 'Размер обуви',
+  'number of players': 'Количество игроков', 'game time': 'Время игры', 'type of game': 'Тип игры', 'game type': 'Тип игры', 'puzzle pieces': 'Количество деталей',
+  'paint type': 'Тип краски', 'number of colors': 'Количество цветов', 'number of colours': 'Количество цветов', 'drawing technique': 'Техника рисования',
+  'with stickers': 'С наклейками', stickers: 'Наклейки', 'sound': 'Звук', 'light': 'Свет', 'educational': 'Развивающая', 'developing skills': 'Развиваемые навыки',
 };
 
 function hasCyrillic(s) {
   return /[а-яё]/i.test(String(s || ''));
 }
 
-// Kaspi sometimes returns only codes like «Books*Author». Prefer a Russian title from the response,
-// otherwise translate the part after «*».
-function russianTitle(attr) {
-  if (hasCyrillic(attr.title)) return attr.title;
-  const tail = String(attr.code || '').split('*').pop().replace(/[_-]+/g, ' ').replace(/([a-z])([A-Z])/g, '$1 $2').trim();
-  const key = tail.toLowerCase();
+function codeTail(attr) {
+  return String(attr.code || '').split('*').pop().replace(/[_-]+/g, ' ').replace(/([a-z])([A-Z])/g, '$1 $2').trim();
+}
+
+// Russian name from the built-in dictionary by the code («Kids books*Large font» → «Крупный шрифт»), or ''.
+function dictionaryTitle(attr) {
+  const key = codeTail(attr).toLowerCase();
   if (LABELS[key]) return LABELS[key];
   const words = key.split(' ');
   for (let n = words.length - 1; n > 0; n -= 1) {
     const k = words.slice(words.length - n).join(' ');
     if (LABELS[k]) return LABELS[k];
   }
+  return '';
+}
+
+// Kaspi sometimes returns only codes like «Books*Author». Prefer a Russian title from the response,
+// then the dictionary, otherwise the readable English tail (AI translation happens in the service).
+function russianTitle(attr) {
+  if (hasCyrillic(attr.title)) return attr.title;
+  const dict = dictionaryTitle(attr);
+  if (dict) return dict;
+  const tail = codeTail(attr);
   return tail ? tail.charAt(0).toUpperCase() + tail.slice(1) : attr.code;
 }
 
@@ -220,4 +248,4 @@ function fromWb(attrs, card) {
   return { values, sources, matched };
 }
 
-module.exports = { dictMatch, fit, fromWb, isBookCategory, norm, russianTitle, similarity, __test: { firstNumber, parts, wbSize, words, sameWord } };
+module.exports = { dictMatch, dictionaryTitle, fit, fromWb, isBookCategory, norm, russianTitle, similarity, __test: { firstNumber, parts, wbSize, words, sameWord } };
