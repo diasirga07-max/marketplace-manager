@@ -53,7 +53,8 @@
       "maxDuration": 300
     },
     "api/cards.js": {
-      "maxDuration": 60
+      "maxDuration": 60,
+      "includeFiles": "lib/cards/fonts/**"
     }
   },
   "crons": [

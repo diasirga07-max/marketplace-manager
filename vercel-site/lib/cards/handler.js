@@ -33,10 +33,11 @@ const kaspi = require('./kaspi');
 const ai = require('./ai');
 const images = require('./images');
 const price = require('./price');
+const design = require('./design');
 const { createService } = require('./service');
 const { timed } = require('./steps');
 
-const service = createService({ store, wb, kaspi, ai, images, price });
+const service = createService({ store, wb, kaspi, ai, images, price, design });
 
 function send(res, status, data) {
   res.statusCode = status;
@@ -70,9 +71,11 @@ function origin(req) {
   return `${proto}://${host}`;
 }
 
-const POST_OPS = new Set(['parse', 'auto-category', 'auto-attributes', 'save-settings', 'settings-image', 'change-category', 'manual', 'save', 'autofill', 'ai-title', 'ai-description', 'upload', 'validate', 'publish', 'check', 'duplicate', 'delete', 'price-add', 'xml-check']);
+const POST_OPS = new Set(['upload-url', 'design', 'design-text', 'parse', 'auto-category', 'auto-attributes', 'save-settings', 'settings-image', 'change-category', 'manual', 'save', 'autofill', 'ai-title', 'ai-description', 'upload', 'validate', 'publish', 'check', 'duplicate', 'delete', 'price-add', 'xml-check']);
 
 function statusFor(error) {
+  if (error && error.code === 'ai_quota') return 429;
+  if (error && error.httpStatus && !error.status) return error.httpStatus;
   if (error && (error.code === 'not_configured' || error.code === 'ai_unavailable')) return 503;
   if (error && error.code === 'step_timeout') return 504;
   if (error && error.code === 'bad_request') return 400;
@@ -104,12 +107,27 @@ async function handler(req, res) {
       res.setHeader('Allow', 'POST');
       return send(res, 405, { ok: false, error: 'Нужен POST' });
     }
+    if (op === 'health' && q.selftest === '1') {
+      // Draws the Kazakh/Russian captions locally (fonts + satori + resvg + sharp) — no AI calls, no secrets.
+      const t = Date.now();
+      const sharp = require('sharp');
+      const bg = await sharp({ create: { width: 1024, height: 1024, channels: 3, background: '#ffffff' } }).jpeg().toBuffer();
+      const out = await design.compose(bg, { kz_title: 'ӘҒҚҢӨҰҮҺІ әғқңөұүһі', kz_points: ['Қатты беттер'], ru_title: 'Проверка шрифтов', ru_points: ['Плотные страницы'] }, { theme: 'light', text_color: '#111111', accent_color: '#2e7d32', font: 'sans' });
+      if (q.image === '1') {
+        res.statusCode = 200;
+        res.setHeader('Content-Type', 'image/jpeg');
+        res.setHeader('Cache-Control', 'no-store');
+        return res.end(out);
+      }
+      return send(res, 200, { ok: true, render: 'ok', bytes: out.length, ms: Date.now() - t });
+    }
     if (op === 'health') {
       return send(res, 200, {
         ok: true,
         kaspi: kaspi.configured() ? 'KASPI_API_TOKEN задан' : 'нет KASPI_API_TOKEN',
         blob: images.blobConfigured() ? 'Vercel Blob подключён' : 'нет BLOB_READ_WRITE_TOKEN — фото отдаются через op=img',
         ai: ai.aiStatus(),
+        imageAi: design.cfConfigured() ? 'Cloudflare Workers AI подключён' : 'нет CLOUDFLARE_ACCOUNT_ID / CLOUDFLARE_API_TOKEN',
         cron: process.env.CRON_SECRET ? 'CRON_SECRET задан' : 'нет CRON_SECRET',
         ...store.status(),
         probe: await store.probe().catch((e) => ({ ok: false, reason: e.message })),
@@ -143,6 +161,9 @@ async function handler(req, res) {
       case 'ai-title': return send(res, 200, { ok: true, ...(await service.aiTitle(req, b)) });
       case 'ai-description': return send(res, 200, { ok: true, ...(await service.aiDescription(req, b)) });
       case 'upload': return send(res, 200, { ok: true, ...(await service.upload(b)) });
+      case 'upload-url': return send(res, 200, { ok: true, ...(await service.uploadUrl(b)) });
+      case 'design': return send(res, 200, { ok: true, ...(await service.designPhoto(req, b)) });
+      case 'design-text': return send(res, 200, { ok: true, ...(await service.designText(b)) });
       case 'validate': return send(res, 200, { ok: true, ...(await service.validate(req, { ...b, origin: origin(req) })) });
       case 'publish': return send(res, 200, await service.publish(req, { ...b, origin: origin(req) }));
       case 'check': return send(res, 200, { ok: true, ...(await service.check(b)) });

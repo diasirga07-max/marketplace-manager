@@ -11,10 +11,12 @@
     "check": "node scripts/check-syntax.js && node --test tests/*.test.js"
   },
   "dependencies": {
+    "@resvg/resvg-js": "2.6.2",
     "@vercel/blob": "2.0.0",
     "@vercel/functions": "3.10.1",
     "ajv": "8.17.1",
     "impit": "0.14.5",
+    "satori": "0.63.2",
     "sharp": "0.34.4"
   }
 }

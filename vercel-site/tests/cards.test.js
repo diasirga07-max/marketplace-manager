@@ -623,3 +623,148 @@ test('Gemini: no key → «AI недоступен», 404 model → next model, 
     delete require.cache[require.resolve('../lib/cards/ai')];
   }
 });
+
+// ---------- photos: limit, uploads, AI design ----------
+const design = require('../lib/cards/design');
+const sharpLib = require('sharp');
+
+test('upload limit is counted from the photos on screen, not from the saved card', async () => {
+  const { service } = fakes();
+  const { card } = await service.createFromWb({}, { url: '1' });
+  assert.equal(card.images.length, 9, 'saved card is full (9 + sheet)');
+  const data = (await sharpLib({ create: { width: 10, height: 10, channels: 3, background: '#fff' } }).jpeg().toBuffer()).toString('base64');
+  // the user deleted 3 photos on screen (not saved yet) → 6 shown → upload allowed
+  const r = await service.upload({ id: card.id, data, count: 6 });
+  assert.match(r.url, /blob\.vercel-storage\.com/);
+  await assert.rejects(service.upload({ id: card.id, data, count: 9 }), /10 из 10/);
+});
+
+test('picture links are downloaded only from public addresses', async () => {
+  for (const bad of ['http://127.0.0.1/a.png', 'http://localhost/a.png', 'http://10.1.2.3/a.png', 'http://192.168.0.5/a.png', 'http://169.254.169.254/latest', 'ftp://x/a.png', 'not a url']) {
+    await assert.rejects(design.__test.assertPublicUrl(bad), /Недопустимый адрес|Поддерживаются только|не ссылка/, bad);
+  }
+  assert.equal(design.__test.privateIp('8.8.8.8'), false);
+  assert.equal(design.__test.privateIp('::1'), true);
+});
+
+test('Cloudflare request: multipart fields, input < 512 px, token only in the header, quota → clear message', async () => {
+  const realLog = console.log; const realWarn = console.warn; const logs = [];
+  console.log = (...a) => logs.push(a.join(' ')); console.warn = (...a) => logs.push(a.join(' '));
+  process.env.CLOUDFLARE_ACCOUNT_ID = 'acc123';
+  process.env.CLOUDFLARE_API_TOKEN = 'cf-secret-token';
+  delete process.env.CLOUDFLARE_IMAGE_MODEL;
+  try {
+    const src = await sharpLib({ create: { width: 1600, height: 1200, channels: 3, background: '#3a7' } }).jpeg().toBuffer();
+    const out = await sharpLib({ create: { width: 1024, height: 1024, channels: 3, background: '#fff' } }).png().toBuffer();
+    let seen = null;
+    const fetchImpl = async (url, init) => {
+      seen = { url, init };
+      return { ok: true, status: 200, text: async () => JSON.stringify({ success: true, result: { image: out.toString('base64') } }) };
+    };
+    const img = await design.generateImage({ prompt: 'p', image: src, fetchImpl });
+    assert.equal(seen.url, 'https://api.cloudflare.com/client/v4/accounts/acc123/ai/run/@cf/black-forest-labs/flux-2-klein-4b');
+    assert.equal(seen.init.headers.Authorization, 'Bearer cf-secret-token');
+    const form = seen.init.body;
+    assert.equal(form.get('prompt'), 'p');
+    assert.equal(form.get('width'), '1024');
+    assert.equal(form.get('height'), '1024');
+    const sent = Buffer.from(await form.get('input_image_0').arrayBuffer());
+    const meta = await sharpLib(sent).metadata();
+    assert.ok(meta.width < 512 && meta.height < 512, `${meta.width}x${meta.height}`);
+    assert.equal((await sharpLib(img).metadata()).width, 1024);
+    const quota = async () => ({ ok: false, status: 429, text: async () => JSON.stringify({ success: false, errors: [{ message: 'You have used up your daily free allocation of 10,000 neurons' }] }) });
+    await assert.rejects(design.generateImage({ prompt: 'p', image: src, fetchImpl: quota }), (e) => e.code === 'ai_quota' && e.message === 'Дневной бесплатный лимит ИИ исчерпан, обновится в 05:00');
+    const neurons = async () => ({ ok: false, status: 400, text: async () => JSON.stringify({ success: false, errors: [{ message: 'Exceeded daily neurons quota' }] }) });
+    await assert.rejects(design.generateImage({ prompt: 'p', image: src, fetchImpl: neurons }), (e) => e.code === 'ai_quota');
+    const other = async () => ({ ok: false, status: 400, text: async () => JSON.stringify({ success: false, errors: [{ message: 'Invalid input' }] }) });
+    await assert.rejects(design.generateImage({ prompt: 'p', image: src, fetchImpl: other }), /Cloudflare Workers AI 400: Invalid input/);
+    assert.ok(!logs.join('\n').includes('cf-secret-token'), 'token never logged');
+  } finally {
+    console.log = realLog; console.warn = realWarn;
+    delete process.env.CLOUDFLARE_ACCOUNT_ID; delete process.env.CLOUDFLARE_API_TOKEN;
+  }
+});
+
+test('Kazakh/Russian captions are drawn by code (all Kazakh letters render), layout keeps the product area free', async () => {
+  const bg = await sharpLib({ create: { width: 1024, height: 1024, channels: 3, background: '#fff' } }).jpeg().toBuffer();
+  const texts = { kz_title: 'ӘҒҚҢӨҰҮҺІ әғқңөұүһі', kz_points: ['Қатты беттер'], ru_title: 'Лесные жители', ru_points: ['Плотные страницы'] };
+  const out = await design.compose(bg, texts, { theme: 'light', text_color: '#111111', accent_color: '#2e7d32', font: 'sans' });
+  const meta = await sharpLib(out).metadata();
+  assert.equal(meta.width, 1024);
+  // centre of the image (the product area) stays untouched by captions
+  const { data, info } = await sharpLib(out).extract({ left: 312, top: 312, width: 400, height: 400 }).raw().toBuffer({ resolveWithObject: true });
+  let dark = 0;
+  for (let i = 0; i < data.length; i += info.channels) if (data[i] < 200) dark += 1;
+  assert.equal(dark, 0, 'no captions in the middle');
+  // the top band does contain drawn text
+  const top = await sharpLib(out).extract({ left: 100, top: 40, width: 824, height: 120 }).raw().toBuffer();
+  let ink = 0;
+  for (let i = 0; i < top.length; i += 3) if (top[i] < 120) ink += 1;
+  assert.ok(ink > 500, 'title drawn');
+});
+
+test('design flow: template → AI image + captions stored separately; text edit re-renders without AI', async () => {
+  const { service, deps } = fakes();
+  const calls = { plan: 0, gen: 0 };
+  const sq = await sharpLib({ create: { width: 1024, height: 1024, channels: 3, background: '#cde' } }).png().toBuffer();
+  const puts = [];
+  deps.images.putJpeg = async (name, buf) => { puts.push(name); return `https://x.public.blob.vercel-storage.com/${name}`; };
+  const realFetch = global.fetch;
+  global.fetch = async () => ({ ok: true, status: 200, arrayBuffer: async () => sq });
+  deps.wb.isWbImage = () => true;
+  deps.wb.image = async () => sq;
+  deps.design = {
+    ...design,
+    planDesign: async (ai, req, { template, index, total }) => {
+      calls.plan += 1;
+      assert.match(template, /Ты — профессиональный дизайнер/);
+      assert.equal(index, 2); assert.equal(total, 9);
+      return { image_prompt: 'themed forest background', texts: { kz_title: 'Орман тұрғындары', kz_points: ['Қатты беттер'], ru_title: 'Лесные жители', ru_points: ['Плотные страницы'] }, style: { theme: 'light', text_color: '#1f3a1f', accent_color: '#2e7d32', font: 'sans' } };
+    },
+    generateImage: async ({ prompt }) => { calls.gen += 1; if (calls.gen === 1) assert.match(prompt, /themed forest background/); assert.match(prompt, /NO added text/); return sq; },
+  };
+  const { service: svc } = (() => { const s2 = require('../lib/cards/service').createService(deps); return { service: s2 }; })();
+  try {
+    const { card } = await svc.createFromWb({}, { url: '1' });
+    const before = [...card.images];
+    const r = await svc.designPhoto({}, { id: card.id, imageUrl: card.images[1], index: 2, total: 9, action: 'template' });
+    assert.equal(calls.plan, 1); assert.equal(calls.gen, 1);
+    assert.match(r.design.bgUrl, /-bg\.jpg$/);
+    assert.match(r.design.finalUrl, /-1\.jpg$/);
+    assert.notEqual(r.design.bgUrl, r.design.finalUrl, 'AI background and captions are stored separately');
+    assert.deepEqual((await svc.find(card.id)).images, before, 'the original photos do not change until «Принять»');
+    const t = await svc.designText({ id: card.id, designId: r.design.id, texts: { kz_title: 'Жаңа тақырып', kz_points: ['Бір', 'Екі'], ru_title: 'Новый заголовок', ru_points: ['Один', 'Два'] } });
+    assert.equal(calls.gen, 1, 'no AI call for a text edit');
+    assert.equal(calls.plan, 1);
+    assert.match(t.design.finalUrl, /-2\.jpg$/);
+    assert.equal(t.design.bgUrl, r.design.bgUrl);
+    assert.equal(t.design.texts.kz_title, 'Жаңа тақырып');
+    const w = await svc.designPhoto({}, { id: card.id, imageUrl: card.images[0], action: 'white' });
+    assert.equal(w.design.texts, null, 'white background has no captions');
+    assert.equal(w.design.finalUrl, w.design.bgUrl);
+    await assert.rejects(svc.designPhoto({}, { id: card.id, imageUrl: card.images[0], action: 'custom', prompt: '' }), /Напишите свой запрос/);
+    await assert.rejects(svc.designPhoto({}, { id: card.id, imageUrl: 'https://site/cards-copyright.jpg?v=2', action: 'white' }), /Авторское право/);
+    assert.ok((await svc.find(card.id)).designStyle, 'the card style is remembered for the next photos');
+  } finally {
+    global.fetch = realFetch;
+  }
+});
+
+test('settings: design template saved, reset to the standard text', async () => {
+  const { service } = fakes();
+  let s = (await service.settings({ origin: 'https://site' })).settings;
+  assert.match(s.designTemplate, /^Ты — профессиональный дизайнер карточек товаров/);
+  assert.equal(s.designTemplate, s.defaultTemplate);
+  s = (await service.saveSettings({ designTemplate: 'Мой шаблон', origin: 'https://site' })).settings;
+  assert.equal(s.designTemplate, 'Мой шаблон');
+  s = (await service.saveSettings({ resetTemplate: true, origin: 'https://site' })).settings;
+  assert.equal(s.designTemplate, s.defaultTemplate);
+});
+
+test('design plan normalisation: Kazakh/Russian texts trimmed, max 3 points, style kept for the card', () => {
+  const p = design.__test.normalizePlan({ image_prompt: 'x', kz_title: '  Орман  ', kz_points: ['a', 'b', 'c', 'd'], ru_title: 'Лес', ru_points: [], style: { theme: 'dark', text_color: 'red', accent_color: '#123456', font: 'serif' } });
+  assert.equal(p.texts.kz_title, 'Орман');
+  assert.equal(p.texts.kz_points.length, 3);
+  assert.equal(p.style.text_color, '#ffffff', 'invalid colour → readable default');
+  assert.equal(p.style.font, 'serif');
+});

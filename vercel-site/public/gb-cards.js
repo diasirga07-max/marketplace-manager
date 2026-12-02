@@ -9,7 +9,7 @@ const API='/api/cards';
 const STANDALONE=Boolean(window.GB_CARDS_STANDALONE);
 const TABS=[['all','Все'],['draft','Черновик'],['review','На проверке Kaspi'],['published','Опубликован'],['error','Ошибка']];
 const ST={draft:['Черновик','muted'],review:['На проверке Kaspi','warn'],published:['Опубликован','ok'],error:['Ошибка','err']};
-const S={settings:null,open:false,view:'list',tab:'all',page:1,q:'',list:null,loading:false,error:'',id:'',step:1,card:null,orig:'',cats:null,attrs:null,attrsFor:'',busy:'',errors:null,payload:null,overflow:'',menu:''};
+const S={settings:null,sel:new Set(),pending:[],working:new Set(),results:[],batch:null,photoMenu:'',designStyle:null,open:false,view:'list',tab:'all',page:1,q:'',list:null,loading:false,error:'',id:'',step:1,card:null,orig:'',cats:null,attrs:null,attrsFor:'',busy:'',errors:null,payload:null,overflow:'',menu:''};
 
 const $=(s,r=document)=>r.querySelector(s);
 const esc=v=>String(v==null?'':v).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -74,6 +74,18 @@ html[data-gb-theme=dark] #gbCards,html[data-gb-theme=dark] #gcBar,html[data-gb-t
 .gc-ph .cover{position:absolute;left:6px;bottom:6px;background:var(--green);color:#fff;font-size:10px;font-weight:800;padding:2px 6px;border-radius:6px}
 .gc-ph .n{position:absolute;left:6px;top:6px;background:rgba(0,0,0,.55);color:#fff;font-size:11px;font-weight:700;padding:1px 6px;border-radius:6px}
 .gc-ph.lock{cursor:default;border:2px solid #e21b2d}.gc-ph.lock .lockbadge{position:absolute;left:6px;bottom:6px;right:6px;background:#e21b2d;color:#fff;font-size:10px;font-weight:800;padding:3px 6px;border-radius:6px;text-align:center}
+.gc-ph .sel{position:absolute;left:6px;bottom:6px;width:26px;height:26px;border-radius:7px;background:rgba(255,255,255,.92);display:grid;place-items:center;cursor:pointer;box-shadow:0 1px 3px rgba(0,0,0,.25)}.gc-ph .sel input{width:16px;height:16px;cursor:pointer;margin:0}
+.gc-ph .ai{position:absolute;right:6px;bottom:6px;width:30px;height:30px;border-radius:50%;border:0;background:var(--violet);color:#fff;cursor:pointer;font-size:14px;box-shadow:0 1px 3px rgba(0,0,0,.3)}
+.gc-ph.sel-on{outline:3px solid var(--violet);outline-offset:-3px}.gc-ph .cover{bottom:auto;top:32px}
+.gc-ph .busy{position:absolute;inset:0;background:rgba(255,255,255,.78);display:grid;place-items:center;text-align:center;font-size:12px;font-weight:700;color:var(--ink);gap:4px;align-content:center}
+.gc-ph.pend{display:grid;place-items:center;cursor:default;border-style:dashed}
+.gc-phmenu{position:absolute;right:6px;bottom:42px;background:var(--card);border:1px solid var(--line);border-radius:12px;box-shadow:0 10px 30px rgba(0,0,0,.2);padding:5px;z-index:4;min-width:180px}
+.gc-phmenu button{display:block;width:100%;text-align:left;border:0;background:none;padding:7px 9px;border-radius:8px;font:inherit;font-size:13px;cursor:pointer;color:var(--ink)}.gc-phmenu button:hover{background:var(--soft)}
+.gc-phbar{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin-bottom:10px}
+.gc-photos.drop{outline:3px dashed var(--green);outline-offset:4px}
+.gc-res{display:grid;grid-template-columns:1fr 1fr;gap:10px;border:1px solid var(--line);border-radius:14px;padding:10px}.gc-res img{width:100%;aspect-ratio:1/1;object-fit:contain;background:var(--soft);border-radius:10px}
+.gc-res .cap{font-size:11px;font-weight:800;color:var(--muted);margin-bottom:4px;letter-spacing:.05em}
+.gc-res .acts{grid-column:1/-1;display:flex;flex-wrap:wrap;gap:6px}.gc-res.done{opacity:.55}
 .gc-add{border:2px dashed var(--line);border-radius:12px;display:grid;place-items:center;aspect-ratio:3/4;cursor:pointer;color:var(--muted);font-weight:700;font-size:13px;text-align:center;padding:8px}
 .gc-combo{position:relative}.gc-combo-list{position:absolute;left:0;right:0;top:100%;max-height:320px;overflow:auto;background:var(--card);border:1px solid var(--line);border-radius:12px;box-shadow:0 12px 30px rgba(0,0,0,.15);z-index:6;margin-top:4px}
 .gc-combo-list button{display:block;width:100%;text-align:left;border:0;background:none;padding:8px 12px;font:inherit;font-size:13px;cursor:pointer;color:var(--ink)}.gc-combo-list button:hover,.gc-combo-list button.on{background:var(--soft)}.gc-combo-list small{color:var(--muted);margin-left:6px}
@@ -102,7 +114,7 @@ function build(){
   const bar=document.createElement('div');bar.id='gcBar';bar.className='gc-bar';document.body.appendChild(bar);
   root.addEventListener('click',onClick);root.addEventListener('input',onInput);root.addEventListener('change',onChange);
   bar.addEventListener('click',onClick);
-  document.addEventListener('click',e=>{if(S.menu&&!e.target.closest('.gc-menu')){S.menu='';if(S.view==='list')renderBody()}const cl=$('#gcCatList');if(cl&&!e.target.closest('.gc-combo'))cl.remove()});
+  document.addEventListener('click',e=>{if(S.photoMenu&&!e.target.closest('.gc-phmenu')&&!e.target.closest('[data-act="ph-menu"]')){S.photoMenu='';if(S.view==='card')renderBody()}if(S.menu&&!e.target.closest('.gc-menu')){S.menu='';if(S.view==='list')renderBody()}const cl=$('#gcCatList');if(cl&&!e.target.closest('.gc-combo'))cl.remove()});
   return root;
 }
 
@@ -263,6 +275,7 @@ const sheet=()=>S.settings&&S.settings.copyrightImage;
 
 async function openCard(id,step=2,card=null){
   S.view='card';S.id=id;S.step=step;S.error='';S.card=null;S.errors=null;S.payload=null;writeUrl();
+  if(S.id!==S.photosFor){S.photosFor=S.id;S.sel=new Set();S.pending=[];S.working=new Set();S.results=[];S.batch=null;S.photoMenu='';S.designStyle=null}
   if(card)setCard(card);
   render();
   try{
@@ -338,9 +351,6 @@ function errBox(){
 function step2Html(){
   const c=S.card,miss=new Set(missing()),cls=f=>miss.has(f)?' gc-miss':'';
   const a=c.auto||{};
-  const photos=c.images.map((u,i)=>`<div class="gc-ph" draggable="true" data-idx="${i}"><img src="${esc(u)}" alt="" loading="lazy"><span class="n">${i+1}</span>${i===0?'<span class="cover">ОБЛОЖКА</span>':''}<button class="x" data-act="rm-photo" data-idx="${i}" title="Удалить">×</button></div>`).join('');
-  const full=c.images.length>=9;
-  const sheetTile=sheet()?`<div class="gc-ph lock" title="Лист об авторском праве — всегда последнее фото. Заменить картинку можно в настройках раздела."><img src="${esc(sheet())}" alt="Авторское право"><span class="n">${c.images.length+1}</span><span class="lockbadge">🔒 Авторское право</span></div>`:'';
   const catTitle=c.categoryCode?(c.categoryTitle||((S.cats||[]).find(x=>x.code===c.categoryCode)||{}).title||c.categoryCode):'';
   return `${errBox()}
   <div class="gc-card"><div class="gc-h">Данные карточки</div><div class="gc-grid">
@@ -350,9 +360,7 @@ function step2Html(){
     <div class="gc-f"><label>Бренд</label><input class="gc-in" data-f="brand" value="${esc(c.brand)}"><div class="hint">Если не указан — будет передан как NoName.</div></div>
     <div class="gc-f" style="grid-column:1/-1"><div class="gc-row"><label style="margin-right:auto;font-size:12px;font-weight:700;color:var(--muted)">Описание</label><button class="gc-btn violet sm" data-act="ai-desc" ${S.busy?'disabled':''}>${S.busy==='ai-desc'?'<span class="gc-spin"></span>':'✨'} Дополнить AI</button></div><textarea class="gc-ta" data-f="description">${esc(c.description)}</textarea></div>
   </div></div>
-  <div class="gc-card"><div class="gc-row" style="margin-bottom:10px"><div class="gc-h" style="margin:0">Фотографии (${c.images.length+(sheet()?1:0)} / 10)</div><span style="font-size:12px;color:var(--muted)">Перетащите, чтобы поменять порядок. Первое фото — обложка, последнее — лист «Авторское право» (не удаляется).</span></div>
-    <div class="gc-photos${cls('images')}" id="gcPhotos" style="border-radius:12px">${photos}${full?'':`<label class="gc-add">${S.busy==='upload'?'<span class="gc-spin"></span>':'＋<br>Загрузить фото'}<input type="file" accept="image/*" multiple hidden id="gcFile"></label>`}${sheetTile}</div>
-    ${full?'<div class="hint" style="margin-top:8px;font-size:12px;color:var(--muted)">Добавлено 10 из 10, удалите фото, чтобы загрузить новое.</div>':''}</div>
+${photosHtml(c,cls)}
   <div class="gc-card"><div class="gc-row" style="margin-bottom:10px"><div class="gc-h" style="margin:0;margin-right:auto">Категория Kaspi и атрибуты</div>${c.categoryCode?`<button class="gc-btn violet sm" data-act="autofill" ${S.busy?'disabled':''} title="Сначала перенос с WB, затем AI заполняет только пустые поля">${S.busy==='autofill'?'<span class="gc-spin"></span>':'✨'} Заполнить пустые (WB → AI)</button>`:''}</div>
     <div class="gc-note info" style="margin-bottom:10px">Категория и атрибуты подобраны автоматически — проверьте перед публикацией.${a.categoryBy==='learned'?' Категория взята из вашего прошлого выбора для похожего товара.':''}</div>
     ${Object.values(a.notes||{}).filter(Boolean).map(t=>`<div class="gc-note warn" style="margin-bottom:10px">${esc(t)}</div>`).join('')}${a.aiError||a.error?`<div class="gc-note warn" style="margin-bottom:10px">${esc(shortErr(a.aiError||a.error))}</div>`:''}${a.fill?`<div class="gc-note ok" style="margin-bottom:10px">С WB перенесено: <b>${a.fill.wb}</b> <span class="gc-src wb">WB</span> · AI заполнил: <b>${a.fill.ai}</b> <span class="gc-src ai">AI</span>${a.fill.missing&&a.fill.missing.length?` · нет на WB, заполните вручную: ${esc(a.fill.missing.join(', '))}`:''}</div>`:''}${S.attrsPartial&&S.attrsFor===c.categoryCode?`<div class="gc-note warn" style="margin-bottom:10px">Часть справочников Kaspi не успела загрузиться. <button class="gc-btn sm" data-act="reload-attrs">Догрузить</button></div>`:''}
@@ -440,6 +448,9 @@ async function settingsModal(){
       <div class="gc-row" style="align-items:flex-start"><img id="gsImg" src="${esc(st.copyrightImage||'')}" style="width:120px;height:160px;object-fit:cover;border-radius:10px;border:1px solid var(--line)">
       <div style="display:grid;gap:8px"><label class="gc-btn">🖼 Заменить картинку<input type="file" accept="image/*" hidden id="gsFile"></label>
       ${st.customImage?'<button class="gc-btn" id="gsReset">Вернуть лист по умолчанию</button>':'<span class="hint" style="font-size:12px;color:var(--muted)">Сейчас стоит лист по умолчанию.</span>'}</div></div></div>
+    <div class="gc-f"><div class="gc-row"><label style="margin-right:auto;font-size:12px;font-weight:700;color:var(--muted)">Шаблон дизайна карточек (для «✨ Дизайн по шаблону»)</label><button class="gc-btn sm" id="gsTplReset">Сбросить к стандартному</button></div>
+      <textarea class="gc-ta" id="gsTpl" style="min-height:260px;font-size:13px">${esc(st.designTemplate||'')}</textarea>
+      <div class="hint">ИИ для картинок: ${st.imageAi?esc(st.imageAi):'не подключён — добавьте CLOUDFLARE_ACCOUNT_ID и CLOUDFLARE_API_TOKEN в Vercel'}.</div></div>
     <div id="gsMsg"></div>
     <div class="gc-row" style="justify-content:flex-end"><button class="gc-btn" data-close>Отмена</button><button class="gc-btn green" id="gsSave">Сохранить</button></div></div>`;
   document.body.appendChild(m);
@@ -447,7 +458,8 @@ async function settingsModal(){
   $('#gsFile',m).onchange=async e=>{const f=e.target.files[0];if(!f)return;msg('Загружаем картинку…','info');
     try{const data=await resizeToJpeg(f);const r=await api('settings-image',{body:{data},label:'Загрузка листа'});S.settings=r.settings;$('#gsImg',m).src=r.settings.copyrightImage;msg('Картинка заменена — она будет последним фото во всех карточках','ok')}catch(err){msg(err.message,'err')}};
   const rs=$('#gsReset',m);if(rs)rs.onclick=async()=>{try{const r=await api('save-settings',{body:{resetImage:true}});S.settings=r.settings;$('#gsImg',m).src=r.settings.copyrightImage;msg('Возвращён лист по умолчанию','ok')}catch(err){msg(err.message,'err')}};
-  $('#gsSave',m).onclick=async()=>{try{const r=await api('save-settings',{body:{copyrightText:$('#gsText',m).value}});S.settings=r.settings;m.remove();notice('Настройки сохранены','ok')}catch(err){msg(err.message,'err')}};
+  $('#gsTplReset',m).onclick=()=>{if(confirm('Вернуть стандартный текст шаблона?')){$('#gsTpl',m).value=(S.settings&&S.settings.defaultTemplate)||''}};
+  $('#gsSave',m).onclick=async()=>{try{const r=await api('save-settings',{body:{copyrightText:$('#gsText',m).value,designTemplate:$('#gsTpl',m).value}});S.settings=r.settings;m.remove();notice('Настройки сохранены','ok')}catch(err){msg(err.message,'err')}};
   m.addEventListener('click',e=>{if(e.target===m||e.target.closest('[data-close]'))m.remove()});
 }
 
@@ -521,6 +533,205 @@ async function autofill(){
 }
 
 // ---------- photos ----------
+// ---------- photos block ----------
+// The limit is always counted from the list shown on screen: product photos + uploads in progress
+// + the copyright sheet (always last) ≤ 10.
+const MAX_PHOTOS=9;
+const ACTIONS={template:'✨ Дизайн по шаблону',white:'⬜ Белый фон',custom:'✏️ Свой запрос'};
+function room(){return Math.max(0,MAX_PHOTOS-S.card.images.length-S.pending.length)}
+
+function photosHtml(c,cls){
+  const shown=c.images.length+S.pending.length+(sheet()?1:0);
+  const selN=c.images.filter(u=>S.sel.has(u)).length;
+  const busy=Boolean(S.batch);
+  const tiles=c.images.map((u,i)=>{
+    const on=S.sel.has(u),work=S.working.has(u);
+    return `<div class="gc-ph${on?' sel-on':''}" draggable="${work?'false':'true'}" data-idx="${i}"><img src="${esc(u)}" alt="" loading="lazy"><span class="n">${i+1}</span>${i===0?'<span class="cover">ОБЛОЖКА</span>':''}
+      ${work?'':`<button class="x" data-act="rm-photo" data-idx="${i}" title="Удалить">×</button>`}
+      <label class="sel" title="Выбрать для обработки"><input type="checkbox" data-sel="${i}" ${on?'checked':''} ${busy?'disabled':''}></label>
+      ${work?'':`<button class="ai" data-act="ph-menu" data-idx="${i}" title="Обработать фото ИИ" ${busy?'disabled':''}>✨</button>`}
+      ${S.photoMenu===u&&!work?`<div class="gc-phmenu">${Object.entries(ACTIONS).map(([k,t])=>`<button data-act="ph-ai" data-action="${k}" data-idx="${i}">${t}</button>`).join('')}</div>`:''}
+      ${work?'<div class="busy"><span class="gc-spin"></span>ИИ рисует…</div>':''}</div>`}).join('');
+  const pend=S.pending.map(p=>`<div class="gc-ph pend"><div class="busy" style="background:none"><span class="gc-spin"></span>${esc(p.label||'Загрузка…')}</div></div>`).join('');
+  const add=room()>0?`<label class="gc-add" title="jpg, png, webp — можно несколько">＋<br>Загрузить фото<input type="file" accept="image/jpeg,image/png,image/webp" multiple hidden id="gcFile"></label>`:'';
+  const sheetTile=sheet()?`<div class="gc-ph lock" title="Лист об авторском праве — всегда последнее фото. Заменить картинку можно в настройках раздела."><img src="${esc(sheet())}" alt="Авторское право"><span class="n">${shown}</span><span class="lockbadge">🔒 Авторское право</span></div>`:'';
+  const progress=S.batch?`<span style="font-size:13px;font-weight:700"><span class="gc-spin"></span> ${esc(ACTIONS[S.batch.action]||'')}: ${S.batch.done} из ${S.batch.total}</span>`:'';
+  const resN=S.results.filter(r=>!r.closed&&!r.done).length;
+  return `<div class="gc-card"><div class="gc-row" style="margin-bottom:8px"><div class="gc-h" style="margin:0">Фотографии (${shown} / 10)</div><span style="font-size:12px;color:var(--muted)">Перетащите, чтобы поменять порядок. Первое фото — обложка, последнее — лист «Авторское право». Свои фото: кнопка, перетаскивание файлов сюда или Cmd/Ctrl+V.</span></div>
+    <div class="gc-phbar">
+      <button class="gc-btn sm" data-act="sel-all" ${busy||!c.images.length?'disabled':''}>Выбрать все</button>
+      <button class="gc-btn sm" data-act="sel-none" ${busy||!selN?'disabled':''}>Снять выбор</button>
+      <select class="gc-sel" id="gcBatchAction" style="width:auto;padding:5px 8px;font-size:13px" ${busy?'disabled':''}>${Object.entries(ACTIONS).map(([k,t])=>`<option value="${k}" ${(S.batchAction||'template')===k?'selected':''}>${t}</option>`).join('')}</select>
+      <button class="gc-btn violet sm" data-act="batch-run" ${busy||!selN?'disabled':''}>✨ Обработать выбранные (${selN})</button>
+      ${resN?`<button class="gc-btn sm" data-act="results">Результаты ИИ (${resN})</button>`:''}
+      ${progress}
+    </div>
+    <div class="gc-photos${cls('images')}" id="gcPhotos" style="border-radius:12px">${tiles}${pend}${add}${sheetTile}</div>
+    ${room()===0&&!S.pending.length?'<div class="hint" style="margin-top:8px;font-size:12px;color:var(--muted)">Добавлено 10 из 10, удалите фото, чтобы загрузить новое.</div>':''}</div>`;
+}
+
+const IMG_TYPES=/^image\/(jpeg|png|webp)$/i;
+async function addFiles(list){
+  const c=S.card;let files=[...list].filter(f=>f&&f.type&&/^image\//i.test(f.type));
+  const bad=files.filter(f=>!IMG_TYPES.test(f.type));files=files.filter(f=>IMG_TYPES.test(f.type));
+  if(bad.length)notice(`Поддерживаются jpg, png и webp — пропущено: ${bad.length}`,'warn');
+  if(!files.length)return;
+  const free=room();
+  if(!free){notice('Добавлено 10 из 10 (с листом «Авторское право»). Удалите фото, чтобы загрузить новое','warn');return}
+  if(files.length>free){notice(`Места осталось на ${free} фото — лишние (${files.length-free}) не добавлены`,'warn');files=files.slice(0,free)}
+  await Promise.all(files.map(f=>queueUpload(f.name,async()=>({data:await resizeToJpeg(f)}))));
+}
+async function addUrl(url){
+  if(!room()){notice('Добавлено 10 из 10 (с листом «Авторское право»). Удалите фото, чтобы загрузить новое','warn');return}
+  await queueUpload('Скачиваем по ссылке…',async()=>({url}));
+}
+// One placeholder tile per upload; the server gets the count of photos shown right now.
+let uploadChain=Promise.resolve();
+function queueUpload(label,prepare){
+  const c=S.card,p={id:Math.random().toString(36).slice(2),label:'Загрузка…'};
+  S.pending.push(p);renderBody();renderBar();
+  const run=async()=>{
+    try{
+      const body=await prepare();
+      const r=body.url?await api('upload-url',{body:{id:c.id,url:body.url,count:c.images.length},label:'Фото по ссылке'}):await api('upload',{body:{id:c.id,data:body.data,count:c.images.length},label:'Загрузка фото'});
+      if(c.images.length<MAX_PHOTOS)c.images.push(r.url);else notice('Добавлено 10 из 10 — фото не добавлено','warn');
+    }catch(e){notice(e.message,'err')}
+    finally{S.pending=S.pending.filter(x=>x!==p);if(S.card===c){renderBody();renderBar()}}
+  };
+  uploadChain=uploadChain.then(run,run);return uploadChain;
+}
+
+function onPaste(e){
+  if(!S.open||S.view!=='card'||S.step!==2||!S.card||document.querySelector('.gc-modal'))return;
+  const a=document.activeElement;if(a&&(a.tagName==='INPUT'||a.tagName==='TEXTAREA'||a.tagName==='SELECT'||a.isContentEditable))return;
+  const cd=e.clipboardData;if(!cd)return;
+  const files=[...(cd.files||[])].filter(f=>/^image\//i.test(f.type));
+  if(!files.length)for(const it of cd.items||[]){if(it.kind==='file'&&/^image\//i.test(it.type)){const f=it.getAsFile();if(f)files.push(f)}}
+  if(files.length){e.preventDefault();addFiles(files);return}
+  const html=cd.getData('text/html')||'';const text=(cd.getData('text/plain')||'').trim();
+  const fromHtml=(html.match(/<img[^>]+src=["']([^"']+)["']/i)||[])[1]||'';
+  const url=[fromHtml,text].find(u=>/^https?:\/\/\S+$/i.test(u||''));
+  if(url){e.preventDefault();addUrl(url)}
+}
+document.addEventListener('paste',onPaste);
+
+// ---------- AI processing (one request per photo, in order) ----------
+function promptModal(title,initial=''){
+  return new Promise(resolve=>{
+    const m=document.createElement('div');m.className='gc-modal';m.innerHTML=`<div class="gc-modal-box"><div class="gc-row"><b style="font-size:18px;margin-right:auto">${esc(title)}</b><button class="gc-btn sm" data-close>✕</button></div>
+      <textarea class="gc-ta" id="gpPrompt" style="min-height:110px" placeholder="Например: товар на деревянном столе в уютной детской комнате, мягкий утренний свет">${esc(initial)}</textarea>
+      <div class="hint" style="font-size:12px;color:var(--muted)">Товар сохраняется без изменений, текста на картинке не будет.</div>
+      <div class="gc-row" style="justify-content:flex-end"><button class="gc-btn" data-close>Отмена</button><button class="gc-btn violet" id="gpOk">✨ Запустить</button></div></div>`;
+    document.body.appendChild(m);const ta=$('#gpPrompt',m);ta.focus();
+    const done=v=>{m.remove();resolve(v)};
+    $('#gpOk',m).onclick=()=>{const v=ta.value.trim();if(v)done(v)};
+    m.addEventListener('click',e=>{if(e.target===m||e.target.closest('[data-close]'))done(null)});
+  });
+}
+
+async function designOne(url,action,prompt){
+  const c=S.card;const idx=c.images.indexOf(url);
+  const r=await api('design',{body:{id:c.id,imageUrl:url,index:idx+1,total:c.images.length,action,prompt:prompt||'',style:S.designStyle||c.designStyle||null},timeout:65000,label:'Обработка фото ИИ'});
+  if(r.design&&r.design.style)S.designStyle=r.design.style;
+  return r.design;
+}
+
+const QUOTA_TEXT='Дневной бесплатный лимит ИИ исчерпан, обновится в 05:00';
+async function runDesign(urls,action){
+  if(S.batch)return;
+  let prompt='';
+  if(action==='custom'){prompt=await promptModal('Свой запрос для ИИ');if(!prompt)return}
+  const list=urls.filter(u=>S.card.images.includes(u));
+  if(!list.length)return;
+  S.photoMenu='';S.batch={action,done:0,total:list.length};
+  const fresh=[];
+  for(const url of list){
+    S.working.add(url);renderBody();
+    try{const d=await designOne(url,action,prompt);const res={key:d.id,srcUrl:url,action,prompt,design:d};S.results.push(res);fresh.push(res)}
+    catch(e){
+      S.working.delete(url);
+      if(e.code==='ai_quota'||/лимит ИИ исчерпан/.test(e.message)){notice(QUOTA_TEXT,'err');S.results.push({key:'q'+Date.now(),srcUrl:url,action,prompt,error:QUOTA_TEXT});break}
+      S.results.push({key:'e'+Math.random(),srcUrl:url,action,prompt,error:e.message});
+    }
+    S.working.delete(url);S.batch.done++;renderBody();
+  }
+  S.batch=null;S.sel.clear();renderBody();renderBar();
+  resultsModal();
+}
+
+function resultsModal(){
+  let m=$('#gcResModal');
+  const list=S.results.filter(r=>!r.closed);
+  if(!list.length){if(m)m.remove();return}
+  if(!m){m=document.createElement('div');m.id='gcResModal';m.className='gc-modal';document.body.appendChild(m);
+    m.addEventListener('click',onResClick);m.addEventListener('click',e=>{if(e.target===m||e.target.closest('[data-close]')){m.remove();renderBody()}})}
+  const pending=list.filter(r=>r.design&&!r.done).length;
+  m.innerHTML=`<div class="gc-modal-box" style="width:min(980px,100%)"><div class="gc-row"><b style="font-size:18px;margin-right:auto">Результаты ИИ: было / стало</b>
+    ${pending?`<button class="gc-btn green sm" data-ract="accept-all">Принять все (${pending})</button>`:''}<button class="gc-btn sm" data-close>Закрыть</button></div>
+    <div class="hint" style="font-size:12px;color:var(--muted)">Оригинал не меняется, пока вы не нажмёте «Принять». Изменения сохраняются в черновик сразу.</div>
+    ${list.map(r=>resultHtml(r)).join('')}</div>`;
+}
+
+function resultHtml(r){
+  const d=r.design,t=d&&d.texts;
+  const after=r.error?`<div class="gc-note err" style="height:100%">${esc(r.error)}</div>`:`<img src="${esc(d.finalUrl)}" alt="">`;
+  const edit=r.editing&&t?`<div style="grid-column:1/-1;display:grid;gap:6px">
+      <div class="gc-grid"><div class="gc-f"><label>Казахский заголовок (сверху)</label><input class="gc-in" data-rf="kz_title" value="${esc(t.kz_title)}"></div><div class="gc-f"><label>Русский заголовок (снизу)</label><input class="gc-in" data-rf="ru_title" value="${esc(t.ru_title)}"></div>
+      <div class="gc-f"><label>Казахские пункты (до 3, по строке)</label><textarea class="gc-ta" style="min-height:80px" data-rf="kz_points">${esc((t.kz_points||[]).join('\n'))}</textarea></div><div class="gc-f"><label>Русские пункты (до 3, по строке)</label><textarea class="gc-ta" style="min-height:80px" data-rf="ru_points">${esc((t.ru_points||[]).join('\n'))}</textarea></div></div>
+      <div class="gc-row"><button class="gc-btn violet sm" data-ract="redraw" data-key="${esc(r.key)}">${r.busy==='redraw'?'<span class="gc-spin"></span>':'🖌'} Перерисовать текст (без ИИ)</button><button class="gc-btn sm" data-ract="edit-cancel" data-key="${esc(r.key)}">Отмена</button></div></div>`:'';
+  const busy=r.busy?'disabled':'';
+  const acts=r.done?`<span class="gc-pill ok">${esc(r.done)}</span>`:`
+      ${d?`<button class="gc-btn green sm" data-ract="accept" data-key="${esc(r.key)}" ${busy}>Принять</button>
+      <button class="gc-btn sm" data-ract="add" data-key="${esc(r.key)}" ${busy||room()===0?'disabled title="Нет места: 10 из 10"':''}>Добавить как новое фото</button>
+      ${t?`<button class="gc-btn sm" data-ract="edit" data-key="${esc(r.key)}" ${busy}>Изменить текст</button>`:''}`:''}
+      <button class="gc-btn sm" data-ract="retry" data-key="${esc(r.key)}" ${busy||S.batch?'disabled':''}>${r.busy==='retry'?'<span class="gc-spin"></span>':'↻'} Повторить</button>
+      <button class="gc-btn sm danger" data-ract="reject" data-key="${esc(r.key)}" ${busy}>Отклонить</button>`;
+  return `<div class="gc-res${r.done?' done':''}"><div><div class="cap">БЫЛО</div><img src="${esc(r.srcUrl)}" alt=""></div><div><div class="cap">СТАЛО · ${esc(ACTIONS[r.action]||'')}</div>${after}</div>
+    ${edit}<div class="acts">${acts}</div></div>`;
+}
+
+async function acceptResult(r,asNew){
+  const c=S.card,url=r.design.finalUrl;
+  const i=c.images.indexOf(r.srcUrl);
+  if(asNew){
+    if(room()===0){notice('Нет места: 10 из 10. Удалите фото или нажмите «Принять» для замены','warn');return false}
+    c.images.splice(i>=0?i+1:c.images.length,0,url);
+  }else if(i>=0){c.images[i]=url;if(S.sel.has(r.srcUrl)){S.sel.delete(r.srcUrl)}}
+  else{if(room()===0){notice('Исходного фото уже нет, а места для нового нет','warn');return false}c.images.push(url)}
+  r.done=asNew?'Добавлено':'Принято';
+  // later results of the same source now point at the accepted photo
+  if(!asNew)S.results.forEach(x=>{if(x!==r&&x.srcUrl===r.srcUrl&&!x.done)x.srcUrl=url});
+  return true;
+}
+
+async function onResClick(e){
+  const t=e.target.closest('[data-ract]');if(!t)return;
+  const act=t.dataset.ract,r=S.results.find(x=>x.key===t.dataset.key);
+  const m=$('#gcResModal');
+  if(act==='accept-all'){let n=0;for(const x of S.results.filter(x=>x.design&&!x.done&&!x.closed))if(await acceptResult(x,false))n++;await save(true);notice(`Принято: ${n}`,'ok');resultsModal();renderBody();return}
+  if(!r)return;
+  if(act==='accept'||act==='add'){if(await acceptResult(r,act==='add')){await save(true);notice(act==='add'?'Фото добавлено':'Фото заменено','ok')}resultsModal();renderBody();return}
+  if(act==='reject'){r.closed=true;resultsModal();renderBody();return}
+  if(act==='edit'){r.editing=true;resultsModal();return}
+  if(act==='edit-cancel'){r.editing=false;resultsModal();return}
+  if(act==='redraw'){
+    const box=t.closest('.gc-res');const val=k=>box.querySelector(`[data-rf="${k}"]`).value;
+    const texts={kz_title:val('kz_title'),ru_title:val('ru_title'),kz_points:val('kz_points').split('\n'),ru_points:val('ru_points').split('\n')};
+    r.busy='redraw';resultsModal();
+    try{const res=await api('design-text',{body:{id:S.card.id,designId:r.design.id,texts},label:'Перерисовка текста'});r.design=res.design;r.editing=false;notice('Текст перерисован без ИИ','ok')}
+    catch(err){notice(err.message,'err')}finally{r.busy='';resultsModal()}
+    return;
+  }
+  if(act==='retry'){
+    if(S.batch)return;
+    if(!S.card.images.includes(r.srcUrl)){notice('Исходного фото уже нет в карточке','warn');return}
+    r.busy='retry';r.error='';S.working.add(r.srcUrl);resultsModal();renderBody();
+    try{r.design=await designOne(r.srcUrl,r.action,r.prompt);r.key=r.design.id;r.editing=false}
+    catch(err){r.error=(err.code==='ai_quota'||/лимит ИИ исчерпан/.test(err.message))?QUOTA_TEXT:err.message;r.design=r.design||null;notice(r.error,'err')}
+    finally{r.busy='';S.working.delete(r.srcUrl);resultsModal();renderBody()}
+  }
+}
+
 function resizeToJpeg(file){
   return new Promise((resolve,reject)=>{
     const img=new Image();const url=URL.createObjectURL(file);
@@ -530,22 +741,14 @@ function resizeToJpeg(file){
   });
 }
 
-async function uploadFiles(files){
-  const c=S.card;S.busy='upload';renderBody();renderBar();
-  try{
-    for(const f of files){
-      if(c.images.length>=9){notice('Добавлено 10 из 10, удалите фото, чтобы загрузить новое','warn');break}
-      const data=await resizeToJpeg(f);
-      const r=await api('upload',{body:{id:c.id,data}});c.images.push(r.url);
-    }
-  }catch(e){notice(e.message,'err')}
-  finally{S.busy='';renderBody();renderBar()}
-}
-
 let dragIdx=-1;
 function bindDnD(){
   const box=$('#gcPhotos');if(!box||box.dataset.dnd)return;box.dataset.dnd='1';
   box.addEventListener('dragstart',e=>{const ph=e.target.closest('.gc-ph');if(!ph||ph.classList.contains('lock')){e.preventDefault();return}dragIdx=Number(ph.dataset.idx);ph.classList.add('drag');e.dataTransfer.effectAllowed='move';try{e.dataTransfer.setData('text/plain',String(dragIdx))}catch{}});
+  const isFiles=e=>dragIdx<0&&e.dataTransfer&&[...(e.dataTransfer.types||[])].some(t=>t==='Files'||t==='text/uri-list');
+  box.addEventListener('dragover',e=>{if(isFiles(e)){e.preventDefault();box.classList.add('drop');return}});
+  box.addEventListener('dragleave',e=>{if(!box.contains(e.relatedTarget))box.classList.remove('drop')});
+  box.addEventListener('drop',e=>{if(dragIdx>=0)return;e.preventDefault();box.classList.remove('drop');const fl=[...(e.dataTransfer.files||[])];if(fl.length){addFiles(fl);return}const u=(e.dataTransfer.getData('text/uri-list')||'').split('\n').find(x=>/^https?:/i.test(x.trim()));if(u)addUrl(u.trim())});
   box.addEventListener('dragover',e=>{const ph=e.target.closest('.gc-ph:not(.lock)');if(!ph||dragIdx<0)return;e.preventDefault();box.querySelectorAll('.over').forEach(x=>x.classList.remove('over'));ph.classList.add('over')});
   box.addEventListener('drop',e=>{const ph=e.target.closest('.gc-ph:not(.lock)');if(!ph||dragIdx<0)return;e.preventDefault();const to=Number(ph.dataset.idx);const arr=S.card.images;const [m]=arr.splice(dragIdx,1);arr.splice(to,0,m);dragIdx=-1;renderBody();renderBar()});
   box.addEventListener('dragend',()=>{dragIdx=-1;box.querySelectorAll('.drag,.over').forEach(x=>x.classList.remove('drag','over'))});
@@ -614,7 +817,13 @@ async function onClick(e){
     case 'save':return save();
     case 'publish':return publish();
     case 'check':return checkStatus(S.card.id);
-    case 'rm-photo':S.card.images.splice(Number(t.dataset.idx),1);renderBody();return renderBar();
+    case 'rm-photo':{const u=S.card.images[Number(t.dataset.idx)];S.card.images.splice(Number(t.dataset.idx),1);S.sel.delete(u);if(S.photoMenu===u)S.photoMenu='';renderBody();return renderBar()}
+    case 'ph-menu':{e.stopPropagation();const u=S.card.images[Number(t.dataset.idx)];S.photoMenu=S.photoMenu===u?'':u;return renderBody()}
+    case 'ph-ai':{const u=S.card.images[Number(t.dataset.idx)];S.photoMenu='';if(u)runDesign([u],t.dataset.action);return}
+    case 'sel-all':S.card.images.forEach(u=>S.sel.add(u));return renderBody();
+    case 'sel-none':S.sel.clear();return renderBody();
+    case 'batch-run':{const sel=S.card.images.filter(u=>S.sel.has(u));return runDesign(sel,($('#gcBatchAction')||{}).value||'template')}
+    case 'results':return resultsModal();
     case 'cat':return chooseCategory(t.dataset.code);
     case 'autofill':return autofill();
     case 'reload-cats':S.catsError='';renderBody();return loadCats();
@@ -651,7 +860,9 @@ function setAttr(t){
 
 function onChange(e){
   const t=e.target;
-  if(t.id==='gcFile'){const files=[...t.files].slice(0,9-S.card.images.length);t.value='';if(files.length)uploadFiles(files);return}
+  if(t.id==='gcFile'){const files=[...t.files];t.value='';if(files.length)addFiles(files);return}
+  if(t.id==='gcBatchAction'){S.batchAction=t.value;return}
+  if(t.dataset.sel!=null){const u=S.card.images[Number(t.dataset.sel)];if(u){if(t.checked)S.sel.add(u);else S.sel.delete(u)}renderBody();return}
   if(t.dataset.attr&&t.tagName==='SELECT'){
     if(t.dataset.multi){if(!t.value)return;const a=S.card.attributes||(S.card.attributes={});const cur=Array.isArray(a[t.dataset.attr])?a[t.dataset.attr]:emptyVal(a[t.dataset.attr])?[]:[a[t.dataset.attr]];if(!cur.includes(t.value))cur.push(t.value);a[t.dataset.attr]=cur;markManual(t.dataset.attr)}
     else setAttr(t);
