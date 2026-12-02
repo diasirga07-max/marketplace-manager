@@ -138,7 +138,7 @@ async function state({ force = false } = {}) {
     settings,
     items,
     counters: counters(items),
-    catalog: { sheet: PRICE_SHEET, rows: catalog.products.length, at: catalog.at, missing: catalog.missing, error: catalog.error || '' },
+    catalog: { sheet: PRICE_SHEET, rows: catalog.products.length, at: catalog.at, missing: catalog.missing, notes: catalog.notes || [], error: catalog.error || '' },
     feed: feed ? { updatedAt: feed.updatedAt, mode: feed.mode, count: Object.keys(feed.prices || {}).length } : null,
     storage: store.storageStatus(),
     proxy: Boolean(String(process.env.KASPI_OFFERS_PROXY_URL || '').trim()),

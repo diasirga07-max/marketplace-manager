@@ -251,6 +251,7 @@ function renderMsg(){
   if(d&&d.catalog&&d.catalog.error)out.push(`<div class="gdm-msg error">«Прайс KASPI» не прочитан: ${esc(d.catalog.error)}</div>`);
   else if(d&&d.catalog&&d.catalog.missing&&d.catalog.missing.length){const names={kaspiUrl:'Ссылка товара КASPI',kaspiCode:'Код товара Kaspi',photo:'_PHOTO_URL_FOR_PRINT',basePrice:'Цена Kaspi округл. до 10',quantity:'Количество',deliveryDays:'Дни доставки',tax:'Налог',commission:'Комиссия Kaspi',pack:'Расходы на упаковку',delivery:'Доставка',ads:'Цена за рекламу',cost:'Цена оптовая',name:'Название'};
     out.push(`<div class="gdm-msg warn">В «Прайс KASPI» не найдены колонки: ${esc(d.catalog.missing.map(k=>names[k]||k).join(', '))}</div>`)}
+  if(d&&d.catalog&&d.catalog.notes&&d.catalog.notes.length)out.push(`<div class="gdm-msg warn">${esc(d.catalog.notes.join(' · '))}</div>`);
   if(d&&d.storage&&d.storage.lastError)out.push(`<div class="gdm-msg warn">Хранилище: ${esc(d.storage.lastError)}</div>`);
   box.innerHTML=out.join('');
 }

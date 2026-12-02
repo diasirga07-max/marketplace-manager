@@ -12,6 +12,7 @@
 const zlib = require('node:zlib');
 const sheets = require('../google-sheets');
 const { resolveColumns } = require('../column-map');
+const { detectSkuColumn } = require('../sales-core');
 const engine = require('./engine');
 const costs = require('./costs');
 
@@ -213,13 +214,24 @@ async function buildFromSheets() {
   const [headerRows, minProfit] = await Promise.all([sheets.getValues(PRICE_SHEET, '1:1'), currentMinProfit()]);
   const headers = (headerRows[0] || []).map((value) => String(value ?? ''));
   const cols = resolveColumns(headers, 'kaspiPrice');
-  if (cols.sku < 0) throw Object.assign(new Error(`В листе «${PRICE_SHEET}» не найден заголовок «Артикул»`), { status: 500 });
+  const notes = [];
+  if (cols.sku < 0) {
+    // Header is missing or damaged (e.g. a stray «ч» in A1): find the column by its content, like
+    // lib/sales-core.js does. Columns already recognised (код Kaspi, цены…) are not candidates.
+    const sample = await sheets.getValues(PRICE_SHEET, '2:201');
+    const index = detectSkuColumn(headers, sample, Object.values(cols).filter((i) => i >= 0));
+    if (index < 0) throw Object.assign(new Error(`В листе «${PRICE_SHEET}» не найден заголовок «Артикул» и нет столбца, похожего на артикулы`), { status: 500 });
+    cols.sku = index;
+    notes.push(`В «${PRICE_SHEET}» нет заголовка «Артикул» — столбец артикула определён по содержимому: ${colLetter(index)} («${headers[index] || 'пусто'}»)`);
+  }
   const fields = Object.keys(cols).filter((field) => cols[field] >= 0);
   // Only the needed columns: much smaller than the whole sheet.
   const ranges = fields.map((field) => { const l = colLetter(cols[field]); return `${l}2:${l}`; });
   const columns = await sheets.batchGetValues(PRICE_SHEET, ranges);
   const parsed = catalogFromColumns(headers, columns, fields, cols);
-  const entry = toEntry(parsed.products, { sheet: PRICE_SHEET, missing: parsed.missing, minProfit });
+  const entry = toEntry(parsed.products, { sheet: PRICE_SHEET, missing: parsed.missing.filter((f) => f !== 'sku'), minProfit });
+  entry.notes = notes;
+  if (notes.length) console.warn(`[DEMPING] ${notes[0]}`);
   STATE.lastBuild = { at: entry.builtAt, ms: Date.now() - started, rows: entry.rows.length };
   return entry;
 }
@@ -297,7 +309,7 @@ function view(entry) {
     products.push(product);
     bySku.set(product.sku, product);
   });
-  const catalog = { at: entry.builtAt, sheet: entry.sheet, missing: entry.missing || [], minProfit: entry.minProfit, products, bySku };
+  const catalog = { at: entry.builtAt, sheet: entry.sheet, missing: entry.missing || [], notes: entry.notes || [], minProfit: entry.minProfit, products, bySku };
   STATE.view = { updatedAt: entry.updatedAt, catalog };
   return catalog;
 }
@@ -312,6 +324,7 @@ function body(entry) {
     sheet: entry.sheet,
     minProfit: entry.minProfit,
     missing: entry.missing || [],
+    notes: entry.notes || [],
     total: entry.rows.length,
     fields: FIELDS,
     rows: entry.rows,

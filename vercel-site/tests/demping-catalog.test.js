@@ -219,3 +219,18 @@ test('фронт: фильтр находит по части артикула �
     assert.equal(rows[0].recommendedMin, json.rows[0][4]);
   } finally { env.restore(); }
 });
+
+test('повреждённый заголовок «Артикул» (например, «ч» в A1): столбец находится по содержимому, а не падает', async () => {
+  const env = setup();
+  try {
+    const rows = Array.from({ length: 12 }, (_, i) => [`WBFIC${String(i + 1).padStart(4, '0')}`, `Книга ${i + 1}`, 1000 + i, 0.03, 0.125, 40, 10, 0, 0.2, 2000 + i * 10, i, 2, `https://kaspi.kz/shop/p/book-${100000000 + i}/`, String(500000000 + i), '']);
+    env.fake.seed(PRICE, [['ч', ...HEADER.slice(1)], ...rows]);
+    const { entry } = await catalog.get({ force: true });
+    assert.equal(entry.rows.length, 12);
+    assert.equal(entry.rows[0][0], 'WBFIC0001');           // артикул из столбца A
+    assert.equal(entry.rows[0][3], '500000000');           // «Код товара Kaspi» не принят за артикул
+    assert.match(entry.notes[0], /определён по содержимому: A \(«ч»\)/);
+    const s = await callCatalog();
+    assert.deepEqual(s.json.notes, entry.notes);
+  } finally { env.restore(); }
+});

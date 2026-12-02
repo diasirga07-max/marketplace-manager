@@ -592,5 +592,6 @@ module.exports = {
   normalizeSku,
   parseMoneyKz,
   resolveCatalogColumns,
+  detectSkuColumn,
   salesRange,
 };
