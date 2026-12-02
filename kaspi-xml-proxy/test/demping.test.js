@@ -267,6 +267,47 @@ test('runDemping: нет DEMPING_FEED_SECRET → фид не запрашива�
   assert.equal(r.xml, XML);
 });
 
+test('runDemping: секрет с переносом строки → error без запроса, значение секрета не попадает в лог', async () => {
+  const bad = 'abcdef0123456789abcdef0123456789\nuser@host';
+  let called = false;
+  const lines = [];
+  const logger = { log: (m) => lines.push(m), warn: (m) => lines.push(m), error: (m) => lines.push(m) };
+  const r = await runDemping(XML, {
+    env: { DEMPING_FEED_URL: base + '/live', DEMPING_FEED_SECRET: bad },
+    fetchImpl: async () => { called = true; throw new Error('must not be called'); },
+    logger,
+  });
+  assert.equal(called, false);
+  assert.equal(r.status, 'error');
+  assert.equal(r.xml, XML);
+  assert.match(r.error, /line breaks/);
+  const all = lines.join('\n') + r.error;
+  assert.ok(!all.includes('abcdef0123456789'), all);
+  assert.ok(!all.includes('user@host'), all);
+});
+
+test('runDemping: пробелы и перенос по краям секрета обрезаются, запрос проходит', async () => {
+  const r = await runDemping(XML, { env: env('/live', `  ${SECRET}\n`), logger: silent });
+  assert.equal(r.status, 'ok');
+  assert.equal(r.applied, 2);
+});
+
+test('runDemping: секрет вычищается из текста любой ошибки', async () => {
+  const secret = 'S3cr3tValue0123456789';
+  const lines = [];
+  const logger = { log: (m) => lines.push(m), warn: (m) => lines.push(m), error: (m) => lines.push(m) };
+  const r = await runDemping(XML, {
+    env: { DEMPING_FEED_URL: 'https://feed.test/x', DEMPING_FEED_SECRET: secret },
+    fetchImpl: async (_url, opts) => { throw new TypeError(`bad header "${opts.headers.Authorization}"`); },
+    logger,
+  });
+  assert.equal(r.status, 'error');
+  assert.equal(r.xml, XML);
+  assert.ok(!r.error.includes(secret), r.error);
+  assert.ok(!lines.join('\n').includes(secret), lines.join('\n'));
+  assert.match(r.error, /Bearer \*\*\*/);
+});
+
 test('runDemping: сетевая ошибка → error, исходный XML', async () => {
   const r = await runDemping(XML, { env: { DEMPING_FEED_URL: 'http://127.0.0.1:1/feed', DEMPING_FEED_SECRET: SECRET }, logger: silent });
   assert.equal(r.status, 'error');

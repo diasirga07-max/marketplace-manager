@@ -164,15 +164,33 @@ export async function fetchDempingFeed({ url, secret, timeoutMs = DEMPING_FEED_T
   }
 }
 
+// Секрет без пробелов по краям; внутри — только видимые ASCII-символы (без пробелов и переносов).
+const SECRET_RE = /^[\x21-\x7E]+$/;
+
+// Убирает секрет из любого текста, который может попасть в лог.
+function redact(text, secrets) {
+  let out = String(text);
+  for (const s of secrets) {
+    if (s && s.length >= 4) out = out.split(s).join('***');
+  }
+  return out;
+}
+
 // Полный цикл: запрос фида → подмена → проверка → лог. Никогда не бросает исключений
 // и при любой проблеме возвращает исходный XML.
 export async function runDemping(xml, { env = process.env, fetchImpl = fetch, logger = console } = {}) {
   let outcome;
+  const rawSecret = String(env.DEMPING_FEED_SECRET ?? '');
+  const secret = rawSecret.trim();
   try {
     const url = env.DEMPING_FEED_URL || DEFAULT_DEMPING_FEED_URL;
-    const secret = env.DEMPING_FEED_SECRET;
     if (!secret) {
       outcome = { xml, status: 'error', applied: 0, skipped: [], notFound: [], error: 'DEMPING_FEED_SECRET is not set' };
+    } else if (!SECRET_RE.test(secret)) {
+      outcome = {
+        xml, status: 'error', applied: 0, skipped: [], notFound: [],
+        error: 'DEMPING_FEED_SECRET contains spaces, line breaks or non-ASCII characters',
+      };
     } else {
       const feed = await fetchDempingFeed({ url, secret, fetchImpl });
       outcome = applyDempingFeed(xml, feed);
@@ -181,6 +199,7 @@ export async function runDemping(xml, { env = process.env, fetchImpl = fetch, lo
     const msg = e?.name === 'TimeoutError' || e?.name === 'AbortError' ? 'feed timeout' : (e?.message || String(e));
     outcome = { xml, status: 'error', applied: 0, skipped: [], notFound: [], error: msg };
   }
+  if (outcome.error) outcome.error = redact(outcome.error, [rawSecret, secret, ...rawSecret.split(/\s+/)]);
 
   try {
     for (const s of outcome.skipped.slice(0, MAX_LOGGED_ITEMS)) {
