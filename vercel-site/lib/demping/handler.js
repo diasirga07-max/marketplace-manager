@@ -6,7 +6,9 @@
 //   op=feed — XML-прокси grants-book-kaspi, Authorization: Bearer <DEMPING_FEED_SECRET>.
 //   GET  op=health
 //   GET  op=state[&force=1]                 товары в демпинге, счётчики, настройки бота
-//   GET  op=search&q=…                      поиск по «Прайс KASPI» для «Добавить товары»
+//   GET  op=catalog[&force=1]               компактный каталог «Прайс KASPI» для окна «Добавить товары» (gzip;
+//                                           общий кэш: память → Runtime Cache → Sheets, см. catalog.js)
+//   GET  op=search&q=…                      поиск по каталогу (совместимость; окно фильтрует в браузере)
 //   POST op=add      {skus:[…]}
 //   POST op=update   {items:[{sku, min?, max?, step?, lower?, raise?, enabled?, minFromRecommended?}]}
 //   POST op=remove   {skus:[…]}
@@ -20,6 +22,7 @@
 const crypto = require('node:crypto');
 const service = require('./service');
 const store = require('./store');
+const catalog = require('./catalog');
 
 function send(res, status, data) {
   res.statusCode = status;
@@ -65,6 +68,26 @@ function feedAccess(req) {
   return ok && given ? { status: 200 } : { status: 401, error: 'Unauthorized' };
 }
 
+// op=catalog: the prepared body (JSON and its gzip) of the current cache version.
+async function sendCatalog(req, res, force) {
+  const started = Date.now();
+  const got = await catalog.get({ force });
+  const body = catalog.body(got.entry);
+  const ms = Date.now() - started;
+  const accept = String((req.headers || {})['accept-encoding'] || (req.headers || {})['Accept-Encoding'] || '');
+  const gzip = /\bgzip\b/i.test(accept);
+  res.statusCode = 200;
+  res.setHeader('Content-Type', 'application/json; charset=utf-8');
+  res.setHeader('Cache-Control', 'no-store, max-age=0');
+  res.setHeader('Vary', 'Accept-Encoding');
+  res.setHeader('X-Demping-Catalog', `${got.source}${got.stale ? '; stale' : ''}`);
+  res.setHeader('X-Demping-Catalog-Age', String(Math.round(got.ageMs / 1000)));
+  res.setHeader('Server-Timing', `catalog;dur=${ms};desc="${got.source}"`);
+  if (gzip) res.setHeader('Content-Encoding', 'gzip');
+  console.log(`[DEMPING] catalog source=${got.source}${got.stale ? ' stale' : ''} ms=${ms} rows=${got.entry.rows.length} bytes=${(gzip ? body.gzip : body.json).length}${gzip ? ' gzip' : ''}`);
+  res.end(gzip ? body.gzip : body.json);
+}
+
 function statusFor(error) {
   const status = Number(error && error.status);
   if ([400, 404, 409, 503].includes(status)) return status;
@@ -94,9 +117,11 @@ async function handler(req, res) {
         feed: process.env.DEMPING_FEED_SECRET ? 'DEMPING_FEED_SECRET задан' : 'нет DEMPING_FEED_SECRET',
         proxy: process.env.KASPI_OFFERS_PROXY_URL ? 'KASPI_OFFERS_PROXY_URL задан' : 'без прокси',
         storage: store.storageStatus(),
+        catalog: catalog.status(),
       });
     }
     if (op === 'state') return send(res, 200, await service.state({ force: q.force === '1' }));
+    if (op === 'catalog') return sendCatalog(req, res, q.force === '1');
     if (op === 'search') return send(res, 200, await service.search(q.q || ''));
     if (op === 'history') return send(res, 200, await service.history({ sku: q.sku, limit: q.limit }));
     if (op === 'probe') return send(res, 200, await service.probe({ sku: q.sku, code: q.code }));

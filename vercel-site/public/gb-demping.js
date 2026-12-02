@@ -499,29 +499,69 @@ function openSettings(){
   $('#gdmSetSave').onclick=async()=>{
     const body={cityId:city.value==='other'?code.value.trim():city.value,merchantId:$('#gdmSetMerchant').value.trim(),minProfit:$('#gdmSetProfit').value.trim()||'0'};
     $('#gdmSetSave').disabled=true;$('#gdmSetErr').textContent='';
-    try{await api('settings',{body});closeModal();toast('Настройки сохранены','ok','Демпинг');await load({silent:true})}
+    try{const r=await api('settings',{body});if(r.settings&&r.settings.minProfit!==catalog.minProfit)catalog.rows=null;closeModal();toast('Настройки сохранены','ok','Демпинг');await load({silent:true})}
     catch(e){$('#gdmSetErr').textContent=e.message}
     finally{const b=$('#gdmSetSave');if(b)b.disabled=false}
   };
 }
 
+// ---------- «Добавить товары»: каталог грузится один раз, поиск — в браузере ----------
+// op=catalog отдаёт компактный каталог из общего серверного кэша (память → Runtime Cache → Sheets).
+// Он живёт в памяти страницы: повторное открытие окна и каждый ввод — без запросов к серверу.
+const ADD_RENDER_LIMIT=200;
+const catalog={rows:null,builtAt:0,minProfit:null,total:0,loading:null};
+function searchNorm(v){return String(v==null?'':v).normalize('NFKC').toLowerCase().replace(/ё/g,'е').replace(/\s+/g,' ').trim()}
+// [[sku,name,basePrice,…]] + fields → objects with a precomputed search key.
+function catalogRows(resp){
+  const f=(resp&&resp.fields)||[];const at=k=>f.indexOf(k);
+  const I={sku:at('sku'),name:at('name'),basePrice:at('basePrice'),kaspiCode:at('kaspiCode'),recommendedMin:at('recommendedMin'),quantity:at('quantity'),deliveryDays:at('deliveryDays'),photo:at('photo'),reason:at('reason')};
+  const v=(r,k)=>I[k]>=0?r[I[k]]:null;
+  return ((resp&&resp.rows)||[]).map(r=>{const o={sku:String(v(r,'sku')??''),name:String(v(r,'name')??''),basePrice:v(r,'basePrice'),kaspiCode:String(v(r,'kaspiCode')??''),recommendedMin:v(r,'recommendedMin'),quantity:v(r,'quantity'),deliveryDays:v(r,'deliveryDays'),photo:String(v(r,'photo')??''),reason:String(v(r,'reason')??'')};o.key=searchNorm(o.sku+' '+o.name);return o});
+}
+// Every word of the query must occur in «артикул + название» (part of an SKU or of a word is enough).
+function filterCatalog(rows,q){const t=searchNorm(q).split(' ').filter(Boolean);if(!t.length)return rows.slice();return rows.filter(r=>t.every(w=>r.key.includes(w)))}
+function loadCatalog(force){
+  if(catalog.rows&&!force)return Promise.resolve(catalog);
+  if(catalog.loading)return catalog.loading;
+  catalog.loading=api('catalog',{params:{force:force?1:''},timeout:120000})
+    .then(r=>{catalog.rows=catalogRows(r);catalog.builtAt=r.builtAt||0;catalog.minProfit=r.minProfit;catalog.total=r.total||catalog.rows.length;return catalog})
+    .finally(()=>{catalog.loading=null});
+  return catalog.loading;
+}
+
 function openAdd(){
-  const pick=new Set();let results=[];let seq=0;
-  const box=modal(`<div class="gdm-dlg-h"><h3>Добавить товары из «Прайс KASPI»</h3><button class="gdm-btn" data-close type="button">Закрыть</button></div>
+  const pick=new Set();let matches=[];
+  const box=modal(`<div class="gdm-dlg-h"><h3>Добавить товары из «Прайс KASPI»</h3><button class="gdm-btn" id="gdmAddReload" type="button" title="Перечитать «Прайс KASPI» из Google Sheets">Обновить список</button><button class="gdm-btn" data-close type="button">Закрыть</button></div>
   <div class="gdm-dlg-b"><input class="gdm-search" id="gdmAddQ" type="search" placeholder="Артикул или название" autocomplete="off" style="width:100%;margin-bottom:8px">
   <p style="margin:0 0 8px;color:var(--muted);font-size:12.5px">Добавятся с рекомендованной мин. ценой, макс. = базовая, шаг 10, Снижение и Поднятие включены, демпинг выключен — включите товар, когда проверите цены.</p>
-  <div id="gdmAddList"><div class="gdm-empty">Начните вводить артикул или название</div></div></div>
+  <div id="gdmAddList"></div></div>
   <div class="gdm-dlg-f"><span id="gdmAddInfo" style="margin-right:auto;color:var(--muted);font-size:12.5px"></span><button class="gdm-btn" id="gdmAddAll" type="button">Выбрать все найденные</button><button class="gdm-btn primary" id="gdmAddGo" type="button" disabled>Добавить выбранные</button></div>`);
-  const q=$('#gdmAddQ'),list=$('#gdmAddList'),go=$('#gdmAddGo'),info=$('#gdmAddInfo');
+  const q=$('#gdmAddQ'),list=$('#gdmAddList'),go=$('#gdmAddGo'),info=$('#gdmAddInfo'),reload=$('#gdmAddReload');
   const sync=()=>{go.disabled=!pick.size;go.textContent=pick.size?`Добавить выбранные (${nf.format(pick.size)})`:'Добавить выбранные'};
+  const inTable=()=>new Set(items().map(i=>i.sku)); // «Уже в демпинге» — по загруженной таблице раздела
+  const eligible=(p,set)=>!p.reason&&!set.has(p.sku);
   const draw=()=>{
-    if(!results.length){list.innerHTML='<div class="gdm-empty">Ничего не найдено</div>';return}
-    list.innerHTML=results.map(p=>`<label class="gdm-pick ${p.eligible?'':'dis'}"><input type="checkbox" data-sku="${esc(p.sku)}" ${pick.has(p.sku)?'checked':''} ${p.eligible?'':'disabled'}>${p.photo?`<img class="gdm-ph" src="${esc(p.photo)}" alt="" loading="lazy" referrerpolicy="no-referrer">`:'<div class="gdm-ph none">📦</div>'}<div style="min-width:0"><div style="font-weight:600;line-height:1.3">${esc(p.name)}</div><div style="color:var(--muted);font-size:12px"><code>${esc(p.sku)}</code>${p.reason?` · <span class="${p.inDemping?'':'gdm-err'}">${esc(p.reason)}</span>`:''}${p.quantity!=null?` · ${nf.format(p.quantity)} шт`:''}</div></div><div class="r">${money(p.basePrice)}<small>базовая</small></div><div class="r rec">${p.recommendedMin!=null?money(p.recommendedMin):'—'}<small>рек. мин.</small></div></label>`).join('');
-    $$('input[type=checkbox]',list).forEach(c=>c.onchange=()=>{if(c.checked)pick.add(c.dataset.sku);else pick.delete(c.dataset.sku);sync()});
+    if(!catalog.rows)return;
+    const set=inTable();
+    matches=filterCatalog(catalog.rows,q.value);
+    const shown=matches.slice(0,ADD_RENDER_LIMIT);
+    info.textContent=`Найдено: ${nf.format(matches.length)}${matches.length>ADD_RENDER_LIMIT?` · показаны первые ${ADD_RENDER_LIMIT}, уточните запрос`:''} · в прайсе ${nf.format(catalog.rows.length)}${catalog.builtAt?` · прайс прочитан ${ago(catalog.builtAt)}`:''}`;
+    if(!shown.length){list.innerHTML='<div class="gdm-empty">Ничего не найдено</div>';return}
+    list.innerHTML=shown.map(p=>{const inD=set.has(p.sku),ok=eligible(p,set),reason=inD?'Уже в демпинге':p.reason;
+      return `<label class="gdm-pick ${ok?'':'dis'}"><input type="checkbox" data-sku="${esc(p.sku)}" ${pick.has(p.sku)?'checked':''} ${ok?'':'disabled'}>${p.photo?`<img class="gdm-ph" src="${esc(p.photo)}" alt="" loading="lazy" referrerpolicy="no-referrer">`:'<div class="gdm-ph none">📦</div>'}<div style="min-width:0"><div style="font-weight:600;line-height:1.3">${esc(p.name)}</div><div style="color:var(--muted);font-size:12px"><code>${esc(p.sku)}</code>${reason?` · <span class="${inD?'':'gdm-err'}">${esc(reason)}</span>`:''}${p.quantity!=null&&p.quantity!==''?` · ${nf.format(p.quantity)} шт`:''}</div></div><div class="r">${money(p.basePrice)}<small>базовая</small></div><div class="r rec">${p.recommendedMin!=null?money(p.recommendedMin):'—'}<small>рек. мин.</small></div></label>`}).join('');
   };
-  const run=async()=>{const my=++seq;info.textContent='Ищу…';try{const r=await api('search',{params:{q:q.value.trim()},timeout:60000});if(my!==seq)return;results=r.items||[];info.textContent=`Найдено: ${nf.format(results.length)}${results.length>=60?'+ (уточните запрос)':''} · в прайсе ${nf.format(r.total||0)}`;draw()}catch(e){if(my===seq){info.textContent='';list.innerHTML=`<div class="gdm-msg error">${esc(e.message)}</div>`}}};
-  let t=null;q.oninput=()=>{clearTimeout(t);t=setTimeout(run,300)};
-  $('#gdmAddAll').onclick=()=>{for(const p of results)if(p.eligible)pick.add(p.sku);draw();sync()};
+  list.addEventListener('change',e=>{const c=e.target;if(!c.dataset||!c.dataset.sku)return;if(c.checked)pick.add(c.dataset.sku);else pick.delete(c.dataset.sku);sync()});
+  let frame=0;q.oninput=()=>{cancelAnimationFrame(frame);frame=requestAnimationFrame(draw)};
+  $('#gdmAddAll').onclick=()=>{const set=inTable();for(const p of matches)if(eligible(p,set))pick.add(p.sku);draw();sync()};
+  const start=async(force)=>{
+    if(!catalog.rows||force){
+      list.innerHTML='<div class="gdm-empty">Загружаю прайс…</div>';info.textContent='';reload.disabled=true;
+      try{await loadCatalog(force)}catch(e){list.innerHTML=`<div class="gdm-msg error">${esc(e.message)}</div>`;return}
+      finally{reload.disabled=false}
+    }
+    draw();
+  };
+  reload.onclick=()=>start(true);
   go.onclick=async()=>{
     go.disabled=true;go.textContent='Добавляю…';
     try{
@@ -533,7 +573,7 @@ function openAdd(){
       closeModal();await load({silent:true});
     }catch(e){toast(e.message,'err','Не добавлено');sync()}
   };
-  setTimeout(()=>q.focus(),50);run();
+  setTimeout(()=>q.focus(),50);start(false);
 }
 
 // ---------- actions ----------
@@ -630,5 +670,5 @@ let tries=0;const boot=setInterval(()=>{if(ensureNav()||++tries>120){clearInterv
 window.addEventListener('keydown',e=>{if(e.key!=='Escape')return;if($('.gdm-menu')){closeMenu();return}if(state.modal){closeModal();return}if(state.open)close()});
 window.addEventListener('resize',()=>{if(state.open)syncHeadHeight()});
 window.addEventListener('beforeunload',e=>{if(state.open&&pendingEdits()){e.preventDefault();e.returnValue=''}});
-window.GBDemping={open,close,reload:()=>load({force:true}),add:openAdd};
+window.GBDemping={open,close,reload:()=>load({force:true}),add:openAdd,__test:{catalogRows,filterCatalog,searchNorm}};
 })();

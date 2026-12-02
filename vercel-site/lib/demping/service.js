@@ -5,15 +5,13 @@
 // результаты/история/настройки бота — GB_Demping (см. store.js).
 // Новая цена уходит в Kaspi через XML-прайс: kaspi-xml-proxy забирает op=feed.
 
-const sheets = require('../google-sheets');
-const { resolveColumns } = require('../column-map');
+const catalogCache = require('./catalog');
 const engine = require('./engine');
 const costs = require('./costs');
 const offers = require('./offers');
 const store = require('./store');
 
-const PRICE_SHEET = process.env.GOOGLE_SHEET_NAME || 'Прайс KASPI';
-const CATALOG_TTL_MS = 5 * 60_000;
+const PRICE_SHEET = catalogCache.PRICE_SHEET;
 // Cron: stop starting new Kaspi requests after this, leaving time to save before the 300 s limit.
 const CRON_DEADLINE_MS = Number(process.env.GB_DEMPING_DEADLINE_MS) || 230_000;
 const MANUAL_DEADLINE_MS = 240_000;
@@ -21,8 +19,6 @@ const MANUAL_MAX = 60;
 const FLUSH_EVERY = 25;
 const FEED_BUDGET_MS = 1500;
 const SEARCH_LIMIT = 60;
-
-const STATE = globalThis.__GB_DEMPING_SERVICE || (globalThis.__GB_DEMPING_SERVICE = { catalog: null, catalogAt: 0, catalogPromise: null });
 
 function httpError(message, status = 400, extra = {}) {
   return Object.assign(new Error(message), { status, ...extra });
@@ -36,80 +32,12 @@ function withTimeout(promise, ms) {
   ]).finally(() => clearTimeout(timer));
 }
 
-// ---------- «Прайс KASPI» (только чтение) ----------
+// ---------- «Прайс KASPI» (только чтение, через общий кэш lib/demping/catalog.js) ----------
 
-// «Код товара Kaspi», а если пусто — число в конце ссылки (…-166628759/).
-function kaspiCodeFrom(codeCell, url) {
-  const direct = String(codeCell ?? '').trim().replace(/\.0+$/, '');
-  if (/^\d{3,15}$/.test(direct)) return direct;
-  const path = String(url || '').trim().split(/[?#]/)[0];
-  const match = path.match(/(\d{3,15})\/?$/);
-  return match ? match[1] : '';
-}
-
-function httpUrl(value) {
-  const text = String(value ?? '').trim();
-  return /^https?:\/\//i.test(text) ? text : '';
-}
-
-function productFrom(raw, row) {
-  const sku = store.cleanSku(raw.sku);
-  const basePrice = engine.toPrice(raw.basePrice);
-  const kaspiUrl = httpUrl(raw.kaspiUrl);
-  const kaspiCode = kaspiCodeFrom(raw.kaspiCode, kaspiUrl);
-  const product = {
-    row,
-    sku,
-    name: engine.cleanText(raw.name),
-    basePrice,
-    quantity: costs.num(raw.quantity),
-    deliveryDays: costs.num(raw.deliveryDays),
-    kaspiUrl,
-    kaspiCode,
-    photo: httpUrl(raw.photo),
-    costs: costs.costsOf(raw),
-  };
-  product.reason = !kaspiCode ? engine.STATUS.noCode : !basePrice ? engine.STATUS.noBase : '';
-  return product;
-}
-
-function catalogFromColumns(headers, columns, fields, cols) {
-  const height = Math.max(0, ...columns.map((c) => c.length));
-  const products = [];
-  const bySku = new Map();
-  for (let i = 0; i < height; i += 1) {
-    const raw = {};
-    fields.forEach((field, j) => { const r = columns[j] && columns[j][i]; raw[field] = r && r.length ? r[0] : ''; });
-    const product = productFrom(raw, i + 2);
-    if (!product.sku || bySku.has(product.sku)) continue;
-    bySku.set(product.sku, product);
-    products.push(product);
-  }
-  return { products, bySku, missing: Object.keys(cols).filter((f) => cols[f] < 0) };
-}
-
+// Products with costs. Served from memory / Runtime Cache; Google Sheets only on a cold cache or force.
 async function loadCatalog({ force = false } = {}) {
-  if (!force && STATE.catalog && Date.now() - STATE.catalogAt < CATALOG_TTL_MS) return STATE.catalog;
-  if (STATE.catalogPromise) return STATE.catalogPromise;
-  STATE.catalogPromise = (async () => {
-    if (!sheets.configured()) throw httpError('GOOGLE_SERVICE_ACCOUNT_JSON не настроен', 503);
-    const headerRows = await sheets.getValues(PRICE_SHEET, '1:1');
-    const headers = (headerRows[0] || []).map((value) => String(value ?? ''));
-    const cols = resolveColumns(headers, 'kaspiPrice');
-    if (cols.sku < 0) throw httpError(`В листе «${PRICE_SHEET}» не найден заголовок «Артикул»`, 500);
-    const fields = Object.keys(cols).filter((field) => cols[field] >= 0);
-    // Only the needed columns: much smaller than the whole sheet.
-    const ranges = fields.map((field) => { const l = store.colLetter(cols[field]); return `${l}2:${l}`; });
-    const columns = await sheets.batchGetValues(PRICE_SHEET, ranges);
-    return { at: Date.now(), sheet: PRICE_SHEET, ...catalogFromColumns(headers, columns, fields, cols) };
-  })();
-  try {
-    STATE.catalog = await STATE.catalogPromise;
-    STATE.catalogAt = Date.now();
-    return STATE.catalog;
-  } finally {
-    STATE.catalogPromise = null;
-  }
+  const { entry } = await catalogCache.get({ force });
+  return catalogCache.view(entry);
 }
 
 // ---------- items for the UI ----------
@@ -225,7 +153,8 @@ function searchKey(value) {
 }
 
 async function search(q, { limit = SEARCH_LIMIT } = {}) {
-  const [catalog, table, settings] = await Promise.all([loadCatalog(), store.readTable(), store.getSettings()]);
+  // Kept for compatibility; the window «Добавить товары» uses op=catalog and filters in the browser.
+  const [catalog, table] = await Promise.all([loadCatalog(), store.readTable()]);
   const inTable = new Set(table.items.map((item) => item.sku));
   const tokens = searchKey(q).split(' ').filter(Boolean);
   const hits = [];
@@ -249,7 +178,7 @@ async function search(q, { limit = SEARCH_LIMIT } = {}) {
       kaspiCode: p.kaspiCode,
       quantity: p.quantity,
       deliveryDays: p.deliveryDays,
-      recommendedMin: costs.recommendedMin(p.costs, settings.minProfit),
+      recommendedMin: costs.recommendedMin(p.costs, catalog.minProfit),
       inDemping: inTable.has(p.sku),
       eligible: !p.reason && !inTable.has(p.sku),
       reason: inTable.has(p.sku) ? 'Уже в демпинге' : p.reason,
@@ -357,7 +286,11 @@ async function removeProducts(skus) {
 }
 
 async function saveSettings(input) {
+  const before = await store.getSettings();
   const settings = await store.saveSettings(input || {});
+  if (settings.minProfit !== before.minProfit) {
+    await catalogCache.setMinProfit(settings.minProfit).catch((e) => console.warn('Demping catalog minProfit', e.message));
+  }
   const feed = await refreshFeed({ settings }).catch((e) => ({ error: e.message }));
   return { ok: true, settings, feed: feed && !feed.error ? { mode: feed.mode, count: Object.keys(feed.prices).length, updatedAt: feed.updatedAt } : null };
 }
@@ -494,13 +427,25 @@ async function checkNow(skus) {
 }
 
 // Vercel Cron every 15 minutes: only enabled products, continues from the cursor.
+async function warmCatalog() {
+  const started = Date.now();
+  try {
+    const entry = await catalogCache.refresh();
+    return { rows: entry.rows.length, ms: Date.now() - started };
+  } catch (error) {
+    console.warn('Demping: каталог не прогрет', error.message);
+    return { error: error.message, ms: Date.now() - started };
+  }
+}
+
 async function cron() {
   const started = Date.now();
-  if (await store.kv.hasLock('check')) return { ok: true, skipped: 'Предыдущая проверка ещё идёт' };
+  const catalog = await warmCatalog(); // op=catalog / state read it from the cache, not from Sheets
+  if (await store.kv.hasLock('check')) return { ok: true, skipped: 'Предыдущая проверка ещё идёт', catalog };
   const settings = await store.getSettings({ fresh: true });
   if (!settings.botEnabled) {
     const feed = await refreshFeed({ settings }).catch(() => null);
-    return { ok: true, skipped: 'Бот выключен', feedMode: feed && feed.mode };
+    return { ok: true, skipped: 'Бот выключен', feedMode: feed && feed.mode, catalog };
   }
   await store.kv.setLock('check', 290_000);
   try {
@@ -508,7 +453,7 @@ async function cron() {
     const enabled = table.items.filter((row) => row.enabled).map((row) => row.sku);
     if (!enabled.length) {
       await refreshFeed({ settings, table }).catch(() => null);
-      return { ok: true, skipped: 'Нет включённых товаров' };
+      return { ok: true, skipped: 'Нет включённых товаров', catalog };
     }
     const cursor = await store.getCursor();
     let start = enabled.indexOf(cursor.lastSku) + 1;
@@ -529,6 +474,7 @@ async function cron() {
       errors: result.errors,
       finishedCycle: finished,
       next: next.next,
+      catalog,
       ms: Date.now() - started,
     };
   } finally {
@@ -615,5 +561,5 @@ module.exports = {
   search,
   state,
   updateProducts,
-  __test: { buildItem, catalogFromColumns, configProblems, counters, defaultsFor, evaluate, kaspiCodeFrom, productFrom, reset: () => { STATE.catalog = null; STATE.catalogAt = 0; } },
+  __test: { buildItem, catalogFromColumns: catalogCache.catalogFromColumns, configProblems, counters, defaultsFor, evaluate, kaspiCodeFrom: catalogCache.kaspiCodeFrom, productFrom: catalogCache.productFrom, reset: () => catalogCache.__test.reset() },
 };
