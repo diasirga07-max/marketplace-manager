@@ -232,6 +232,7 @@ function setup() {
   kvState.index = null;
   kvState.indexAt = 0;
   kvState.functionsPromise = Promise.resolve(null);
+  globalThis.__GB_DEMPING_CATALOG.functionsPromise = Promise.resolve(null);
   const originalFetch = offers.fetchOffers;
   const originalMap = offers.mapLimit;
   const market = new Map();
