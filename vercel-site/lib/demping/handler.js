@@ -19,9 +19,9 @@
 //   GET  op=feed                            {"ok":true,"mode":"live|test|off","updatedAt":"…","prices":{sku:price}}
 
 const crypto = require('node:crypto');
+const offers = require('./offers');
 const service = require('./service');
 const store = require('./store');
-const offers = require('./offers');
 
 function send(res, status, data) {
   res.statusCode = status;
