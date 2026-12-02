@@ -468,12 +468,19 @@ async function openHistory(sku){
   }catch(e){box.querySelector('#gdmHist').innerHTML=`<div class="gdm-msg error">${esc(e.message)}</div>`}
 }
 
+const TRANSPORT_LABEL={relay:'Ретранслятор Apps Script',fetch:'Прямой запрос (fetch)',impit:'Прямой запрос (impit)',proxy:'Прокси KASPI_OFFERS_PROXY_URL',direct:'Прямой запрос'};
+const transportLabel=t=>TRANSPORT_LABEL[t]||(/^wb-proxy#\d+$/.test(t||'')?`Прокси WB ${t.slice(9)}`:String(t||'—'));
 async function openProbe(sku){
-  const box=modal(`<div class="gdm-dlg-h"><h3>Ответ Kaspi · ${esc(sku)}</h3><button class="gdm-btn" data-close type="button">Закрыть</button></div><div class="gdm-dlg-b" id="gdmProbe"><div class="gdm-sk" style="height:120px"></div></div>`);
+  const box=modal(`<div class="gdm-dlg-h"><h3>Ответ Kaspi · ${esc(sku)}</h3><button class="gdm-btn" data-close type="button">Закрыть</button></div><div class="gdm-dlg-b" id="gdmProbe"><div class="gdm-sk" style="height:120px"></div><p style="color:var(--muted);font-size:12.5px">Проверяю все транспорты по очереди…</p></div>`);
   try{
-    const r=await api('probe',{params:{sku},timeout:40000});
+    const r=await api('probe',{params:{sku,transport:'all'},timeout:120000});
     const offersHtml=(r.offers||[]).map(o=>`<tr><td>${esc(o.merchantName)}${o.mine?' <span class="gdm-pill good">мой</span>':''}</td><td>${money(o.price)}</td><td><code>${esc(o.merchantId)}</code></td></tr>`).join('');
-    box.querySelector('#gdmProbe').innerHTML=`<p style="margin:0 0 8px">${r.ok?'<span class="gdm-pill good">OK</span>':'<span class="gdm-pill bad">Ошибка</span>'} HTTP ${esc(r.httpStatus??'—')} · ${esc(r.ms??'—')} мс · транспорт ${esc(r.transport||'')}${r.proxy?' (прокси)':''}${r.region?` · регион ${esc(r.region)}`:''} · город ${esc(r.cityId||'')}</p>${r.error?`<div class="gdm-msg error">${esc(r.error)}</div>`:''}${offersHtml?`<table class="gdm-hist"><thead><tr><th>Продавец</th><th>Цена</th><th>merchantId</th></tr></thead><tbody>${offersHtml}</tbody></table>`:''}<p style="color:var(--muted);font-size:12px;margin:12px 0 4px">Структура ответа</p><div class="gdm-pre">${esc(JSON.stringify({topKeys:r.topKeys,offersCount:r.offersCount,total:r.total,offerKeys:r.offerKeys,bodyStart:r.bodyStart},null,1))}</div>`;
+    const rows=(r.transports||[]).map(t=>`<tr><td>${esc(transportLabel(t.transport))}${t.transport===r.transport?' <span class="gdm-pill info">ответ взят отсюда</span>':''}</td><td>${t.ok?'<span class="gdm-pill good">OK</span>':'<span class="gdm-pill bad">нет</span>'} ${esc(t.httpStatus??'')}</td><td>${esc(t.ms??'—')} мс</td><td>${t.ok?esc(t.offersCount):''}${t.error?`<span class="gdm-err">${esc(t.error)}</span>`:''}</td></tr>`).join('');
+    box.querySelector('#gdmProbe').innerHTML=`<p style="margin:0 0 8px">${r.ok?'<span class="gdm-pill good">OK</span>':'<span class="gdm-pill bad">Kaspi не отдал цены</span>'} Транспорт: <b>${esc(transportLabel(r.transport))}</b> · HTTP ${esc(r.httpStatus??'—')}${r.region?` · регион ${esc(r.region)}`:''} · город ${esc(r.cityId||'')} · ретранслятор: ${esc(r.relay||'—')}</p>
+    ${rows?`<table class="gdm-hist" style="margin-bottom:12px"><thead><tr><th>Транспорт</th><th>Ответ</th><th>Время</th><th>Предложений / ошибка</th></tr></thead><tbody>${rows}</tbody></table>`:''}
+    ${r.error&&!rows?`<div class="gdm-msg error">${esc(r.error)}</div>`:''}
+    ${offersHtml?`<table class="gdm-hist"><thead><tr><th>Продавец</th><th>Цена</th><th>merchantId</th></tr></thead><tbody>${offersHtml}</tbody></table>`:''}
+    <p style="color:var(--muted);font-size:12px;margin:12px 0 4px">Структура ответа</p><div class="gdm-pre">${esc(JSON.stringify({topKeys:r.topKeys,offersCount:r.offersCount,total:r.total,offerKeys:r.offerKeys,bodyStart:r.bodyStart},null,1))}</div>`;
   }catch(e){box.querySelector('#gdmProbe').innerHTML=`<div class="gdm-msg error">${esc(e.message)}</div>`}
 }
 
@@ -490,7 +497,7 @@ function openSettings(){
     <label for="gdmSetProfit">Мин. прибыль, ₸</label><input class="gdm-in" id="gdmSetProfit" inputmode="numeric" value="${esc(s.minProfit??0)}">
     <small>Для рекомендуемой мин. цены: наименьшая цена, кратная 10, с прибылью не ниже этой.</small>
   </div>
-  <p style="color:var(--muted);font-size:12.5px;margin:16px 0 0;line-height:1.6">Фид для XML-прайса: ${d.feed?`режим <b>${esc(d.feed.mode)}</b>, цен ${esc(d.feed.count)}, обновлён ${esc(ago(Date.parse(d.feed.updatedAt)))}`:'ещё не формировался'} · проверка цен: cron каждые 15 минут${d.proxy?' · прокси KASPI_OFFERS_PROXY_URL задан':''}${d.region?` · регион ${esc(d.region)}`:''} · хранилище: лист «${esc(d.storage&&d.storage.sheet||'ДЕМПИНГ')}» и GB_Demping</p>
+  <p style="color:var(--muted);font-size:12.5px;margin:16px 0 0;line-height:1.6">Фид для XML-прайса: ${d.feed?`режим <b>${esc(d.feed.mode)}</b>, цен ${esc(d.feed.count)}, обновлён ${esc(ago(Date.parse(d.feed.updatedAt)))}`:'ещё не формировался'} · проверка цен: cron каждые 15 минут, транспорт: <b>${esc(transportLabel(d.transport))}</b> (ретранслятор Apps Script: ${esc(d.relay||'не настроен')})${d.proxy?' · прокси задан':''}${d.region?` · регион ${esc(d.region)}`:''} · хранилище: лист «${esc(d.storage&&d.storage.sheet||'ДЕМПИНГ')}» и GB_Demping</p>
   </div>
   <div class="gdm-dlg-f"><span class="gdm-err" id="gdmSetErr"></span><button class="gdm-btn" data-close2 type="button">Отмена</button><button class="gdm-btn primary" id="gdmSetSave" type="button">Сохранить</button></div>`,{narrow:true});
   box.querySelector('[data-close2]').onclick=closeModal;

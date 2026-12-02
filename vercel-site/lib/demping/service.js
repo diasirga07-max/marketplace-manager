@@ -213,7 +213,9 @@ async function state({ force = false } = {}) {
     catalog: { sheet: PRICE_SHEET, rows: catalog.products.length, at: catalog.at, missing: catalog.missing, error: catalog.error || '' },
     feed: feed ? { updatedAt: feed.updatedAt, mode: feed.mode, count: Object.keys(feed.prices || {}).length } : null,
     storage: store.storageStatus(),
-    proxy: Boolean(String(process.env.KASPI_OFFERS_PROXY_URL || '').trim()),
+    proxy: Boolean(offers.proxyFromEnv()),
+    relay: offers.relayStatus(),
+    transport: offers.autoTransport(),
     region: process.env.VERCEL_REGION || '',
   };
 }
@@ -446,23 +448,36 @@ async function checkProducts(skus, { source = 'manual', deadline, preload = {} }
   let changed = 0;
   let failed = 0;
   let sinceFlush = 0;
-  await offers.mapLimit(tasks, async (task) => {
-    const prev = results[task.row.sku] || {};
-    let outcome;
-    try {
-      const fetched = await offers.fetchOffers(task.code, { cityId: settings.cityId });
-      outcome = evaluate(task.row, task.product, fetched, prev, settings);
-    } catch (error) {
-      failed += 1;
-      outcome = { result: { ...prev, status: { code: 'kaspiError', text: engine.STATUS.kaspiError }, error: error.message, checkedAt: Date.now(), atMin: false }, history: null };
-    }
-    all[task.row.sku] = pending[task.row.sku] = outcome.result;
-    if (outcome.history) { changed += 1; pendingHistory.push(outcome.history); }
-    processed.add(task.row.sku);
-    sinceFlush += 1;
-    if (sinceFlush >= FLUSH_EVERY) { sinceFlush = 0; await flush(); }
-  }, { shouldStop: () => Date.now() > stopAt });
+  const transports = {};
+  // Several SKUs may share one Kaspi product card: one request per code.
+  const byCode = new Map();
+  for (const task of tasks) byCode.set(task.code, [...(byCode.get(task.code) || []), task]);
+  const fetched = await offers.fetchMany([...byCode.keys()], {
+    cityId: settings.cityId,
+    shouldStop: () => Date.now() > stopAt,
+    onResult: async (code, reply) => {
+      const transport = (reply.ok ? reply.value.transport : reply.error && reply.error.transport) || 'direct';
+      transports[transport] = (transports[transport] || 0) + 1;
+      for (const task of byCode.get(code) || []) {
+        const prev = results[task.row.sku] || {};
+        let outcome;
+        if (reply.ok) {
+          outcome = evaluate(task.row, task.product, reply.value, prev, settings);
+          outcome.result.transport = transport;
+        } else {
+          failed += 1;
+          outcome = { result: { ...prev, status: { code: 'kaspiError', text: engine.STATUS.kaspiError }, error: reply.error.message, transport, checkedAt: Date.now(), atMin: false }, history: null };
+        }
+        all[task.row.sku] = pending[task.row.sku] = outcome.result;
+        if (outcome.history) { changed += 1; pendingHistory.push(outcome.history); }
+        processed.add(task.row.sku);
+        sinceFlush += 1;
+      }
+      if (sinceFlush >= FLUSH_EVERY) { sinceFlush = 0; await flush(); }
+    },
+  });
   await flush();
+  if (fetched.stats.relayError) console.warn(`Demping: ретранслятор — ${fetched.stats.relayError}`);
   try {
     if (Object.keys(all).length) await store.writeResults(all);
   } catch (error) {
@@ -478,6 +493,8 @@ async function checkProducts(skus, { source = 'manual', deadline, preload = {} }
     errors: failed,
     stopped: processed.size < rows.length,
     processed: [...processed],
+    transports,
+    relayError: fetched.stats.relayError || '',
     ms: Date.now() - started,
     results: all,
   };
@@ -576,7 +593,7 @@ async function feed() {
 
 // ---------- диагностика и история ----------
 
-async function probe({ sku, code } = {}) {
+async function probe({ sku, code, transport } = {}) {
   const settings = await store.getSettings();
   let kaspiCode = offers.cleanCode(code);
   let product = null;
@@ -587,7 +604,7 @@ async function probe({ sku, code } = {}) {
     kaspiCode = product.kaspiCode;
   }
   if (!kaspiCode) return { ok: false, error: 'Укажите sku=артикул или code=код товара Kaspi' };
-  const result = await offers.probe(kaspiCode, { cityId: settings.cityId });
+  const result = await offers.probe(kaspiCode, { cityId: settings.cityId, transport: transport || 'auto' });
   if (Array.isArray(result.offers)) result.offers = result.offers.map((o) => ({ ...o, mine: engine.isMine(o, { merchantId: settings.merchantId }) }));
   return { ...result, sku: product ? product.sku : (sku || ''), product: product ? { name: product.name, basePrice: product.basePrice } : null, merchantId: settings.merchantId };
 }
