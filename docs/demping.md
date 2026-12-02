@@ -44,10 +44,20 @@
 `POST https://kaspi.kz/yml/offer-view/offers/{код}` с телом `{"cityId","id","merchantUID":[],"limit":64,"page":0,"sortOption":"PRICE","highRating":null,"searchText":null,"zoneId":["Magnum_ZONE1"],"installationId":"-1"}`. Заголовки: `X-KS-City`, `Referer: https://kaspi.kz/shop/p/-{код}/?c={cityId}`, браузерный User-Agent. Формат ответа: `offers[]` (`merchantId`, `merchantName`, `merchantSku`, `price`), `total`, `offersCount`.
 
 - Город по умолчанию — Астана (`710000000`), Алматы — `750000000`. Меняется в настройках.
-- Не больше 3 запросов параллельно, пауза 300–700 мс, таймаут 10 с.
-- На 403/429/капчу — 2 повтора с паузой. После 403 повторы идут через `impit` с браузерным TLS-отпечатком. Если Kaspi так и не ответил — статус «Kaspi не отдал цены», остальные товары проверяются дальше.
-- `KASPI_OFFERS_PROXY_URL` — прокси для запросов к Kaspi, если из региона fra1 начнут блокировать.
-- Диагностика: `GET /api/demping?op=probe&sku=…` (или `code=…`) показывает HTTP-статус, транспорт и структуру ответа.
+- **С серверов Vercel (AWS) витрина закрыта:** POST → `405 Not Allowed` (nginx), GET страницы → `429`; браузерный TLS-отпечаток (`impit`) не помогает. Поэтому цены идут через ретранслятор.
+
+### Транспорты (`fetchMany` в `offers.js`)
+
+1. **Ретранслятор Google Apps Script** (`kaspi-offers-relay/`, инструкция — `kaspi-offers-relay/README.md`). Используется, если заданы `KASPI_OFFERS_RELAY_URL` и `KASPI_RELAY_SECRET`. Сайт отправляет коды пачками по 20 (`KASPI_RELAY_BATCH`, до 50), скрипт спрашивает Kaspi с IP Google и возвращает `[{code, status, body}]`. Ответ каждого кода проверяется так же, как прямой.
+2. **Прямой запрос** — для кодов, по которым ретранслятор не ответил (недоступен, отклонил секрет, не вернул код): `KASPI_OFFERS_PROXY_URL` (impit через прокси), либо WB-прокси (`WB_PROXY_URL(S)`) при `KASPI_OFFERS_USE_WB_PROXY=1`, иначе `fetch`, а после 403/405 — `impit`. Не больше 3 запросов параллельно, пауза 300–700 мс, таймаут 10 с, 2 повтора.
+
+Если Kaspi не ответил ни одним путём — статус «Kaspi не отдал цены», остальные товары проверяются дальше. Транспорт, которым пришёл ответ, сохраняется в результате товара.
+
+**Диагностика:** `GET /api/demping?op=probe&sku=…` (или `code=…`).
+- `transport=auto` (по умолчанию) — тот транспорт, которым пользуется проверка цен.
+- `transport=all` — по очереди ретранслятор, `fetch`, `impit`, свой прокси и каждый WB-прокси (до трёх).
+- Ответ показывает HTTP-статус и число предложений по каждому транспорту, а также откуда взят результат. В лог пишется строка `[DEMPING] probe code=… mode=all relay=200 fetch=405 …`.
+- В интерфейсе: меню товара → «Ответ Kaspi (диагностика)», проверяются все транспорты.
 
 ## Фид для XML-прокси
 
@@ -72,7 +82,11 @@
 | `CRON_SECRET` | Vercel Cron (`op=cron`) |
 | `GOOGLE_SERVICE_ACCOUNT_JSON` | листы «Прайс KASPI», «ДЕМПИНГ», `GB_Demping` |
 | `GB_ACCESS_CODE` | доступ ко всем операциям, кроме `op=cron` и `op=feed` |
-| `KASPI_OFFERS_PROXY_URL` | необязательно: прокси для витрины Kaspi |
+| `KASPI_OFFERS_RELAY_URL` | URL веб-приложения Apps Script (`…/exec`), Sensitive, Production + Preview |
+| `KASPI_RELAY_SECRET` | секрет ретранслятора, то же значение, что свойство скрипта `RELAY_SECRET`; Sensitive, Production + Preview |
+| `KASPI_RELAY_BATCH` | необязательно: кодов в одном вызове ретранслятора (по умолчанию 20, до 50) |
+| `KASPI_OFFERS_PROXY_URL` | необязательно: прокси для прямых запросов к витрине Kaspi |
+| `KASPI_OFFERS_USE_WB_PROXY` | необязательно: `1` — прямые запросы через `WB_PROXY_URL(S)` синхронизации WB |
 
 ## Проверка после деплоя
 

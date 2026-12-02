@@ -13,11 +13,13 @@
 //   POST op=settings {botEnabled?, mode?: 'test'|'live', cityId?, merchantId?, minProfit?}
 //   POST op=check    {skus:[…]}             «Проверить сейчас» (до 60 товаров за запрос)
 //   GET  op=history[&sku=…]                 история изменений цены
-//   GET  op=probe&sku=…|code=…              диагностика витрины Kaspi: HTTP-статус и структура ответа
+//   GET  op=probe&sku=…|code=…[&transport=auto|all|relay|fetch|impit|proxy|wb-proxy#N]
+//                                           диагностика витрины Kaspi: HTTP-статус, структура ответа и транспорт
 //   GET  op=cron                            Vercel Cron, каждые 15 минут
 //   GET  op=feed                            {"ok":true,"mode":"live|test|off","updatedAt":"…","prices":{sku:price}}
 
 const crypto = require('node:crypto');
+const offers = require('./offers');
 const service = require('./service');
 const store = require('./store');
 
@@ -93,13 +95,15 @@ async function handler(req, res) {
         cron: process.env.CRON_SECRET ? 'CRON_SECRET задан' : 'нет CRON_SECRET',
         feed: process.env.DEMPING_FEED_SECRET ? 'DEMPING_FEED_SECRET задан' : 'нет DEMPING_FEED_SECRET',
         proxy: process.env.KASPI_OFFERS_PROXY_URL ? 'KASPI_OFFERS_PROXY_URL задан' : 'без прокси',
+        relay: offers.relayStatus(),
+        transport: offers.autoTransport(),
         storage: store.storageStatus(),
       });
     }
     if (op === 'state') return send(res, 200, await service.state({ force: q.force === '1' }));
     if (op === 'search') return send(res, 200, await service.search(q.q || ''));
     if (op === 'history') return send(res, 200, await service.history({ sku: q.sku, limit: q.limit }));
-    if (op === 'probe') return send(res, 200, await service.probe({ sku: q.sku, code: q.code }));
+    if (op === 'probe') return send(res, 200, await service.probe({ sku: q.sku, code: q.code, transport: q.transport }));
     const write = { add: 1, update: 1, remove: 1, settings: 1, check: 1 };
     if (write[op]) {
       if (req.method !== 'POST') return send(res, 405, { ok: false, error: 'Используйте POST' });

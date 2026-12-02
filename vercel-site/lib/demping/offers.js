@@ -5,9 +5,13 @@
 // Формат сверен с github.com/nurzhanme/kaspi-offers-py и с живым ответом:
 //   { offers: [{ merchantId, merchantName, merchantSku, price, kaspiDelivery, preorder, … }], total, offersCount }
 // Kaspi может ответить 403/429/капчей — тогда 2 повтора с паузой, затем ошибка «Kaspi не отдал цены».
-// Транспорт: fetch; при 403 — impit (браузерный TLS-отпечаток); если задан
-// KASPI_OFFERS_PROXY_URL — impit через этот прокси (как WB_PROXY_URL у синхронизации WB).
-// Нагрузка: не больше 3 запросов параллельно, пауза 300–700 мс, таймаут 10 с.
+// С серверов Vercel (AWS) витрина закрыта: POST → 405 Not Allowed, GET → 429, и с impit тоже.
+// Транспорты (fetchMany):
+//   1. ретранслятор Google Apps Script (kaspi-offers-relay/Code.gs), если заданы
+//      KASPI_OFFERS_RELAY_URL и KASPI_RELAY_SECRET — коды уходят пачками, с IP Google Kaspi отвечает;
+//   2. если ретранслятор недоступен — прямой запрос: KASPI_OFFERS_PROXY_URL (impit через прокси)
+//      или WB_PROXY_URL(S) при KASPI_OFFERS_USE_WB_PROXY=1, иначе fetch, а после 403/405 — impit.
+// Нагрузка прямых запросов: не больше 3 параллельно, пауза 300–700 мс, таймаут 10 с.
 
 const BASE = 'https://kaspi.kz';
 const DEFAULT_CITY = '710000000'; // Астана; Алматы — 750000000
@@ -18,7 +22,9 @@ const MAX_PAGES = 4;
 const CONCURRENCY = 3;
 const PAUSE_MS = [300, 700];
 const USER_AGENT = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
-const RETRYABLE = new Set([403, 408, 425, 429, 500, 502, 503, 504]);
+const RETRYABLE = new Set([403, 405, 408, 425, 429, 500, 502, 503, 504]);
+const RELAY_TIMEOUT_MS = 60_000;
+const RELAY_BATCH = 20;
 
 const STATE = globalThis.__GB_DEMPING_OFFERS || (globalThis.__GB_DEMPING_OFFERS = { impit: new Map() });
 
@@ -49,7 +55,7 @@ function cleanCity(cityId) {
 function normalizeProxy(value) {
   let s = String(value || '').trim().replace(/^['"]|['"]$/g, '').trim();
   if (!s) return '';
-  s = s.replace(/^KASPI_OFFERS_PROXY_URL\s*=\s*/i, '');
+  s = s.replace(/^[A-Z][A-Z0-9_]*\s*=\s*/, ''); // a whole «KEY=value» line pasted into Vercel
   const four = s.match(/^(?:(https?|socks5h?):\/\/)?([^:\s/@]+):(\d+):([^:\s]+):(.+)$/i);
   if (four) {
     const [, scheme = 'http', host, port, user, pass] = four;
@@ -58,8 +64,21 @@ function normalizeProxy(value) {
   return /^(?:https?|socks5h?):\/\//i.test(s) ? s : `http://${s}`;
 }
 
+function proxyList(value) {
+  return String(value || '').split(/[\n,;]+/).map(normalizeProxy).filter(Boolean);
+}
+
+// Residential proxies of the WB sync (api/wb-sheets-sync-v3.js). For Kaspi they are used only with
+// KASPI_OFFERS_USE_WB_PROXY=1, or explicitly in op=probe (transport=all / wb-proxy#N).
+function wbProxies() {
+  return proxyList(process.env.WB_PROXY_URLS || process.env.WB_PROXY_URL || '');
+}
+
 function proxyFromEnv() {
-  return normalizeProxy(process.env.KASPI_OFFERS_PROXY_URL);
+  const own = normalizeProxy(process.env.KASPI_OFFERS_PROXY_URL);
+  if (own) return own;
+  if (/^(1|true|yes|да)$/i.test(String(process.env.KASPI_OFFERS_USE_WB_PROXY || '').trim())) return wbProxies()[0] || '';
+  return '';
 }
 
 function buildRequest(code, cityId, page = 0) {
@@ -189,7 +208,7 @@ async function requestPage(code, cityId, page, options) {
       attempts.push({ transport, status: reply ? reply.status : (lastError.status || null), error: lastError.message });
       const retryable = ['blocked', 'timeout', 'network'].includes(lastError.kind) || RETRYABLE.has(lastError.status);
       if (!retryable || attempt === retries) break;
-      if (transport === 'fetch' && lastError.kind === 'blocked' && options.allowImpit !== false) transport = 'impit';
+      if (transport === 'fetch' && (lastError.kind === 'blocked' || lastError.status === 405) && options.allowImpit !== false) transport = 'impit';
       await sleepImpl(1000 * (attempt + 1) + Math.floor(Math.random() * 500));
     }
   }
@@ -223,7 +242,8 @@ async function fetchOffers(code, options = {}) {
     total = totalOf(json, offers.length);
     if (list.length < PAGE_LIMIT || offers.length >= total) break;
   }
-  return { code: id, cityId, offers, total: Math.max(total, offers.length), attempts, checkedAt: Date.now() };
+  const last = attempts[attempts.length - 1];
+  return { code: id, cityId, offers, total: Math.max(total, offers.length), attempts, transport: last ? last.transport : settings.transport, checkedAt: Date.now() };
 }
 
 // Runs fn over items with at most `limit` requests in flight and a random pause before each.
@@ -242,37 +262,233 @@ async function mapLimit(items, fn, { limit = CONCURRENCY, pause = PAUSE_MS, slee
   return results;
 }
 
-// Diagnostics for op=probe: HTTP status and the shape of the answer.
+// ---------- ретранслятор Google Apps Script (kaspi-offers-relay/Code.gs) ----------
+
+class RelayError extends Error {
+  constructor(message, { status = 0 } = {}) {
+    super(message);
+    this.name = 'RelayError';
+    this.status = status;
+  }
+}
+
+// { url, secret, batch } when both KASPI_OFFERS_RELAY_URL and KASPI_RELAY_SECRET are set; else null.
+function relayConfig(env = process.env) {
+  const url = String(env.KASPI_OFFERS_RELAY_URL || '').trim().replace(/^['"]|['"]$/g, '').trim();
+  const secret = String(env.KASPI_RELAY_SECRET || '').trim();
+  if (!url || !secret || !/^https:\/\/\S+$/i.test(url)) return null;
+  return { url, secret, batch: Math.max(1, Math.min(50, Number(env.KASPI_RELAY_BATCH) || RELAY_BATCH)) };
+}
+
+function relayStatus(env = process.env) {
+  const url = String(env.KASPI_OFFERS_RELAY_URL || '').trim();
+  const secret = String(env.KASPI_RELAY_SECRET || '').trim();
+  if (!url && !secret) return 'не настроен';
+  if (!url) return 'нет KASPI_OFFERS_RELAY_URL';
+  if (!secret) return 'нет KASPI_RELAY_SECRET';
+  return relayConfig(env) ? 'настроен' : 'KASPI_OFFERS_RELAY_URL должен начинаться с https://';
+}
+
+// POST {secret, codes, cityId} → [{code, status, body}]. Apps Script answers through a 302 to
+// script.googleusercontent.com, which fetch follows. The secret never appears in errors or logs.
+async function relayFetch(codes, cityId, { config = relayConfig(), fetchImpl = fetch, timeoutMs = RELAY_TIMEOUT_MS } = {}) {
+  if (!config) throw new RelayError('Ретранслятор не настроен');
+  const started = Date.now();
+  let response;
+  try {
+    response = await fetchImpl(config.url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ secret: config.secret, codes, cityId }),
+      redirect: 'follow',
+      cache: 'no-store',
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+  } catch (error) {
+    const timeout = error && (error.name === 'TimeoutError' || error.name === 'AbortError');
+    throw new RelayError(timeout ? `Ретранслятор не ответил за ${Math.round(timeoutMs / 1000)} с` : `Ретранслятор: сеть — ${error && error.message ? error.message : error}`);
+  }
+  const text = await response.text();
+  if (!response.ok) throw new RelayError(`Ретранслятор: HTTP ${response.status}`, { status: response.status });
+  let json;
+  try {
+    json = JSON.parse(text);
+  } catch {
+    throw new RelayError(text.trimStart().startsWith('<')
+      ? 'Ретранслятор вернул страницу Google вместо JSON — проверьте, что веб-приложение развёрнуто с доступом «Все» и URL оканчивается на /exec'
+      : 'Ретранслятор вернул не JSON');
+  }
+  if (!json || json.ok !== true || !Array.isArray(json.results)) {
+    const error = json && json.error ? String(json.error).slice(0, 200) : 'неверный ответ';
+    throw new RelayError(error === 'forbidden'
+      ? 'Ретранслятор отклонил секрет: KASPI_RELAY_SECRET не совпадает с RELAY_SECRET в свойствах скрипта'
+      : `Ретранслятор: ${error}`);
+  }
+  return { items: json.results, ms: Date.now() - started };
+}
+
+// One relay item {code, status, body} → Kaspi JSON (same checks as a direct answer).
+function parseRelayItem(item) {
+  const status = Number(item && item.status) || 0;
+  if (!status) {
+    throw new KaspiOffersError(`Kaspi не ответил ретранслятору${item && item.error ? `: ${String(item.error).slice(0, 160)}` : ''}`, { kind: 'network' });
+  }
+  const text = typeof item.body === 'string' ? item.body : item.body == null ? '' : JSON.stringify(item.body);
+  return parse({ status, contentType: /^\s*</.test(text) ? 'text/html' : 'application/json', text });
+}
+
+// Offers of many products: relay first (in batches), then direct requests for the codes the relay
+// could not handle (relay down, wrong secret, missing code). onResult(code, {ok, value|error}) is
+// awaited after every product so the caller can save progress.
+async function fetchMany(codes, options = {}) {
+  const ids = [...new Set((Array.isArray(codes) ? codes : []).map(cleanCode).filter(Boolean))];
+  const cityId = cleanCity(options.cityId);
+  const shouldStop = options.shouldStop || (() => false);
+  const onResult = options.onResult || (async () => {});
+  const relay = options.relay === undefined ? relayConfig() : options.relay;
+  const results = new Map();
+  const stats = { relay: 0, direct: 0, relayFailed: 0, relayError: '' };
+  const done = async (code, result) => { results.set(code, result); await onResult(code, result); };
+  const direct = [];
+  if (relay) {
+    for (let i = 0; i < ids.length; i += relay.batch) {
+      if (shouldStop()) break;
+      const batch = ids.slice(i, i + relay.batch);
+      let items;
+      try {
+        ({ items } = await relayFetch(batch, cityId, { config: relay, fetchImpl: options.relayFetchImpl || options.fetchImpl || fetch }));
+      } catch (error) {
+        stats.relayFailed += batch.length;
+        stats.relayError = error.message;
+        console.warn(`[DEMPING] ${error.message} — ${batch.length} товаров запрашиваю напрямую`);
+        direct.push(...batch);
+        continue;
+      }
+      const byCode = new Map(items.filter((x) => x && x.code != null).map((x) => [String(x.code), x]));
+      for (const code of batch) {
+        const item = byCode.get(code);
+        if (!item) { direct.push(code); continue; }
+        stats.relay += 1;
+        try {
+          const json = parseRelayItem(item);
+          const offers = offersOf(json);
+          await done(code, { ok: true, value: { code, cityId, offers, total: Math.max(totalOf(json, offers.length), offers.length), transport: 'relay', attempts: [{ transport: 'relay', status: item.status }], checkedAt: Date.now() } });
+        } catch (error) {
+          error.transport = 'relay';
+          error.attempts = [{ transport: 'relay', status: item.status || null, error: error.message }];
+          await done(code, { ok: false, error });
+        }
+      }
+    }
+  } else {
+    direct.push(...ids);
+  }
+  if (direct.length && !shouldStop()) {
+    const api = module.exports; // late-bound: tests replace fetchOffers / mapLimit
+    await api.mapLimit(direct, async (code) => {
+      let result;
+      try { result = { ok: true, value: await api.fetchOffers(code, { cityId, fetchImpl: options.fetchImpl }) }; }
+      catch (error) { result = { ok: false, error }; }
+      stats.direct += 1;
+      await done(code, result);
+    }, { shouldStop, sleepImpl: options.sleepImpl, pause: options.pause });
+  }
+  return { results, stats };
+}
+
+// ---------- диагностика op=probe ----------
+
+// Transports op=probe can try: relay, plain fetch, impit, own proxy, each WB proxy (at most 3).
+function availableTransports() {
+  const list = [];
+  if (relayConfig()) list.push('relay');
+  list.push('fetch', 'impit');
+  if (normalizeProxy(process.env.KASPI_OFFERS_PROXY_URL)) list.push('proxy');
+  wbProxies().slice(0, 3).forEach((_, i) => list.push(`wb-proxy#${i + 1}`));
+  return list;
+}
+
+// The transport checks use when nothing fails: relay → proxy → fetch.
+function autoTransport() {
+  if (relayConfig()) return 'relay';
+  return proxyFromEnv() ? 'proxy' : 'fetch';
+}
+
+async function probeOne(id, cityId, transport, options) {
+  const out = { transport, ok: false };
+  const started = Date.now();
+  let reply;
+  try {
+    if (transport === 'relay') {
+      const { items } = await relayFetch([id], cityId, { fetchImpl: options.relayFetchImpl || options.fetchImpl || fetch });
+      const item = items.find((x) => x && String(x.code) === id);
+      if (!item) throw new RelayError('Ретранслятор не вернул ответ по этому коду');
+      const text = typeof item.body === 'string' ? item.body : '';
+      reply = { status: Number(item.status) || 0, contentType: /^\s*</.test(text) ? 'text/html' : 'application/json', text, ms: Date.now() - started };
+      if (!reply.status) throw new KaspiOffersError(`Kaspi не ответил ретранслятору${item.error ? `: ${item.error}` : ''}`, { kind: 'network' });
+    } else {
+      const wb = /^wb-proxy#(\d+)$/.exec(transport);
+      const proxyUrl = wb ? wbProxies()[Number(wb[1]) - 1] : transport === 'proxy' ? normalizeProxy(process.env.KASPI_OFFERS_PROXY_URL) : '';
+      if ((wb || transport === 'proxy') && !proxyUrl) throw new KaspiOffersError('Прокси не задан');
+      reply = await send(buildRequest(id, cityId, 0), {
+        transport: proxyUrl ? 'proxy' : transport, proxyUrl, fetchImpl: options.fetchImpl || fetch, timeoutMs: options.timeoutMs || TIMEOUT_MS,
+      });
+    }
+    Object.assign(out, { httpStatus: reply.status, ms: reply.ms, contentType: reply.contentType, bytes: reply.text.length });
+    out.json = parse(reply);
+    out.ok = true;
+    out.offersCount = offersOf(out.json).length;
+  } catch (error) {
+    out.error = error.message;
+    if (out.ms == null) out.ms = Date.now() - started;
+    if (reply && !out.ok) out.bodyStart = String(reply.text || '').slice(0, 300);
+  }
+  return out;
+}
+
+// op=probe: HTTP status and the shape of the answer, and which transport gave it.
+//   transport=auto — the one checks use (relay if configured); all — every available transport.
 async function probe(code, options = {}) {
   const id = cleanCode(code);
   const cityId = cleanCity(options.cityId);
-  const proxyUrl = options.proxyUrl === undefined ? proxyFromEnv() : normalizeProxy(options.proxyUrl);
-  const transport = options.transport || (proxyUrl ? 'proxy' : 'fetch');
-  const result = { ok: false, code: id, cityId, transport, proxy: Boolean(proxyUrl), region: process.env.VERCEL_REGION || '' };
+  const available = options.transports || availableTransports(); // options.transports: tests only
+  const mode = options.transport || 'auto';
+  const result = {
+    ok: false, code: id, cityId, mode, region: process.env.VERCEL_REGION || '',
+    relay: relayStatus(), proxy: Boolean(proxyFromEnv()), wbProxies: wbProxies().length, available,
+  };
   if (!id) return { ...result, error: 'Нет кода товара Kaspi' };
+  let list;
+  if (mode === 'all') list = available;
+  else if (mode === 'auto') list = [autoTransport()];
+  else if (available.includes(mode)) list = [mode];
+  else return { ...result, error: `Транспорт «${mode}» недоступен. Есть: ${available.join(', ')}` };
   const request = buildRequest(id, cityId, 0);
   result.request = { method: 'POST', url: request.url, headers: { ...request.headers }, body: JSON.parse(request.body) };
-  try {
-    const reply = await send(request, { transport, proxyUrl, fetchImpl: options.fetchImpl || fetch, timeoutMs: options.timeoutMs || TIMEOUT_MS });
-    Object.assign(result, { httpStatus: reply.status, ms: reply.ms, contentType: reply.contentType, bytes: reply.text.length });
-    try {
-      const json = parse(reply);
-      const raw = Array.isArray(json.offers) ? json.offers : [];
-      result.ok = true;
-      result.topKeys = Object.keys(json);
-      result.offersCount = json.offersCount ?? null;
-      result.total = json.total ?? null;
-      result.offerKeys = raw[0] && typeof raw[0] === 'object' ? Object.keys(raw[0]).sort() : [];
-      result.offers = offersOf(json).slice(0, 10).map((offer) => ({
-        merchantId: offer.merchantId, merchantName: offer.merchantName, price: offer.price, merchantSku: offer.merchantSku,
-      }));
-    } catch (error) {
-      result.error = error.message;
-      result.bodyStart = reply.text.slice(0, 300);
-    }
-  } catch (error) {
-    result.error = error.message;
+  const tried = [];
+  for (const transport of list) {
+    if (tried.length) await (options.sleepImpl || sleep)(300);
+    tried.push(await probeOne(id, cityId, transport, options));
   }
+  const main = tried.find((t) => t.ok) || tried[0];
+  result.transports = tried.map(({ json, ...rest }) => rest);
+  result.transport = main.transport;
+  Object.assign(result, { httpStatus: main.httpStatus ?? null, ms: main.ms, contentType: main.contentType || '', bytes: main.bytes || 0 });
+  if (main.ok) {
+    const raw = Array.isArray(main.json.offers) ? main.json.offers : [];
+    result.ok = true;
+    result.topKeys = Object.keys(main.json);
+    result.offersCount = main.json.offersCount ?? null;
+    result.total = main.json.total ?? null;
+    result.offerKeys = raw[0] && typeof raw[0] === 'object' ? Object.keys(raw[0]).sort() : [];
+    result.offers = offersOf(main.json).slice(0, 10).map((offer) => ({
+      merchantId: offer.merchantId, merchantName: offer.merchantName, price: offer.price, merchantSku: offer.merchantSku,
+    }));
+  } else {
+    result.error = main.error;
+    result.bodyStart = main.bodyStart;
+  }
+  console.log(`[DEMPING] probe code=${id} mode=${mode} ${tried.map((t) => `${t.transport}=${t.ok ? t.httpStatus : (t.httpStatus || 'ошибка')}`).join(' ')}`);
   return result;
 }
 
@@ -280,14 +496,24 @@ module.exports = {
   CONCURRENCY,
   DEFAULT_CITY,
   KaspiOffersError,
+  RelayError,
   TIMEOUT_MS,
+  autoTransport,
+  availableTransports,
   buildRequest,
   cleanCity,
   cleanCode,
+  fetchMany,
   fetchOffers,
   mapLimit,
   normalizeOffer,
   normalizeProxy,
   parse,
+  parseRelayItem,
   probe,
+  proxyFromEnv,
+  relayConfig,
+  relayFetch,
+  relayStatus,
+  wbProxies,
 };
