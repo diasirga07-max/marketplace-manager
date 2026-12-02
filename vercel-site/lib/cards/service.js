@@ -6,6 +6,7 @@ const crypto = require('node:crypto');
 const { timed } = require('./steps');
 const mapping = require('./mapping');
 const cr = require('./copyright');
+const DEFAULT_TEMPLATE = require('./design-template');
 
 const STATUSES = ['draft', 'review', 'published', 'error'];
 const MAX_IMAGES = cr.MAX_PHOTOS; // 9 product photos + the copyright sheet = 10
@@ -18,7 +19,7 @@ function bad(message) {
   return err;
 }
 
-function createService({ store, wb, kaspi, ai, images, price, now = () => Date.now() }) {
+function createService({ store, wb, kaspi, ai, images, price, design, now = () => Date.now() }) {
   // ---------- storage ----------
   async function all(fresh = false) {
     const list = await store.getValue('cards', [], { fresh });
@@ -182,24 +183,30 @@ function createService({ store, wb, kaspi, ai, images, price, now = () => Date.n
       copyrightText: String((v && v.copyrightText) || cr.DEFAULT_TEXT),
       copyrightImage: String((v && v.copyrightImage) || ''),
       previousTexts: Array.isArray(v && v.previousTexts) ? v.previousTexts : [],
+      designTemplate: String((v && v.designTemplate) || DEFAULT_TEMPLATE),
     };
   }
 
   function settingsView(settings, origin) {
-    return { copyrightText: settings.copyrightText, copyrightImage: cr.sheetUrl(settings, origin), customImage: Boolean(settings.copyrightImage), defaultText: cr.DEFAULT_TEXT };
+    return {
+      copyrightText: settings.copyrightText, copyrightImage: cr.sheetUrl(settings, origin), customImage: Boolean(settings.copyrightImage), defaultText: cr.DEFAULT_TEXT,
+      designTemplate: settings.designTemplate, defaultTemplate: DEFAULT_TEMPLATE,
+      imageAi: design && design.cfConfigured() ? 'Cloudflare Workers AI' : '',
+    };
   }
 
   async function settings({ origin }) {
     return { settings: settingsView(await getSettings(), origin) };
   }
 
-  async function saveSettings({ copyrightText, resetImage, origin }) {
+  async function saveSettings({ copyrightText, resetImage, designTemplate, resetTemplate, origin }) {
     const cur = await getSettings();
     const text = String(copyrightText == null ? cur.copyrightText : copyrightText).replace(/\r/g, '').trim() || cr.DEFAULT_TEXT;
     const next = {
       copyrightText: text,
       copyrightImage: resetImage ? '' : cur.copyrightImage,
       previousTexts: text !== cur.copyrightText ? [cur.copyrightText, ...cur.previousTexts].filter((t, i, a) => t && a.indexOf(t) === i).slice(0, 10) : cur.previousTexts,
+      designTemplate: resetTemplate ? DEFAULT_TEMPLATE : (String(designTemplate == null ? cur.designTemplate : designTemplate).replace(/\r/g, '').trim() || DEFAULT_TEMPLATE),
     };
     await store.set('settings', next);
     return { settings: settingsView(next, origin) };
@@ -521,15 +528,106 @@ function createService({ store, wb, kaspi, ai, images, price, now = () => Date.n
     return { description: cr.applyBlock(text, st) };
   }
 
-  async function upload({ id, data }) {
+  // The limit is checked against the photo list the user SEES (count from the browser, unsaved
+  // deletions included), not against the saved card: deleting a photo frees a place at once.
+  function checkRoom(count) {
+    const n = Number(count);
+    if (Number.isFinite(n) && n >= MAX_IMAGES) throw bad('Добавлено 10 из 10 (вместе с листом «Авторское право»). Удалите фото, чтобы загрузить новое');
+  }
+
+  async function upload({ id, data, count }) {
     const card = await find(id);
-    if (cr.productPhotos(card.images, await getSettings()).length >= MAX_IMAGES) throw bad('Добавлено 10 из 10, удалите фото, чтобы загрузить новое');
+    checkRoom(count);
     const b64 = String(data || '').replace(/^data:[^,]+,/, '');
     const buf = Buffer.from(b64, 'base64');
     if (!buf.length) throw bad('Пустой файл');
     if (buf.length > 4 * 1024 * 1024) throw bad('Файл больше 4 МБ');
     const url = await timed('Загрузка своего фото', () => images.upload(buf, { folder: card.sourceId || card.id }));
     return { url };
+  }
+
+  // Picture link from the clipboard: downloaded on the server (a browser would hit CORS).
+  async function uploadUrl({ id, url, count }) {
+    const card = await find(id);
+    checkRoom(count);
+    const buf = await timed('Фото по ссылке', () => design.downloadImage(url), { budget: 20000 });
+    const out = await timed('Загрузка своего фото', () => images.upload(buf, { folder: card.sourceId || card.id }));
+    return { url: out };
+  }
+
+  // ---------- AI photo design (Cloudflare Workers AI + text drawn by code) ----------
+  async function sourceImage(url, settings) {
+    const u = String(url || '');
+    if (!u) throw bad('Нет фото');
+    if (u.includes('/cards-copyright.jpg') || (settings.copyrightImage && u === settings.copyrightImage)) throw bad('Лист «Авторское право» не обрабатывается');
+    if (wb.isWbImage(u)) return wb.image(u);
+    return design.downloadImage(u);
+  }
+
+  async function saveDesign(id, record, { setStyle } = {}) {
+    await mutate((list) => {
+      const c = list.find((x) => x.id === id);
+      if (!c) throw bad('Карточка не найдена');
+      const designs = Array.isArray(c.designs) ? c.designs.filter((d) => d.id !== record.id) : [];
+      c.designs = [record, ...designs].slice(0, 60);
+      if (setStyle && record.style && !c.designStyle) c.designStyle = record.style;
+    });
+  }
+
+  // One photo per request (the browser queues several). Nothing on the card changes until
+  // the user presses «Принять» — the result is stored separately in card.designs.
+  async function designPhoto(req, { id, imageUrl, index = 1, total = 1, action = 'template', prompt = '', style = null }) {
+    const card = await find(id);
+    const st = await getSettings();
+    const folder = card.sourceId || card.id;
+    const kind = ['template', 'white', 'custom'].includes(action) ? action : 'template';
+    if (kind === 'custom' && !String(prompt || '').trim()) throw bad('Напишите свой запрос');
+    const src = await timed('Дизайн: исходное фото', () => sourceImage(imageUrl, st), { budget: 15000 });
+    let plan = null;
+    let imagePrompt;
+    if (kind === 'template') {
+      plan = await timed('Дизайн: план текста (AI)', () => design.planDesign(ai, req, { template: st.designTemplate, card, index, total, style: style || card.designStyle || null }), { budget: 28000 });
+      imagePrompt = design.templatePrompt(plan);
+    } else {
+      imagePrompt = kind === 'white' ? design.whitePrompt() : design.customPrompt(prompt);
+    }
+    const generated = await timed('Дизайн: картинка (Cloudflare)', () => design.generateImage({ prompt: imagePrompt, image: src }), { budget: 47000 });
+    const rid = crypto.randomUUID();
+    const bgJpeg = await design.toSquareJpeg(generated);
+    const bgUrl = await images.putJpeg(`cards/${folder}/design-${rid}-bg.jpg`, bgJpeg);
+    let finalUrl = bgUrl;
+    if (plan) {
+      const final = await timed('Дизайн: надписи', () => design.compose(bgJpeg, plan.texts, plan.style), { budget: 10000 });
+      finalUrl = await images.putJpeg(`cards/${folder}/design-${rid}-1.jpg`, final);
+    }
+    const record = {
+      id: rid, action: kind, sourceUrl: String(imageUrl), bgUrl, finalUrl, prompt: kind === 'custom' ? String(prompt).slice(0, 1000) : '',
+      texts: plan ? plan.texts : null, style: plan ? plan.style : null, rev: 1, createdAt: now(),
+    };
+    await saveDesign(id, record, { setStyle: Boolean(plan) });
+    return { design: record };
+  }
+
+  // «Изменить текст»: only the captions are redrawn over the stored AI background — no AI call.
+  async function designText({ id, designId, texts }) {
+    const card = await find(id);
+    const rec = (card.designs || []).find((d) => d.id === designId);
+    if (!rec) throw bad('Результат дизайна не найден');
+    if (!rec.texts) throw bad('У этого результата нет надписей');
+    const clean = (v, n) => String(v == null ? '' : v).replace(/\s+/g, ' ').trim().slice(0, n);
+    const pts = (v) => (Array.isArray(v) ? v : String(v || '').split('\n')).map((x) => clean(x, 48)).filter(Boolean).slice(0, 3);
+    const next = { kz_title: clean(texts && texts.kz_title, 70), kz_points: pts(texts && texts.kz_points), ru_title: clean(texts && texts.ru_title, 70), ru_points: pts(texts && texts.ru_points) };
+    const bg = await timed('Дизайн: фон из хранилища', async () => {
+      const r = await fetch(rec.bgUrl, { signal: AbortSignal.timeout(15000) });
+      if (!r.ok) throw new Error(`фон недоступен (HTTP ${r.status})`);
+      return Buffer.from(await r.arrayBuffer());
+    });
+    const final = await timed('Дизайн: надписи', () => design.compose(bg, next, rec.style || {}), { budget: 10000 });
+    const rev = (rec.rev || 1) + 1;
+    const finalUrl = await images.putJpeg(`cards/${card.sourceId || card.id}/design-${rec.id}-${rev}.jpg`, final);
+    const updated = { ...rec, texts: next, finalUrl, rev, editedAt: now() };
+    await saveDesign(id, updated);
+    return { design: updated };
   }
 
   // ---------- validation & payload ----------
@@ -753,7 +851,7 @@ function createService({ store, wb, kaspi, ai, images, price, now = () => Date.n
   }
 
   return {
-    aiDescription, aiTitle, attributesRu, autoAttributes, autoCategory, autofill, changeCategory, check, saveSettings, settings, settingsImage, view, createFromWb, createManual, cron, duplicate, find, list,
+    aiDescription, aiTitle, attributesRu, designPhoto, designText, uploadUrl, autoAttributes, autoCategory, autofill, changeCategory, check, saveSettings, settings, settingsImage, view, createFromWb, createManual, cron, duplicate, find, list,
     nextSku, priceAdd, pricePreview, publish, remove, save, upload, validate, xmlCheck,
     __test: { interpret, payload },
   };

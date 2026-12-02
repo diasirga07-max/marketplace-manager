@@ -63,4 +63,14 @@ async function upload(buffer, { folder }) {
   return putBlob(`cards/${folder}/u-${hash(jpg)}.jpg`, jpg);
 }
 
-module.exports = { blobConfigured, proxyUrl, publish, toJpeg, upload };
+// Any generated JPG (design results) — same Blob store and format as the other card photos.
+async function putJpeg(pathname, buffer) {
+  if (!blobConfigured()) {
+    const err = new Error('Vercel Blob не подключён к проекту (нет BLOB_READ_WRITE_TOKEN)');
+    err.code = 'not_configured';
+    throw err;
+  }
+  return putBlob(pathname, buffer);
+}
+
+module.exports = { blobConfigured, proxyUrl, publish, putJpeg, toJpeg, upload };

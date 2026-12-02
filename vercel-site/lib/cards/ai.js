@@ -351,6 +351,8 @@ async function translateLabels(req, texts) {
 
 module.exports = {
   aiStatus,
+  chat,
+  extractJson,
   translateLabels,
   cleanDescription,
   cleanTitle,
