@@ -103,6 +103,9 @@ test('browser sales UI uses the active deployment and renders confirmed profit',
     source: '/api/reviews',
     destination: '/api/data?module=reviews',
   }, {
+    source: '/api/demping',
+    destination: '/api/data?module=demping',
+  }, {
     source: '/api/flip/poll-orders',
     destination: '/api/data?module=flip&op=poll',
   }, {

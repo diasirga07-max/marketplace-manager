@@ -188,7 +188,7 @@ html.gbx .warn{color:var(--gb-orange-text)}
 html.gbx .muted{color:var(--gb-text-2)}
 
 /* full-screen module overlays sit to the right of the sidebar */
-html.gbx :is(#gbNewOrders,#gbPre,#gbAccept,#gbWh,#gbChat,#gbConsumables,#gbCalendar,#gbDyn,#gbQualityV2,#gbFlip,#gbReviews,#gbPriceOverlay){
+html.gbx :is(#gbNewOrders,#gbPre,#gbAccept,#gbWh,#gbChat,#gbConsumables,#gbCalendar,#gbDyn,#gbQualityV2,#gbFlip,#gbReviews,#gbPriceOverlay,#gbDemping){
   top:var(--gb-topbar)!important;left:var(--gb-sb)!important;right:0!important;bottom:0!important;
   background:var(--gb-bg)!important;color:var(--gb-text);font-family:var(--gb-font)!important;
   transition:left var(--gb-slow) var(--gb-ease);
