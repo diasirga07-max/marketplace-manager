@@ -17,6 +17,10 @@
       "destination": "/api/data?module=reviews"
     },
     {
+      "source": "/api/demping",
+      "destination": "/api/data?module=demping"
+    },
+    {
       "source": "/api/flip/poll-orders",
       "destination": "/api/data?module=flip&op=poll"
     },
@@ -71,6 +75,10 @@
     },
     {
       "path": "/api/cards?op=cron",
+      "schedule": "*/15 * * * *"
+    },
+    {
+      "path": "/api/data?module=demping&op=cron",
       "schedule": "*/15 * * * *"
     }
   ]

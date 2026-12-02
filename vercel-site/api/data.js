@@ -6,6 +6,7 @@ const quality = require('../lib/quality/handler');
 const consumables = require('../lib/consumables/handler');
 const flip = require('../lib/flip/handler');
 const reviews = require('../lib/reviews/handler');
+const demping = require('../lib/demping/handler');
 const { protect } = require('../lib/access-guard');
 
 // /api/analytics is rewritten here (vercel.json) as module=analytics:
@@ -34,7 +35,13 @@ function isReviews(req) {
   return Boolean(req.query && req.query.module === 'reviews');
 }
 
+// module=demping — раздел «Демпинг» (/api/demping is rewritten here).
+function isDemping(req) {
+  return Boolean(req.query && req.query.module === 'demping');
+}
+
 module.exports = protect((req, res) => {
+  if (isDemping(req)) return demping.handler(req, res);
   if (isReviews(req)) return reviews.handler(req, res);
   if (isFlip(req)) return flip.handler(req, res);
   if (isQuality(req)) return quality.handler(req, res);
@@ -42,6 +49,7 @@ module.exports = protect((req, res) => {
   return isAnalytics(req) ? analytics.handler(req, res) : handler(req, res);
 }, {
   isPublic: (req) => {
+    if (isDemping(req)) return demping.isPublic(req);
     if (isQuality(req)) return quality.isPublic(req);
     if (isConsumables(req)) return consumables.isPublic(req);
     if (isFlip(req)) return flip.isPublic(req);

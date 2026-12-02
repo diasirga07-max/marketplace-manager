@@ -5,7 +5,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 
 const root = path.join(__dirname, '..');
-const dirs = ['api', 'lib', 'lib/analytics', 'lib/quality', 'lib/consumables', 'lib/flip', 'lib/reviews', 'lib/cards', 'public', 'scripts'];
+const dirs = ['api', 'lib', 'lib/analytics', 'lib/quality', 'lib/consumables', 'lib/flip', 'lib/reviews', 'lib/cards', 'lib/demping', 'public', 'scripts'];
 // Files temporarily excluded from the check (none at the moment).
 const KNOWN_BROKEN = new Set([]);
 let count = 0;
@@ -22,7 +22,7 @@ for (const dir of dirs) {
 }
 // Team «Dias» is on Vercel Pro: the Hobby limit of 12 functions no longer applies.
 const functionCount = fs.readdirSync(path.join(root, 'api')).filter((f) => f.endsWith('.js')).length;
-for (const dir of ['api', 'lib/analytics', 'lib/quality', 'lib/consumables', 'lib/flip', 'lib/reviews', 'lib/cards']) {
+for (const dir of ['api', 'lib/analytics', 'lib/quality', 'lib/consumables', 'lib/flip', 'lib/reviews', 'lib/cards', 'lib/demping']) {
   for (const file of fs.readdirSync(path.join(root, dir)).filter((f) => f.endsWith('.js') && !KNOWN_BROKEN.has(`${dir}/${f}`))) {
     require(path.join(root, dir, file));
   }

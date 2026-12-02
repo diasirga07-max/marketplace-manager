@@ -119,14 +119,18 @@ async function sheetTitles(force = false) {
   return STATE.sheetTitles;
 }
 
-async function ensureSheet(title, header) {
+// Creates the tab if it does not exist. Service tabs are hidden by default;
+// pass { hidden: false } for a tab people work with (e.g. «ДЕМПИНГ»).
+async function ensureSheet(title, header, { hidden = true, frozenRows = 0 } = {}) {
   const titles = await sheetTitles();
   if (titles.has(title)) return false;
   try {
+    const properties = { title, hidden: Boolean(hidden) };
+    if (frozenRows > 0) properties.gridProperties = { frozenRowCount: frozenRows };
     await request(':batchUpdate', {
       method: 'POST',
       label: 'Google Sheets addSheet',
-      body: { requests: [{ addSheet: { properties: { title, hidden: true } } }] },
+      body: { requests: [{ addSheet: { properties } }] },
     });
   } catch (error) {
     // Another instance may have created it concurrently.
@@ -163,6 +167,20 @@ async function putValues(sheet, range, values) {
   });
 }
 
+// Several ranges of one tab in a single request: data = [{ range: 'C5', values: [[1200]] }, …].
+async function batchPutValues(sheet, data) {
+  const list = (Array.isArray(data) ? data : []).filter((item) => item && item.range);
+  if (!list.length) return {};
+  return request('/values:batchUpdate', {
+    method: 'POST',
+    label: 'Google Sheets batchUpdate values',
+    body: {
+      valueInputOption: 'RAW',
+      data: list.map((item) => ({ range: a1(sheet, item.range), majorDimension: 'ROWS', values: item.values })),
+    },
+  });
+}
+
 async function clearValues(sheet, range = 'A2:Z') {
   return request(`/values/${encodeURIComponent(a1(sheet, range))}:clear`, {
     method: 'POST',
@@ -187,6 +205,7 @@ module.exports = {
   batchUpdate,
   sheetId,
   batchGetValues,
+  batchPutValues,
   clearValues,
   configured,
   ensureSheet,
