@@ -5,12 +5,19 @@
  * С серверов Google ответ приходит, поэтому сайт отправляет сюда пачку кодов товаров,
  * а скрипт сам спрашивает Kaspi и возвращает ответы как есть.
  *
- * Запрос (POST, JSON):  {"secret":"…","codes":["166628759", …],"cityId":"710000000"}
- * Ответ:                {"ok":true,"cityId":"…","ms":1234,"results":[{"code":"…","status":200,"body":"…"}]}
+ * Запрос (POST, JSON):  {"secret":"…","codes":["166628759", …],"cityId":"710000000","budgetMs":80000}
+ * Ответ:                {"ok":true,"cityId":"…","ms":1234,"results":[{"code":"…","status":200,"ms":255,"body":"…"}]}
+ *                       ms у кода — сколько он занял (с паузой и повтором после 429);
+ *                       retried:true, firstStatus:429 — был повтор; skipped:true — не успели запросить.
  * Ошибка:               {"ok":false,"error":"forbidden"}  (веб-приложение всегда отвечает HTTP 200)
  *
- * Скорость: таймаут UrlFetchApp задать нельзя, поэтому сайт присылает по 5 кодов (3 таких запроса
- * параллельно, ждёт каждый до 25 с), а скрипт делает один fetchAll на 5 кодов без пауз.
+ * Скорость: несколько запросов разом (fetchAll) Kaspi обслуживает по 40–60 с на 5 кодов, а один
+ * запрос — за доли секунды. Поэтому коды запрашиваются по одному, с паузой 200 мс между ними.
+ * Ответ 429 (слишком часто) — пауза 2 с и один повтор. Каждый запрос пишется в журнал:
+ * console.log(код, HTTP-статус, мс) — «Выполнения» → строка запуска.
+ * Таймаут UrlFetchApp задать нельзя, поэтому сайт присылает budgetMs (на 10 с меньше своего
+ * таймаута): когда время выходит, оставшиеся коды не запрашиваются и возвращаются со skipped:true —
+ * сайт получает то, что успели, а не обрывает запрос целиком.
  *
  * Проверка без сайта: выберите функцию testOneCode вверху редактора и нажмите «Выполнить» —
  * в журнале будет время и ответ Kaspi по коду 166628759.
@@ -18,10 +25,13 @@
  * Ключ задаётся константой в secretMatches (внизу файла) — то же значение, что KASPI_RELAY_SECRET в Vercel.
  */
 
-const MAX_CODES = 50;   // кодов в одном запросе от сайта (сайт присылает по 5)
-const CHUNK = 5;        // кодов в одном fetchAll; 5 кодов от сайта — ровно один fetchAll, без пауз
-const DEFAULT_CITY = '710000000'; // Астана; Алматы — 750000000
-const TEST_CODE = '166628759';    // для testOneCode
+const MAX_CODES = 50;              // кодов в одном запросе от сайта (сайт присылает по 5)
+const PAUSE_MS = 200;              // пауза между запросами к Kaspi
+const RETRY_429_MS = 2000;         // после ответа 429 — пауза и один повтор
+const DEFAULT_BUDGET_MS = 75000;   // если сайт не прислал budgetMs
+const MAX_BUDGET_MS = 300000;      // Apps Script обрывает выполнение через 6 минут
+const DEFAULT_CITY = '710000000';  // Астана; Алматы — 750000000
+const TEST_CODE = '166628759';     // для testOneCode
 const USER_AGENT = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
 
 function doPost(e) {
@@ -41,65 +51,87 @@ function doPost(e) {
   if (!codes.length) return reply({ ok: false, error: 'no codes' });
   if (codes.length > MAX_CODES) return reply({ ok: false, error: `too many codes (max ${MAX_CODES})` });
 
-  let results = [];
-  for (let i = 0; i < codes.length; i += CHUNK) {
-    results = results.concat(fetchChunk(codes.slice(i, i + CHUNK), cityId));
+  const deadline = started + budgetOf(input.budgetMs);
+  const results = [];
+  for (let i = 0; i < codes.length; i += 1) {
+    if (i > 0) {
+      if (Date.now() + PAUSE_MS >= deadline) {
+        // Время вышло: остальные коды не запрашиваем, сайт решит, что с ними делать.
+        const left = codes.slice(i);
+        console.log(`не успели: ${left.length} кодов (${left.join(', ')})`);
+        left.forEach((code) => results.push({ code, status: 0, ms: 0, body: '', skipped: true, error: `не успел за ${Math.round((deadline - started) / 1000)} с` }));
+        break;
+      }
+      Utilities.sleep(PAUSE_MS);
+    }
+    results.push(fetchCode(codes[i], cityId, deadline));
   }
   return reply({ ok: true, cityId, ms: Date.now() - started, results });
+}
+
+// Один код: запрос, при 429 — пауза 2 с и один повтор (если успеваем).
+function fetchCode(code, cityId, deadline) {
+  const started = Date.now();
+  let res = fetchOnce(code, cityId);
+  console.log(code, res.status, res.ms);
+  let retried = false;
+  if (res.status === 429 && Date.now() + RETRY_429_MS < deadline) {
+    Utilities.sleep(RETRY_429_MS);
+    res = fetchOnce(code, cityId);
+    console.log(code, res.status, res.ms, 'повтор после 429');
+    retried = true;
+  }
+  const item = { code, status: res.status, ms: Date.now() - started, body: res.body };
+  if (retried) {
+    item.retried = true;
+    item.firstStatus = 429;
+  }
+  if (res.error) item.error = res.error;
+  return item;
+}
+
+function fetchOnce(code, cityId) {
+  const req = kaspiRequest(code, cityId);
+  const started = Date.now();
+  try {
+    const response = UrlFetchApp.fetch(req.url, req);
+    return { status: response.getResponseCode(), body: response.getContentText(), ms: Date.now() - started };
+  } catch (err) {
+    return { status: 0, body: '', ms: Date.now() - started, error: String((err && err.message) || err).slice(0, 200) };
+  }
+}
+
+function budgetOf(value) {
+  const ms = Math.floor(Number(value));
+  return ms > 0 ? Math.min(MAX_BUDGET_MS, Math.max(1000, ms)) : DEFAULT_BUDGET_MS;
 }
 
 // Запуск из редактора: выберите testOneCode → «Выполнить», результат — в «Журнале выполнения».
 // Показывает, сколько Kaspi отвечает серверам Google и что именно отвечает. Секрет не нужен.
 function testOneCode() {
   const code = TEST_CODE;
-  const req = kaspiRequest(code, DEFAULT_CITY);
-  const started = Date.now();
-  let status = 0;
-  let text = '';
-  try {
-    const response = UrlFetchApp.fetch(req.url, req);
-    status = response.getResponseCode();
-    text = response.getContentText();
-  } catch (err) {
-    Logger.log(`Kaspi ${code}: ошибка сети за ${Date.now() - started} мс — ${(err && err.message) || err}`);
-    return;
+  const res = fetchOnce(code, DEFAULT_CITY);
+  if (res.error) {
+    Logger.log(`Kaspi ${code}: ошибка сети за ${res.ms} мс — ${res.error}`);
+    return { code, status: 0, ms: res.ms };
   }
-  const ms = Date.now() - started;
   let summary;
   try {
-    const json = JSON.parse(text);
+    const json = JSON.parse(res.body);
     const offers = Array.isArray(json.offers) ? json.offers : [];
     const total = json.total != null ? json.total : json.offersCount != null ? json.offersCount : offers.length;
     summary = `предложений в ответе: ${offers.length}, продавцов всего: ${total}`
       + (offers.length ? `; 1 место: ${offers[0].merchantName} — ${offers[0].price} ₸` : '');
   } catch (err) {
-    summary = `ответ не JSON: ${text.slice(0, 200).replace(/\s+/g, ' ')}`;
+    summary = `ответ не JSON: ${res.body.slice(0, 200).replace(/\s+/g, ' ')}`;
   }
-  Logger.log(`Kaspi ${code}: HTTP ${status} за ${ms} мс; ${summary}`);
-  return { code, status, ms };
+  Logger.log(`Kaspi ${code}: HTTP ${res.status} за ${res.ms} мс; ${summary}`);
+  return { code, status: res.status, ms: res.ms };
 }
 
 // Проверка, что веб-приложение развёрнуто и доступно (без секрета ничего не делает).
 function doGet() {
   return reply({ ok: true, service: 'grants-book-kaspi-offers-relay' });
-}
-
-function fetchChunk(codes, cityId) {
-  try {
-    return UrlFetchApp.fetchAll(codes.map((code) => kaspiRequest(code, cityId)))
-      .map((response, i) => ({ code: codes[i], status: response.getResponseCode(), body: response.getContentText() }));
-  } catch (err) {
-    // Сбой сети на одном запросе роняет весь fetchAll — тогда по одному.
-    return codes.map((code) => {
-      try {
-        const req = kaspiRequest(code, cityId);
-        const response = UrlFetchApp.fetch(req.url, req);
-        return { code, status: response.getResponseCode(), body: response.getContentText() };
-      } catch (e2) {
-        return { code, status: 0, body: '', error: String((e2 && e2.message) || e2).slice(0, 200) };
-      }
-    });
-  }
 }
 
 // Тот же запрос, что делает сайт (vercel-site/lib/demping/offers.js).

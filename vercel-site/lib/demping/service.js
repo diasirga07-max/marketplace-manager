@@ -13,7 +13,7 @@ const store = require('./store');
 
 const PRICE_SHEET = catalogCache.PRICE_SHEET;
 // Cron: stop starting new Kaspi requests after this, leaving time to save before the 300 s limit.
-const CRON_DEADLINE_MS = Number(process.env.GB_DEMPING_DEADLINE_MS) || 230_000;
+const cronDeadlineMs = () => Number(process.env.GB_DEMPING_DEADLINE_MS) || 230_000; // read per run (tests shorten it)
 const MANUAL_DEADLINE_MS = 240_000;
 const MANUAL_MAX = 60;
 const FLUSH_EVERY = 25;
@@ -402,6 +402,7 @@ async function checkProducts(skus, { source = 'manual', deadline, preload = {} }
   for (const task of tasks) byCode.set(task.code, [...(byCode.get(task.code) || []), task]);
   const fetched = await offers.fetchMany([...byCode.keys()], {
     cityId: settings.cityId,
+    deadline: stopAt, // relay batches that would not finish by then are left for the next run
     shouldStop: () => Date.now() > stopAt,
     onResult: async (code, reply) => {
       const transport = (reply.ok ? reply.value.transport : reply.error && reply.error.transport) || 'direct';
@@ -433,6 +434,12 @@ async function checkProducts(skus, { source = 'manual', deadline, preload = {} }
     const list = unchanged.slice(0, 30).join(', ') + (unchanged.length > 30 ? ` и ещё ${unchanged.length - 30}` : '');
     console.warn(`[DEMPING] цена не изменена у ${unchanged.length} товаров: ${list}`);
   }
+  const deferred = rows.length - processed.size; // not checked: the run's time ran out, nothing was changed
+  if (deferred > 0) {
+    console.warn(source === 'cron'
+      ? `[DEMPING] не успели до конца запуска: ${deferred} товаров — следующий запуск продолжит с них по курсору`
+      : `[DEMPING] не успели проверить ${deferred} товаров — не хватило времени запроса, их данные не менялись`);
+  }
   try {
     if (Object.keys(all).length) await store.writeResults(all);
   } catch (error) {
@@ -451,13 +458,14 @@ async function checkProducts(skus, { source = 'manual', deadline, preload = {} }
     transports,
     relayError: fetched.stats.relayError || '',
     relayTimedOut: fetched.stats.relayTimedOut || 0,
+    deferred,
     ms: Date.now() - started,
     results: all,
   };
 }
 
 async function checkNow(skus) {
-  await store.kv.setLock('check', 120_000); // the cron skips its run while a manual check is going
+  await store.kv.setLock('check', 290_000); // the cron skips its run while a manual check is going (released in finally)
   try {
     const result = await checkProducts(skus, { source: 'manual' });
     return { ...result, ...(await state()) };
@@ -499,7 +507,7 @@ async function cron() {
     let start = enabled.indexOf(cursor.lastSku) + 1;
     if (start <= 0 || start >= enabled.length) start = Number(cursor.next) > 0 && Number(cursor.next) < enabled.length ? Number(cursor.next) : 0;
     const batch = enabled.slice(start);
-    const result = await checkProducts(batch, { source: 'cron', deadline: started + CRON_DEADLINE_MS, preload: { settings, table } });
+    const result = await checkProducts(batch, { source: 'cron', deadline: started + cronDeadlineMs(), preload: { settings, table } });
     const firstPending = batch.findIndex((sku) => !result.processed.includes(sku));
     const finished = firstPending < 0;
     const lastDone = finished ? batch[batch.length - 1] : batch[firstPending - 1];
@@ -512,6 +520,7 @@ async function cron() {
       checked: result.checked,
       changed: result.changed,
       errors: result.errors,
+      deferred: result.deferred,
       finishedCycle: finished,
       next: next.next,
       catalog,
