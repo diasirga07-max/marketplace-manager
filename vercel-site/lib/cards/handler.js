@@ -24,7 +24,10 @@
 //   GET  op=price-preview&id=&wholesale=
 //   POST op=price-add {id, wholesale}  row in «Прайс KASPI» (only after explicit confirmation in the UI)
 //   POST op=xml-check {id}
+//   GET  op=flip-probe-catalog        read-only Flip catalog endpoint discovery
 //   GET  op=cron                       Vercel Cron every 15 min → status of every «На проверке Kaspi» card
+//   GET  op=flip-data / POST op=flip-create-drafts|flip-save-draft|flip-save-settings|flip-delete-draft
+//   GET  op=flip-probe-catalog        read-only Flip catalog endpoint discovery
 
 const crypto = require('node:crypto');
 const store = require('./blob-store');
@@ -36,6 +39,7 @@ const price = require('./price');
 const design = require('./design');
 const { createService } = require('./service');
 const { timed } = require('./steps');
+const flipProbe = require('../flip/probe');
 
 const service = createService({ store, wb, kaspi, ai, images, price, design });
 
@@ -71,7 +75,7 @@ function origin(req) {
   return `${proto}://${host}`;
 }
 
-const POST_OPS = new Set(['upload-url', 'design', 'design-text', 'parse', 'auto-category', 'auto-attributes', 'save-settings', 'settings-image', 'change-category', 'manual', 'save', 'autofill', 'ai-title', 'ai-description', 'upload', 'validate', 'publish', 'check', 'duplicate', 'delete', 'price-add', 'xml-check']);
+const POST_OPS = new Set(['upload-url', 'design', 'design-text', 'parse', 'auto-category', 'auto-attributes', 'save-settings', 'settings-image', 'change-category', 'manual', 'save', 'autofill', 'ai-title', 'ai-description', 'upload', 'validate', 'publish', 'check', 'duplicate', 'delete', 'price-add', 'xml-check', 'flip-create-drafts', 'flip-save-draft', 'flip-save-settings', 'flip-delete-draft']);
 
 function statusFor(error) {
   if (error && error.code === 'ai_quota') return 429;
@@ -172,6 +176,15 @@ async function handler(req, res) {
       case 'price-preview': return send(res, 200, { ok: true, ...(await service.pricePreview({ id: String(q.id || ''), wholesale: q.wholesale })) });
       case 'price-add': return send(res, 200, { ok: true, ...(await service.priceAdd(b)) });
       case 'xml-check': return send(res, 200, { ok: true, ...(await service.xmlCheck(b)) });
+      case 'flip-data': return send(res, 200, { ok: true, ...(await service.flipData()) });
+      case 'flip-create-drafts': return send(res, 200, { ok: true, ...(await service.flipCreateDrafts(b)) });
+      case 'flip-save-draft': return send(res, 200, { ok: true, ...(await service.flipSaveDraft(b)) });
+      case 'flip-save-settings': return send(res, 200, { ok: true, ...(await service.flipSaveSettings(b)) });
+      case 'flip-delete-draft': return send(res, 200, { ok: true, ...(await service.flipDeleteDraft(b)) });
+      case 'flip-probe-catalog': {
+        if (req.method !== 'GET') { res.setHeader('Allow', 'GET'); return send(res, 405, { ok: false, error: 'Нужен GET' }); }
+        return send(res, 200, await flipProbe.probeCatalog());
+      }
       default: return send(res, 400, { ok: false, error: `Неизвестная операция ${op}` });
     }
   } catch (error) {

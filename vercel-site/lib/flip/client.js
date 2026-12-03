@@ -66,7 +66,7 @@ function statusMessage(status) {
 }
 
 // Low-level GET. Returns parsed JSON or throws FlipError with a Russian message.
-async function request(path, params = {}, { retries = 2, fetchImpl = fetch } = {}) {
+async function request(path, params = {}, { retries = 2, timeoutMs = TIMEOUT_MS, fetchImpl = fetch, allowBodyErrors = false, returnResponse = false, method = 'GET', jsonBody } = {}) {
   const key = apiKey();
   if (!key) throw new FlipError('FLIP_API_KEY не настроен в Vercel', { code: 'not_configured' });
   const url = new URL(baseUrl() + path);
@@ -75,14 +75,20 @@ async function request(path, params = {}, { retries = 2, fetchImpl = fetch } = {
   let lastError = null;
   for (let attempt = 0; attempt <= retries; attempt += 1) {
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), TIMEOUT_MS);
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
     try {
-      const response = await fetchImpl(url, {
-        method: 'GET',
-        headers: { Authorization: key, Accept: 'application/json' },
+      const headers = { Authorization: key, Accept: 'application/json' };
+      const init = {
+        method,
+        headers,
         signal: controller.signal,
         cache: 'no-store',
-      });
+      };
+      if (method !== 'GET') {
+        headers['Content-Type'] = 'application/json';
+        init.body = JSON.stringify(jsonBody === undefined ? params : jsonBody);
+      }
+      const response = await fetchImpl(url, init);
       const raw = await response.text();
       const type = String(response.headers.get('content-type') || '');
       let body = null;
@@ -93,11 +99,13 @@ async function request(path, params = {}, { retries = 2, fetchImpl = fetch } = {
         const detail = body ? bodyError(body) : '';
         const error = new FlipError(detail ? `${statusMessage(response.status)}: ${detail}` : statusMessage(response.status), { status: response.status });
         if (RETRYABLE.has(response.status) && attempt < retries) { lastError = error; await sleep(1500 * (attempt + 1)); continue; }
+        if (returnResponse) return { status: response.status, ok: response.ok, contentType: type.split(';')[0], body };
         throw error;
       }
+      if (returnResponse) return { status: response.status, ok: response.ok, contentType: type.split(';')[0], body };
       if (!body) throw new FlipError(`Flip вернул не JSON (HTTP ${response.status})`, { status: response.status });
       const detail = bodyError(body);
-      if (detail) throw new FlipError(`Flip: ${detail}`, { status: response.status, code: 'body_error' });
+      if (detail && !allowBodyErrors) throw new FlipError(`Flip: ${detail}`, { status: response.status, code: 'body_error' });
       return body;
     } catch (error) {
       if (error instanceof FlipError) throw error;
@@ -109,6 +117,12 @@ async function request(path, params = {}, { retries = 2, fetchImpl = fetch } = {
     }
   }
   throw lastError || new FlipError('Flip: неизвестная ошибка');
+}
+
+// Low-level POST uses the same authentication, timeout, retry and error rules as GET.
+// It remains a transport helper; product creation is deliberately gated on catalog probing.
+async function post(path, payload = {}, options = {}) {
+  return request(path, {}, { ...options, method: 'POST', jsonBody: payload });
 }
 
 // ---------- helpers for omitted values ----------
@@ -229,6 +243,7 @@ module.exports = {
   mergeOrderRows,
   num,
   pagination,
+  post,
   request,
   sleep,
 };

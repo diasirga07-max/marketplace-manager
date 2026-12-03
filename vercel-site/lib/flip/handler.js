@@ -20,7 +20,7 @@ const crypto = require('node:crypto');
 const client = require('./client');
 const service = require('./service');
 const store = require('./store');
-const { probe } = require('./probe');
+const { probe, probeCatalog } = require('./probe');
 
 function send(res, status, data) {
   res.statusCode = status;
@@ -74,6 +74,7 @@ async function handler(req, res) {
       return send(res, 200, result);
     }
     if (op === 'probe') return send(res, 200, await probe());
+    if (op === 'probe-catalog') return send(res, 200, await probeCatalog());
     if (op === 'orders') return send(res, 200, { ok: true, ...(await service.orders({ live: q.live === '1' })) });
     if (op === 'check' || op === 'badge') return send(res, 200, { ok: true, ...(await service.check({ since: Number(q.since) || 0 })) });
     if (op === 'sales') {

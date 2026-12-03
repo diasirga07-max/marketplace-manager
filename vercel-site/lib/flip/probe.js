@@ -10,6 +10,13 @@ const { almatyDateIso } = require('../sales-core');
 const periods = require('../analytics/periods');
 
 const SAFE_STRING_KEYS = new Set(['supplierType', 'type', 'status', 'currency', 'kind', 'operationType']);
+const CATALOG_GETS = [
+  '/categories',
+  '/attributes',
+  '/products',
+  '/produces',
+  '/brands',
+];
 
 function shape(value, key = '', depth = 0) {
   if (value === null) return 'null';
@@ -62,4 +69,58 @@ async function probe({ fetchImpl } = {}) {
   return { ok: true, configured: client.configured(), range: { from, to: today }, results };
 }
 
-module.exports = { probe, shape };
+// Catalog discovery is intentionally read-only. Do not add mutations here until
+// the real catalog contract has been observed and reviewed.
+function shapeOnly(value, depth = 0) {
+  if (value === null) return 'null';
+  if (Array.isArray(value)) {
+    if (!value.length) return '[] (пусто)';
+    const merged = {};
+    for (const item of value.slice(0, 20)) {
+      const itemShape = shapeOnly(item, depth + 1);
+      if (itemShape && typeof itemShape === 'object') {
+        for (const [key, child] of Object.entries(itemShape)) if (!(key in merged)) merged[key] = child;
+      } else if (!merged['*']) merged['*'] = itemShape;
+    }
+    return { [`[${value.length}]`]: merged };
+  }
+  if (typeof value === 'object') {
+    if (depth > 6) return 'object (глубже не показано)';
+    return Object.fromEntries(Object.entries(value).map(([key, child]) => [key, shapeOnly(child, depth + 1)]));
+  }
+  if (typeof value === 'string') return `string (${value.length} симв.)`;
+  return typeof value;
+}
+
+async function probeCatalog({ fetchImpl, pauseMs = 750 } = {}) {
+  if (!client.configured()) return { ok: false, configured: false, error: 'FLIP_API_KEY не настроен в Vercel', results: [] };
+  const results = [];
+  for (let i = 0; i < CATALOG_GETS.length; i += 1) {
+    const path = CATALOG_GETS[i];
+    if (i && pauseMs > 0) await client.sleep(pauseMs);
+    const started = Date.now();
+    try {
+      const response = await client.request(path, {}, { fetchImpl, returnResponse: true, retries: 1, timeoutMs: 4000 });
+      const bodyError = client.bodyError(response.body);
+      results.push({
+        method: `GET ${path}`,
+        status: response.status,
+        contentType: response.contentType,
+        ms: Date.now() - started,
+        found: response.ok && !bodyError,
+        shape: shapeOnly(response.body),
+      });
+    } catch (error) {
+      results.push({
+        method: `GET ${path}`,
+        status: Number(error && error.status) || null,
+        ms: Date.now() - started,
+        found: false,
+        shape: 'недоступен или ответ не JSON',
+      });
+    }
+  }
+  return { ok: true, configured: true, results };
+}
+
+module.exports = { probe, probeCatalog, shape, shapeOnly };
