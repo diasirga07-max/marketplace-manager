@@ -8,9 +8,11 @@
 // С серверов Vercel (AWS) витрина закрыта: POST → 405 Not Allowed, GET → 429, и с impit тоже.
 // Транспорты (fetchMany):
 //   1. ретранслятор Google Apps Script (kaspi-offers-relay/Code.gs), если заданы
-//      KASPI_OFFERS_RELAY_URL и KASPI_RELAY_SECRET — коды уходят пачками, с IP Google Kaspi отвечает;
-//   2. если ретранслятор недоступен — прямой запрос: KASPI_OFFERS_PROXY_URL (impit через прокси)
-//      или WB_PROXY_URL(S) при KASPI_OFFERS_USE_WB_PROXY=1, иначе fetch, а после 403/405 — impit.
+//      KASPI_OFFERS_RELAY_URL и KASPI_RELAY_SECRET — коды уходят пачками по 5, до 3 пачек параллельно,
+//      таймаут 25 с на пачку; с IP Google Kaspi отвечает. Не успевшие коды получают ошибку
+//      kind='timeout' («Kaspi не ответил вовремя») — их цена демпинга не меняется;
+//   2. если ретранслятор недоступен (сеть, HTTP-ошибка, секрет) — прямой запрос: KASPI_OFFERS_PROXY_URL
+//      (impit через прокси) или WB_PROXY_URL(S) при KASPI_OFFERS_USE_WB_PROXY=1, иначе fetch, а после 403/405 — impit.
 // Нагрузка прямых запросов: не больше 3 параллельно, пауза 300–700 мс, таймаут 10 с.
 
 const BASE = 'https://kaspi.kz';
@@ -23,8 +25,9 @@ const CONCURRENCY = 3;
 const PAUSE_MS = [300, 700];
 const USER_AGENT = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
 const RETRYABLE = new Set([403, 405, 408, 425, 429, 500, 502, 503, 504]);
-const RELAY_TIMEOUT_MS = 60_000;
-const RELAY_BATCH = 20;
+const RELAY_TIMEOUT_MS = 25_000; // на одну пачку: Apps Script с одним fetchAll на 5 кодов укладывается
+const RELAY_BATCH = 5;           // кодов в одном вызове ретранслятора (KASPI_RELAY_BATCH, до 50)
+const RELAY_PARALLEL = 3;        // одновременных вызовов ретранслятора (KASPI_RELAY_PARALLEL, до 3)
 
 const STATE = globalThis.__GB_DEMPING_OFFERS || (globalThis.__GB_DEMPING_OFFERS = { impit: new Map() });
 
@@ -265,19 +268,27 @@ async function mapLimit(items, fn, { limit = CONCURRENCY, pause = PAUSE_MS, slee
 // ---------- ретранслятор Google Apps Script (kaspi-offers-relay/Code.gs) ----------
 
 class RelayError extends Error {
-  constructor(message, { status = 0 } = {}) {
+  constructor(message, { status = 0, kind = 'relay' } = {}) {
     super(message);
     this.name = 'RelayError';
     this.status = status;
+    this.kind = kind; // 'timeout' — ретранслятор не успел; иначе 'relay'
   }
 }
 
-// { url, secret, batch } when both KASPI_OFFERS_RELAY_URL and KASPI_RELAY_SECRET are set; else null.
+// { url, secret, batch, parallel, timeoutMs } when both KASPI_OFFERS_RELAY_URL and KASPI_RELAY_SECRET
+// are set; else null.
 function relayConfig(env = process.env) {
   const url = String(env.KASPI_OFFERS_RELAY_URL || '').trim().replace(/^['"]|['"]$/g, '').trim();
   const secret = String(env.KASPI_RELAY_SECRET || '').trim();
   if (!url || !secret || !/^https:\/\/\S+$/i.test(url)) return null;
-  return { url, secret, batch: Math.max(1, Math.min(50, Number(env.KASPI_RELAY_BATCH) || RELAY_BATCH)) };
+  return {
+    url,
+    secret,
+    batch: Math.max(1, Math.min(50, Math.floor(Number(env.KASPI_RELAY_BATCH)) || RELAY_BATCH)),
+    parallel: Math.max(1, Math.min(RELAY_PARALLEL, Math.floor(Number(env.KASPI_RELAY_PARALLEL)) || RELAY_PARALLEL)),
+    timeoutMs: RELAY_TIMEOUT_MS,
+  };
 }
 
 function relayStatus(env = process.env) {
@@ -291,8 +302,9 @@ function relayStatus(env = process.env) {
 
 // POST {secret, codes, cityId} → [{code, status, body}]. Apps Script answers through a 302 to
 // script.googleusercontent.com, which fetch follows. The secret never appears in errors or logs.
-async function relayFetch(codes, cityId, { config = relayConfig(), fetchImpl = fetch, timeoutMs = RELAY_TIMEOUT_MS } = {}) {
+async function relayFetch(codes, cityId, { config = relayConfig(), fetchImpl = fetch, timeoutMs } = {}) {
   if (!config) throw new RelayError('Ретранслятор не настроен');
+  timeoutMs = timeoutMs || config.timeoutMs || RELAY_TIMEOUT_MS;
   const started = Date.now();
   let response;
   try {
@@ -306,9 +318,15 @@ async function relayFetch(codes, cityId, { config = relayConfig(), fetchImpl = f
     });
   } catch (error) {
     const timeout = error && (error.name === 'TimeoutError' || error.name === 'AbortError');
-    throw new RelayError(timeout ? `Ретранслятор не ответил за ${Math.round(timeoutMs / 1000)} с` : `Ретранслятор: сеть — ${error && error.message ? error.message : error}`);
+    throw new RelayError(timeout ? `Ретранслятор не ответил за ${Math.round(timeoutMs / 1000)} с` : `Ретранслятор: сеть — ${error && error.message ? error.message : error}`, { kind: timeout ? 'timeout' : 'relay' });
   }
-  const text = await response.text();
+  let text;
+  try {
+    text = await response.text(); // the body is under the same AbortSignal: a slow body is a timeout too
+  } catch (error) {
+    const timeout = error && (error.name === 'TimeoutError' || error.name === 'AbortError');
+    throw new RelayError(timeout ? `Ретранслятор не ответил за ${Math.round(timeoutMs / 1000)} с` : `Ретранслятор: сеть — ${error && error.message ? error.message : error}`, { kind: timeout ? 'timeout' : 'relay' });
+  }
   if (!response.ok) throw new RelayError(`Ретранслятор: HTTP ${response.status}`, { status: response.status });
   let json;
   try {
@@ -337,9 +355,21 @@ function parseRelayItem(item) {
   return parse({ status, contentType: /^\s*</.test(text) ? 'text/html' : 'application/json', text });
 }
 
-// Offers of many products: relay first (in batches), then direct requests for the codes the relay
-// could not handle (relay down, wrong secret, missing code). onResult(code, {ok, value|error}) is
-// awaited after every product so the caller can save progress.
+// Error for codes whose relay batch ran out of time: the product keeps its dempinged price.
+function relayTimeoutError(message) {
+  const error = new KaspiOffersError(`Kaspi не ответил вовремя: ${message}`, { kind: 'timeout' });
+  error.transport = 'relay';
+  error.attempts = [{ transport: 'relay', status: null, error: message }];
+  return error;
+}
+
+// Offers of many products. With the relay: batches of `relay.batch` codes, up to `relay.parallel`
+// batches at once, `relay.timeoutMs` per batch.
+//   - batch timed out → its codes fail with kind 'timeout' («Kaspi не ответил вовремя»), no direct retry
+//     (Vercel IPs are blocked anyway; the caller keeps the previous price);
+//   - relay down otherwise (network, HTTP, wrong secret, bad JSON) or a code missing in the reply →
+//     direct requests for those codes.
+// onResult(code, {ok, value|error}) is awaited after every product so the caller can save progress.
 async function fetchMany(codes, options = {}) {
   const ids = [...new Set((Array.isArray(codes) ? codes : []).map(cleanCode).filter(Boolean))];
   const cityId = cleanCity(options.cityId);
@@ -347,23 +377,34 @@ async function fetchMany(codes, options = {}) {
   const onResult = options.onResult || (async () => {});
   const relay = options.relay === undefined ? relayConfig() : options.relay;
   const results = new Map();
-  const stats = { relay: 0, direct: 0, relayFailed: 0, relayError: '' };
+  const stats = { relay: 0, direct: 0, relayFailed: 0, relayTimedOut: 0, relayBatches: 0, relayError: '' };
   const done = async (code, result) => { results.set(code, result); await onResult(code, result); };
   const direct = [];
   if (relay) {
-    for (let i = 0; i < ids.length; i += relay.batch) {
-      if (shouldStop()) break;
-      const batch = ids.slice(i, i + relay.batch);
+    const size = Math.max(1, relay.batch || RELAY_BATCH);
+    const batches = [];
+    for (let i = 0; i < ids.length; i += size) batches.push(ids.slice(i, i + size));
+    const fetchImpl = options.relayFetchImpl || options.fetchImpl || fetch;
+    const runBatch = async (batch) => {
+      stats.relayBatches += 1;
       let items;
+      let ms = 0;
       try {
-        ({ items } = await relayFetch(batch, cityId, { config: relay, fetchImpl: options.relayFetchImpl || options.fetchImpl || fetch }));
+        ({ items, ms } = await relayFetch(batch, cityId, { config: relay, fetchImpl, timeoutMs: relay.timeoutMs }));
       } catch (error) {
-        stats.relayFailed += batch.length;
         stats.relayError = error.message;
+        if (error.kind === 'timeout') {
+          stats.relayTimedOut += batch.length;
+          console.warn(`[DEMPING] ${error.message} — ${batch.length} товаров: «Kaspi не ответил вовремя», цена демпинга прежняя (коды ${batch.join(', ')})`);
+          for (const code of batch) await done(code, { ok: false, error: relayTimeoutError(error.message) });
+          return;
+        }
+        stats.relayFailed += batch.length;
         console.warn(`[DEMPING] ${error.message} — ${batch.length} товаров запрашиваю напрямую`);
         direct.push(...batch);
-        continue;
+        return;
       }
+      console.log(`[DEMPING] relay batch codes=${batch.length} ms=${ms}`);
       const byCode = new Map(items.filter((x) => x && x.code != null).map((x) => [String(x.code), x]));
       for (const code of batch) {
         const item = byCode.get(code);
@@ -379,7 +420,16 @@ async function fetchMany(codes, options = {}) {
           await done(code, { ok: false, error });
         }
       }
-    }
+    };
+    let next = 0;
+    const worker = async () => {
+      while (next < batches.length && !shouldStop()) {
+        const batch = batches[next];
+        next += 1;
+        await runBatch(batch);
+      }
+    };
+    await Promise.all(Array.from({ length: Math.min(Math.max(1, relay.parallel || 1), batches.length) }, worker));
   } else {
     direct.push(...ids);
   }

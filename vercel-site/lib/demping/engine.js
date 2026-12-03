@@ -15,6 +15,7 @@ const STATUS = Object.freeze({
   noOffer: 'Моего предложения нет в выдаче',
   noCompetitors: 'Конкурентов нет',
   kaspiError: 'Kaspi не отдал цены',
+  kaspiTimeout: 'Kaspi не ответил вовремя',
   noCode: 'Нет кода товара Kaspi',
   noBase: 'Нет базовой цены в прайсе',
   noMin: 'Не задана мин. цена',
@@ -23,7 +24,7 @@ const STATUS = Object.freeze({
 });
 
 // Status codes the UI counts as errors.
-const ERROR_CODES = new Set(['kaspiError', 'noCode', 'noBase', 'noMin', 'invalid', 'notInPrice']);
+const ERROR_CODES = new Set(['kaspiError', 'kaspiTimeout', 'noCode', 'noBase', 'noMin', 'invalid', 'notInPrice']);
 
 const NF = new Intl.NumberFormat('ru-RU', { maximumFractionDigits: 0 });
 const tg = (n) => `${NF.format(n)} ₸`;

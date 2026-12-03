@@ -382,6 +382,7 @@ async function checkProducts(skus, { source = 'manual', deadline, preload = {} }
   let failed = 0;
   let sinceFlush = 0;
   const transports = {};
+  const unchanged = []; // «SKU (причина; цена N)» — цена демпинга не изменена, Kaspi не ответил
   // Several SKUs may share one Kaspi product card: one request per code.
   const byCode = new Map();
   for (const task of tasks) byCode.set(task.code, [...(byCode.get(task.code) || []), task]);
@@ -398,8 +399,11 @@ async function checkProducts(skus, { source = 'manual', deadline, preload = {} }
           outcome = evaluate(task.row, task.product, reply.value, prev, settings);
           outcome.result.transport = transport;
         } else {
+          // Kaspi did not answer: the dempinged price stays as it was (prev.price), only the status changes.
           failed += 1;
-          outcome = { result: { ...prev, status: { code: 'kaspiError', text: engine.STATUS.kaspiError }, error: reply.error.message, transport, checkedAt: Date.now(), atMin: false }, history: null };
+          const code = reply.error && reply.error.kind === 'timeout' ? 'kaspiTimeout' : 'kaspiError';
+          outcome = { result: { ...prev, status: { code, text: engine.STATUS[code] }, error: reply.error.message, transport, checkedAt: Date.now(), atMin: false }, history: null };
+          unchanged.push(`${task.row.sku} (${reply.error.message}${Number.isInteger(prev.price) ? `; цена ${prev.price}` : ''})`);
         }
         all[task.row.sku] = pending[task.row.sku] = outcome.result;
         if (outcome.history) { changed += 1; pendingHistory.push(outcome.history); }
@@ -411,6 +415,10 @@ async function checkProducts(skus, { source = 'manual', deadline, preload = {} }
   });
   await flush();
   if (fetched.stats.relayError) console.warn(`Demping: ретранслятор — ${fetched.stats.relayError}`);
+  if (unchanged.length) {
+    const list = unchanged.slice(0, 30).join(', ') + (unchanged.length > 30 ? ` и ещё ${unchanged.length - 30}` : '');
+    console.warn(`[DEMPING] цена не изменена у ${unchanged.length} товаров: ${list}`);
+  }
   try {
     if (Object.keys(all).length) await store.writeResults(all);
   } catch (error) {
@@ -428,6 +436,7 @@ async function checkProducts(skus, { source = 'manual', deadline, preload = {} }
     processed: [...processed],
     transports,
     relayError: fetched.stats.relayError || '',
+    relayTimedOut: fetched.stats.relayTimedOut || 0,
     ms: Date.now() - started,
     results: all,
   };
