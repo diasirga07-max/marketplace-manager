@@ -308,6 +308,30 @@ async function appendHistory(entries) {
   });
 }
 
+// ★ ТОП: one shared list of SKUs in GB_Demping (key topSkus). Only a mark: it never touches the
+// sheet «ДЕМПИНГ» and does not add anything to demping.
+const MAX_TOP = 5000;
+
+async function getTop(options) {
+  const value = await kv.getValue('topSkus', [], options);
+  return Array.isArray(value) ? value.map(cleanSku).filter(Boolean) : [];
+}
+
+async function setTop(skus, on) {
+  const list = [...new Set((Array.isArray(skus) ? skus : [skus]).map(cleanSku).filter((sku) => sku && sku.length <= 80))];
+  if (!list.length) throw httpError('Не указан артикул');
+  return serial(async () => {
+    const current = await getTop({ fresh: kv.durable() });
+    const set = new Set(current);
+    for (const sku of list) { if (on) set.add(sku); else set.delete(sku); }
+    if (set.size > MAX_TOP) throw httpError(`В ★ ТОП не больше ${MAX_TOP} товаров`);
+    const next = [...set];
+    const saved = await kv.set('topSkus', next);
+    if (kv.durable() && !saved.persisted) throw httpError(`★ ТОП не сохранён: ${saved.reason}`, 500);
+    return next;
+  });
+}
+
 async function getCursor() {
   const value = await kv.getValue('cron', null, { fresh: kv.durable() });
   return value && typeof value === 'object' ? value : { next: 0, cycle: 0 };
@@ -346,6 +370,7 @@ module.exports = {
   getHistory,
   getResults,
   getSettings,
+  getTop,
   kv,
   mergeResults,
   normalizeSettings,
@@ -354,6 +379,7 @@ module.exports = {
   saveSettings,
   setCursor,
   setFeed,
+  setTop,
   storageStatus,
   updateSettings,
   writeResults,

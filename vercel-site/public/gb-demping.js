@@ -12,7 +12,7 @@ const CITIES=[['710000000','Астана'],['750000000','Алматы']];
 const ERR=new Set(['kaspiError','noCode','noBase','noMin','invalid','notInPrice']);
 const STATUS_CLS={first:'good',notFirst:'warn',atMin:'warn',noOffer:'bad',noCompetitors:'info',kaspiError:'bad',noCode:'bad',noBase:'bad',noMin:'bad',invalid:'bad',notInPrice:'bad',unchecked:'muted'};
 const SAVE_MS=800,TOGGLE_MS=250,CHECK_CHUNK=30,REFRESH_MS=60000;
-const state={open:false,data:null,loading:false,error:'',filter:'all',q:'',selected:new Set(),overflow:'',busy:'',
+const state={open:false,tab:'demping',data:null,loading:false,error:'',filter:'all',q:'',selected:new Set(),overflow:'',busy:'',
   drafts:new Map(),errs:new Map(),timers:new Map(),saving:new Set(),saved:new Set(),progress:'',refreshTimer:null,modal:null};
 
 // ---------- utils ----------
@@ -130,6 +130,52 @@ function addStyle(){
 .gdm-form small{grid-column:2;color:var(--muted);font-size:12px;margin-top:-6px}
 .gdm-pre{background:var(--card3);border-radius:10px;padding:10px;font:12px/1.5 var(--gb-mono,ui-monospace,Menlo,monospace);white-space:pre-wrap;word-break:break-word;max-height:300px;overflow:auto}
 .gdm-progress{font-size:12.5px;color:var(--accent-text)}
+/* вкладки и ★ ТОП */
+.gdm-tabsrow{gap:10px}
+.gdm-tabs{display:inline-flex;background:var(--fill);border-radius:10px;padding:2px;gap:2px}
+.gdm-tabs button{border:0;background:transparent;border-radius:8px;padding:6px 14px;font-weight:600;font-size:13.5px;cursor:pointer;color:var(--muted)}
+.gdm-tabs button.on{background:var(--card);color:var(--ink);box-shadow:0 1px 2px rgba(0,0,0,.12)}
+.gdm-tabs em{font-style:normal;color:var(--muted2);margin-left:6px;font-variant-numeric:tabular-nums}
+.gdm-topcnt{font-weight:600;font-size:13px;color:var(--warn)}
+.gdm-star{border:0;background:transparent;width:28px;height:28px;border-radius:8px;cursor:pointer;font-size:18px;line-height:1;color:var(--muted2);flex:0 0 28px;padding:0}
+.gdm-star:hover{background:var(--fill)}.gdm-star.on{color:var(--orange)}
+.gdm-btn.sm{min-height:30px;padding:5px 10px;font-size:12.5px;border-radius:9px}
+/* «Все товары» */
+.gdm-atools{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:8px}
+.gdm-afl{display:contents}.gdm-afl-h,.gdm-afl-bg{display:none}
+#gbDemping .gdm-mob{display:none}
+.gdm-tog{border:1px solid var(--line2);background:var(--card);border-radius:10px;padding:7px 12px;font-weight:600;font-size:13px;min-height:36px;cursor:pointer;white-space:nowrap}
+.gdm-tog:hover{background:var(--fill)}.gdm-tog.on{background:var(--warn-bg);border-color:transparent;color:var(--warn)}
+.gdm-tog em{font-style:normal;margin-left:4px;color:var(--muted2)}.gdm-tog.on em{color:inherit}
+.gdm-chk{display:inline-flex;align-items:center;gap:6px;font-weight:600;font-size:13px;min-height:36px;padding:0 4px;cursor:pointer;white-space:nowrap}
+.gdm-range{display:inline-flex;align-items:center;gap:6px;font-size:13px;color:var(--muted);font-weight:600;white-space:nowrap}.gdm-range .gdm-in{width:84px}
+.gdm-cat{position:relative}
+.gdm-cat>.gdm-tog{max-width:260px;overflow:hidden;text-overflow:ellipsis}
+.gdm-catpanel{position:absolute;top:calc(100% + 6px);left:0;z-index:40;width:340px;max-width:calc(100vw - 32px);background:var(--card);border:1px solid var(--line);border-radius:12px;box-shadow:var(--pop);padding:8px;display:none}
+.gdm-cat.open .gdm-catpanel{display:block}
+.gdm-catpanel .gdm-search{width:100%;min-width:0}
+.gdm-catbar{display:flex;gap:6px;margin-top:6px}
+.gdm-catlist{max-height:320px;overflow:auto;margin-top:6px}
+.gdm-catlist label{display:flex;gap:8px;align-items:center;padding:6px 8px;border-radius:8px;cursor:pointer;font-size:13px}
+.gdm-catlist label:hover{background:var(--fill)}.gdm-catlist em{margin-left:auto;font-style:normal;color:var(--muted2);font-variant-numeric:tabular-nums}
+.gdm-asum{position:sticky;top:var(--gdm-head-h,0px);z-index:20;display:flex;gap:8px;align-items:center;flex-wrap:wrap;background:var(--bg);padding:6px 0 8px;font-size:13px;color:var(--muted);min-height:44px}
+.gdm-asum.sel{background:var(--card);border:1px solid var(--accent);border-radius:var(--r);padding:8px 12px;box-shadow:var(--pop);color:var(--ink);margin-bottom:8px}
+.gdm-asum b{color:var(--ink)}
+.gdm-agrid{min-width:1080px}
+.gdm-ath,.gdm-ar{display:grid;grid-template-columns:26px 28px 44px minmax(200px,2.4fr) minmax(100px,1fr) 112px 56px 48px 84px 84px 136px 104px;gap:0 8px;align-items:center;padding:8px 12px}
+.gdm-ath{background:var(--card2);border-bottom:1px solid var(--line);font-size:11.5px;font-weight:700;color:var(--muted)}
+.gdm-ath [data-sort]{cursor:pointer;user-select:none}.gdm-ath [data-sort]:hover{color:var(--ink)}.gdm-ath .on{color:var(--accent-text)}
+.gdm-ar{border-bottom:1px solid var(--line)}.gdm-ar.sel{background:var(--accent-soft)}
+.gdm-ar .gdm-ph{width:40px;height:40px;flex-basis:40px}
+#gbDemping .a-num{font-variant-numeric:tabular-nums;text-align:right}
+.a-prod{min-width:0}.a-prod .n{font-weight:600;line-height:1.3;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.a-prod .s{color:var(--muted);font-size:12px;display:flex;gap:8px;flex-wrap:wrap}.a-prod .s code{font:12px var(--gb-mono,ui-monospace,Menlo,monospace)}
+.a-prod a{color:var(--accent-text);text-decoration:none}.a-prod a:hover{text-decoration:underline}.a-prod .cat-m{display:none}
+.a-cat{font-size:12.5px;color:var(--muted);overflow:hidden;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical}
+.a-price b{display:block;font-variant-numeric:tabular-nums}.a-price span{display:block;font-size:11px;color:var(--muted);line-height:1.3}
+.a-prof b.neg{color:var(--bad)}.a-prof b.pos{color:var(--good)}
+.a-act{text-align:right}
+.gdm-more{padding:14px;text-align:center;color:var(--muted);font-size:12.5px}
 @media(max-width:1100px){.gdm-kpis{grid-template-columns:repeat(3,minmax(0,1fr))}}
 @media(max-width:760px){
  .gdm-head{padding:10px 14px 8px;position:static}.gdm-title{font-size:20px}.gdm-body{padding:12px 12px 70px}
@@ -144,6 +190,22 @@ function addStyle(){
  .gdm-pick{grid-template-columns:24px 40px minmax(0,1fr) 90px}.gdm-pick .r.rec{display:none}
  .gdm-form{grid-template-columns:1fr}.gdm-form small{grid-column:1}
  .gdm-modal{padding:0;align-items:flex-end}.gdm-dlg{border-radius:18px 18px 0 0;max-height:92vh}
+ .gdm-tabs{width:100%}.gdm-tabs button{flex:1}
+ #gbDemping .gdm-mob{display:inline-flex}
+ .gdm-atools .gdm-search{flex:1 1 100%}
+ .gdm-afl{display:flex;flex-direction:column;align-items:stretch;gap:12px;position:fixed;left:0;right:0;bottom:0;z-index:2147483300;background:var(--card);border-radius:18px 18px 0 0;box-shadow:var(--pop);padding:14px 16px calc(16px + env(safe-area-inset-bottom));max-height:85vh;overflow:auto;transform:translateY(105%);transition:transform .2s ease;visibility:hidden}
+ .gdm-afl.open{transform:none;visibility:visible}
+ .gdm-afl-h{display:flex;align-items:center;justify-content:space-between;font-size:17px}
+ .gdm-afl-bg.open{display:block;position:fixed;inset:0;z-index:2147483290;background:rgba(0,0,0,.3)}
+ .gdm-afl .gdm-tog,.gdm-afl .gdm-sel2{width:100%;max-width:none;text-align:left}
+ .gdm-range .gdm-in{flex:1;width:auto}
+ .gdm-catpanel{position:static;width:auto;max-width:none;box-shadow:none;margin-top:6px}
+ .gdm-agrid{min-width:0}.gdm-ath{display:none}
+ .gdm-ar{grid-template-columns:24px 48px minmax(0,1fr) minmax(0,1fr) 34px;grid-template-areas:"chk ph prod prod star" "price price qty days days" "rec rec prof prof prof" "st st st act act";gap:8px;background:var(--card);border:1px solid var(--line);border-radius:var(--r);margin-bottom:10px;padding:12px;box-shadow:var(--shadow)}
+ .a-chk{grid-area:chk}.a-star{grid-area:star;justify-self:end}.a-ph{grid-area:ph}.a-prod{grid-area:prod}.a-cat{display:none}.a-price{grid-area:price}.a-qty{grid-area:qty}.a-days{grid-area:days}.a-rec{grid-area:rec}.a-prof{grid-area:prof}.a-st{grid-area:st}.a-act{grid-area:act;justify-self:end}
+ #gbDemping .a-num{text-align:left}
+ .a-prod .cat-m{display:inline}
+ .gdm-asum{top:0}
 }
 `;document.head.appendChild(st);
 }
@@ -191,9 +253,11 @@ function build(){
     <button class="gdm-btn" id="gdmSettings" type="button">Настройки</button>
     <button class="gdm-btn dark" id="gdmClose" type="button">Закрыть</button></div>
   <div class="gdm-note" id="gdmNote">Kaspi забирает XML-прайс примерно раз в час — новая цена появится на Kaspi с задержкой</div>
+  <div class="gdm-row gdm-tabsrow"><div class="gdm-tabs" id="gdmTabs" role="tablist" aria-label="Вкладки раздела"><button type="button" role="tab" data-tab="demping">В демпинге<em></em></button><button type="button" role="tab" data-tab="all">Все товары<em></em></button></div><span class="gdm-topcnt" id="gdmTopCnt"></span></div>
 </div>
 <div class="gdm-body">
   <div id="gdmMsg"></div>
+  <div id="gdmPaneD" role="tabpanel">
   <div class="gdm-kpis" id="gdmKpis"></div>
   <div class="gdm-tools">
     <input class="gdm-search" id="gdmQ" type="search" placeholder="Поиск по артикулу или названию" autocomplete="off">
@@ -205,6 +269,8 @@ function build(){
   </div>
   <div class="gdm-bulk" id="gdmBulk"></div>
   <div id="gdmList"></div>
+  </div>
+  <div id="gdmPaneA" role="tabpanel" hidden>${allSkeleton()}</div>
 </div>
 <div class="gdm-modal" id="gdmModal"></div>`;
   document.body.appendChild(root);
@@ -221,14 +287,29 @@ function build(){
   list.addEventListener('change',onFieldChange);
   list.addEventListener('click',onListClick);
   $('#gdmModal',root).addEventListener('click',e=>{if(e.target.id==='gdmModal')closeModal()});
+  $$('#gdmTabs button',root).forEach(b=>b.onclick=()=>switchTab(b.dataset.tab));
+  wireAll(root);
   return root;
 }
 
 // ---------- render ----------
 function render(){
   const root=build();
-  renderHead();renderMsg();renderKpis();renderFilters();renderBulk();renderList();
+  renderHead();renderTabs();renderMsg();renderKpis();renderFilters();renderBulk();renderList();
+  if(state.tab==='all')renderAllTab();
   return root;
+}
+function renderTabs(){
+  const n={demping:state.data?items().length:null,all:catalog.rows?catalog.rows.length:state.data&&state.data.catalog?state.data.catalog.rows:null};
+  $$('#gdmTabs button').forEach(b=>{const on=b.dataset.tab===state.tab;b.classList.toggle('on',on);b.setAttribute('aria-selected',String(on));b.querySelector('em').textContent=n[b.dataset.tab]!=null?nf.format(n[b.dataset.tab]):''});
+  $('#gdmPaneD').hidden=state.tab!=='demping';$('#gdmPaneA').hidden=state.tab!=='all';
+  renderTopCount();
+}
+function switchTab(tab){
+  if(tab!=='all')tab='demping';if(state.tab===tab)return;
+  state.tab=tab;closeAllPopups();renderTabs();
+  const root=$('#gbDemping');if(root)root.scrollTop=0;
+  if(tab==='all')renderAllTab({reset:true});else{renderKpis();renderBulk();renderList()}
 }
 function syncHeadHeight(){const root=$('#gbDemping'),h=root&&$('.gdm-head',root);if(h)root.style.setProperty('--gdm-head-h',getComputedStyle(h).position==='sticky'?h.offsetHeight+'px':'0px')}
 function renderHead(){
@@ -249,7 +330,7 @@ function renderMsg(){
   const box=$('#gdmMsg');const d=state.data;const out=[];
   if(state.error)out.push(`<div class="gdm-msg error">${esc(state.error)}</div>`);
   if(d&&d.catalog&&d.catalog.error)out.push(`<div class="gdm-msg error">«Прайс KASPI» не прочитан: ${esc(d.catalog.error)}</div>`);
-  else if(d&&d.catalog&&d.catalog.missing&&d.catalog.missing.length){const names={kaspiUrl:'Ссылка товара КASPI',kaspiCode:'Код товара Kaspi',photo:'_PHOTO_URL_FOR_PRINT',basePrice:'Цена Kaspi округл. до 10',quantity:'Количество',deliveryDays:'Дни доставки',tax:'Налог',commission:'Комиссия Kaspi',pack:'Расходы на упаковку',delivery:'Доставка',ads:'Цена за рекламу',cost:'Цена оптовая',name:'Название'};
+  else if(d&&d.catalog&&d.catalog.missing&&d.catalog.missing.length){const names={kaspiUrl:'Ссылка товара КASPI',kaspiCode:'Код товара Kaspi',photo:'_PHOTO_URL_FOR_PRINT',basePrice:'Цена Kaspi округл. до 10',quantity:'Количество',deliveryDays:'Дни доставки',tax:'Налог',commission:'Комиссия Kaspi',pack:'Расходы на упаковку',delivery:'Доставка',ads:'Цена за рекламу',cost:'Цена оптовая',name:'Название',category:'Категория',lowPrice:'Низкая цена Kaspi (₸)',place:'Место GRANTS BOOK по цене'};
     out.push(`<div class="gdm-msg warn">В «Прайс KASPI» не найдены колонки: ${esc(d.catalog.missing.map(k=>names[k]||k).join(', '))}</div>`)}
   if(d&&d.catalog&&d.catalog.notes&&d.catalog.notes.length)out.push(`<div class="gdm-msg warn">${esc(d.catalog.notes.join(' · '))}</div>`);
   if(d&&d.storage&&d.storage.lastError)out.push(`<div class="gdm-msg warn">Хранилище: ${esc(d.storage.lastError)}</div>`);
@@ -307,7 +388,7 @@ function rowHtml(i){
   <div class="c-chk"><input type="checkbox" class="gdm-pickrow" ${state.selected.has(i.sku)?'checked':''} aria-label="Выбрать ${esc(i.sku)}"></div>
   <div class="c-on"><span class="gdm-lab">Включён</span>${sw('enabled',enabled,'Включён в демпинг',!!errs.enabled)}</div>
   <div class="c-pos"><span class="gdm-lab">Позиция</span><b>${pos}</b><span>${i.checkedAt?esc(ago(i.checkedAt)):'не проверялся'}</span></div>
-  <div class="c-prod">${photo}<div class="t"><div class="n" title="${esc(i.name)}">${esc(i.name||'(нет в «Прайс KASPI»)')}</div><div class="s"><code>${esc(i.sku)}</code>${i.url?`<a href="${esc(i.url)}" target="_blank" rel="noopener">Kaspi ↗</a>`:''}</div></div></div>
+  <div class="c-prod">${starHtml(i.sku)}${photo}<div class="t"><div class="n" title="${esc(i.name)}">${esc(i.name||'(нет в «Прайс KASPI»)')}</div><div class="s"><code>${esc(i.sku)}</code>${i.url?`<a href="${esc(i.url)}" target="_blank" rel="noopener">Kaspi ↗</a>`:''}</div></div></div>
   <div class="c-price"><span class="gdm-lab">Цена демпинга</span>${priceCell(i)}</div>
   ${numCell(i,'min','Мин. цена')}
   ${numCell(i,'max','Макс. цена')}
@@ -437,6 +518,7 @@ const pendingEdits=()=>state.timers.size>0||state.saving.size>0||[...state.draft
 
 // ---------- row menu ----------
 function onListClick(e){
+  const star=e.target.closest('[data-star]');if(star){e.stopPropagation();toggleStar(star.dataset.star);return}
   const b=e.target.closest('[data-menu]');if(!b)return;
   e.stopPropagation();openMenu(b,rowOf(b));
 }
@@ -517,14 +599,16 @@ function openSettings(){
 // op=catalog отдаёт компактный каталог из общего серверного кэша (память → Runtime Cache → Sheets).
 // Он живёт в памяти страницы: повторное открытие окна и каждый ввод — без запросов к серверу.
 const ADD_RENDER_LIMIT=200;
-const catalog={rows:null,builtAt:0,minProfit:null,total:0,loading:null};
+const catalog={rows:null,builtAt:0,minProfit:null,total:0,loading:null,version:0,bySku:new Map()};
 function searchNorm(v){return String(v==null?'':v).normalize('NFKC').toLowerCase().replace(/ё/g,'е').replace(/\s+/g,' ').trim()}
 // [[sku,name,basePrice,…]] + fields → objects with a precomputed search key.
 function catalogRows(resp){
   const f=(resp&&resp.fields)||[];const at=k=>f.indexOf(k);
-  const I={sku:at('sku'),name:at('name'),basePrice:at('basePrice'),kaspiCode:at('kaspiCode'),recommendedMin:at('recommendedMin'),quantity:at('quantity'),deliveryDays:at('deliveryDays'),photo:at('photo'),reason:at('reason')};
+  const I={};for(const k of ['sku','name','basePrice','kaspiCode','recommendedMin','quantity','deliveryDays','photo','reason','category','lowPrice','place','profit'])I[k]=at(k);
   const v=(r,k)=>I[k]>=0?r[I[k]]:null;
-  return ((resp&&resp.rows)||[]).map(r=>{const o={sku:String(v(r,'sku')??''),name:String(v(r,'name')??''),basePrice:v(r,'basePrice'),kaspiCode:String(v(r,'kaspiCode')??''),recommendedMin:v(r,'recommendedMin'),quantity:v(r,'quantity'),deliveryDays:v(r,'deliveryDays'),photo:String(v(r,'photo')??''),reason:String(v(r,'reason')??'')};o.key=searchNorm(o.sku+' '+o.name);return o});
+  const n=x=>isNum(x)?x:null;
+  return ((resp&&resp.rows)||[]).map(r=>{const o={sku:String(v(r,'sku')??''),name:String(v(r,'name')??''),basePrice:n(v(r,'basePrice')),kaspiCode:String(v(r,'kaspiCode')??''),recommendedMin:n(v(r,'recommendedMin')),quantity:n(v(r,'quantity')),deliveryDays:n(v(r,'deliveryDays')),photo:String(v(r,'photo')??''),reason:String(v(r,'reason')??''),
+    category:String(v(r,'category')??'').trim(),lowPrice:n(v(r,'lowPrice')),place:n(v(r,'place')),profit:n(v(r,'profit'))};o.key=searchNorm(o.sku+' '+o.name);return o}).filter(o=>o.sku);
 }
 // Every word of the query must occur in «артикул + название» (part of an SKU or of a word is enough).
 function filterCatalog(rows,q){const t=searchNorm(q).split(' ').filter(Boolean);if(!t.length)return rows.slice();return rows.filter(r=>t.every(w=>r.key.includes(w)))}
@@ -532,7 +616,7 @@ function loadCatalog(force){
   if(catalog.rows&&!force)return Promise.resolve(catalog);
   if(catalog.loading)return catalog.loading;
   catalog.loading=api('catalog',{params:{force:force?1:''},timeout:120000})
-    .then(r=>{catalog.rows=catalogRows(r);catalog.builtAt=r.builtAt||0;catalog.minProfit=r.minProfit;catalog.total=r.total||catalog.rows.length;return catalog})
+    .then(r=>{catalog.rows=catalogRows(r);catalog.builtAt=r.builtAt||0;catalog.minProfit=r.minProfit;catalog.total=r.total||catalog.rows.length;catalog.version+=1;catalog.bySku=new Map(catalog.rows.map(p=>[p.sku,p]));return catalog})
     .finally(()=>{catalog.loading=null});
   return catalog.loading;
 }
@@ -582,6 +666,369 @@ function openAdd(){
     }catch(e){toast(e.message,'err','Не добавлено');sync()}
   };
   setTimeout(()=>q.focus(),50);start(false);
+}
+
+// ---------- ★ ТОП: одна общая метка на сервере (GB_Demping, ключ topSkus) ----------
+// Метка ничего не включает и не добавляет в демпинг, лист «ДЕМПИНГ» не трогает.
+const top={set:new Set(),pending:new Map(),seq:0,version:0};
+function applyTop(list){
+  top.set=new Set(Array.isArray(list)?list:[]);
+  for(const [sku,p] of top.pending){if(p.on)top.set.add(sku);else top.set.delete(sku)}
+  top.version+=1;
+}
+const isTop=sku=>top.set.has(sku);
+function starHtml(sku){const on=isTop(sku);return `<button type="button" class="gdm-star${on?' on':''}" data-star="${esc(sku)}" aria-pressed="${on}" title="${on?'Убрать из ★ ТОП':'Отметить ★ ТОП'}" aria-label="★ ТОП">${on?'★':'☆'}</button>`}
+function renderTopCount(){const el=$('#gdmTopCnt');if(el)el.textContent=state.data||top.set.size?`★ ТОП: ${nf.format(top.set.size)}`:''}
+function syncStars(sku){
+  const on=isTop(sku);
+  $$('#gbDemping [data-star]').forEach(b=>{if(b.dataset.star!==sku)return;b.classList.toggle('on',on);b.textContent=on?'★':'☆';b.setAttribute('aria-pressed',String(on));b.title=on?'Убрать из ★ ТОП':'Отметить ★ ТОП'});
+  renderTopCount();
+}
+async function toggleStar(sku){
+  if(!sku)return;
+  const on=!isTop(sku),seq=++top.seq;
+  top.pending.set(sku,{on,seq});
+  if(on)top.set.add(sku);else top.set.delete(sku);
+  top.version+=1;syncStars(sku);
+  if(state.tab==='all'&&(all.f.top||all.f.sort==='top:1'))renderAllTab();
+  try{
+    const r=await api('star',{body:{sku,on}});
+    if(top.pending.get(sku)&&top.pending.get(sku).seq===seq)top.pending.delete(sku);
+    applyTop(r.top);
+  }catch(e){
+    if(top.pending.get(sku)&&top.pending.get(sku).seq===seq){top.pending.delete(sku);if(on)top.set.delete(sku);else top.set.add(sku);top.version+=1}
+    toast(e.message,'err','★ ТОП');
+  }
+  syncStars(sku);
+  if(state.tab==='all'&&(all.f.top||all.f.sort==='top:1'))renderAllTab();
+}
+
+// ---------- «Все товары»: весь «Прайс KASPI» из кэшированного каталога, всё — в браузере ----------
+// Каталог (op=catalog) грузится один раз; сортировка, фильтры и поиск идут по нему без запросов.
+// В демпинг товар попадает только по кнопке «В демпинг» — выключенным, с настройками по умолчанию.
+const ALL_PREFS='gbDemping.all.v1',PAGE=100,ADD_CHUNK=200,CONFIRM_OVER=50;
+const SORTS=[['name:1','Название А→Я'],['name:-1','Название Я→А'],['category:1','Категория, затем название'],['price:1','Цена: дешевле'],['price:-1','Цена: дороже'],['quantity:-1','Количество: больше'],['quantity:1','Количество: меньше'],['profit:-1','Прибыль: больше'],['profit:1','Прибыль: меньше'],['top:1','Сначала ★ ТОП']];
+const SORT_DEFAULT_DIR={name:1,category:1,price:1,quantity:-1,profit:-1,top:1};
+const STATUS_OPTS=[['all','Все статусы'],['in','В демпинге'],['not','Не в демпинге'],['cant','Нельзя добавить']];
+const ST={on:{code:'in',text:'В демпинге · вкл',cls:'good'},off:{code:'in',text:'В демпинге · выкл',cls:'info'},not:{code:'not',text:'Не в демпинге',cls:'muted'},noCode:{code:'cant',text:'Нельзя: нет кода Kaspi',cls:'bad'},noPrice:{code:'cant',text:'Нельзя: нет цены',cls:'bad'}};
+const NO_CAT='Без категории';
+const DEFAULT_F=Object.freeze({q:'',cats:[],top:false,status:'all',stock:false,pf:'',pt:'',sort:'name:1'});
+const coll=new Intl.Collator('ru',{sensitivity:'base',numeric:true});
+
+function loadPrefs(){
+  try{
+    const v=JSON.parse(localStorage.getItem(ALL_PREFS)||'null');
+    if(v&&typeof v==='object'){
+      const f={...DEFAULT_F,...v};
+      f.cats=Array.isArray(v.cats)?v.cats.map(String):[];
+      f.top=!!f.top;f.stock=!!f.stock;
+      if(!STATUS_OPTS.some(o=>o[0]===f.status))f.status='all';
+      if(!SORTS.some(o=>o[0]===f.sort))f.sort=DEFAULT_F.sort;
+      for(const k of ['q','pf','pt'])f[k]=String(f[k]??'');
+      return f;
+    }
+  }catch{}
+  return {...DEFAULT_F,cats:[]};
+}
+function savePrefs(){try{localStorage.setItem(ALL_PREFS,JSON.stringify(all.f))}catch{}}
+
+const all={f:loadPrefs(),selected:new Set(),adding:new Set(),list:[],shown:PAGE,sorted:null,sortKey:'',counts:null,countsVer:-1,catQ:'',observer:null,busy:false,progress:''};
+
+// Статус товара по таблице раздела (лист «ДЕМПИНГ»): table — Map sku → строка из op=state.
+function productStatus(p,table){
+  const it=table&&table.get(p.sku);
+  if(it)return it.enabled?ST.on:ST.off;
+  if(!p.kaspiCode)return ST.noCode;
+  if(!isNum(p.basePrice)||p.reason)return ST.noPrice;
+  return ST.not;
+}
+function priceNum(v){const s=String(v??'').replace(/[\s ₸]/g,'');return /^\d+$/.test(s)?Number(s):null}
+// Фильтры комбинируются (И). ctx: {top:Set, table:Map}.
+function filterAll(rows,f,ctx={}){
+  const words=searchNorm(f.q).split(' ').filter(Boolean);
+  const cats=f.cats&&f.cats.length?new Set(f.cats):null;
+  const topSet=ctx.top||new Set(),table=ctx.table||new Map();
+  const pf=priceNum(f.pf),pt=priceNum(f.pt);
+  const st=f.status&&f.status!=='all'?f.status:'';
+  const out=[];
+  for(const p of rows){
+    if(cats&&!cats.has(p.category||''))continue;
+    if(f.top&&!topSet.has(p.sku))continue;
+    if(f.stock&&!(p.quantity>0))continue;
+    if(pf!=null&&!(isNum(p.basePrice)&&p.basePrice>=pf))continue;
+    if(pt!=null&&!(isNum(p.basePrice)&&p.basePrice<=pt))continue;
+    if(st&&productStatus(p,table).code!==st)continue;
+    if(words.length&&!words.every(w=>p.key.includes(w)))continue;
+    out.push(p);
+  }
+  return out;
+}
+// Ранги по названию (localeCompare 'ru') и категории считаются один раз на каталог: дальше сортировка — по числам.
+function ensureRanks(rows){
+  if(!rows.length||rows[0].nr!=null)return;
+  rows.slice().sort((a,b)=>coll.compare(a.name,b.name)||coll.compare(a.sku,b.sku)).forEach((p,i)=>{p.nr=i});
+  const cats=[...new Set(rows.map(p=>p.category).filter(Boolean))].sort(coll.compare);
+  const rank=new Map(cats.map((c,i)=>[c,i]));
+  for(const p of rows)p.cr=p.category?rank.get(p.category):Infinity;
+}
+function sortAll(rows,sort,ctx={}){
+  ensureRanks(rows);
+  const [key,d]=String(sort||DEFAULT_F.sort).split(':');const dir=d==='-1'?-1:1;
+  const topSet=ctx.top||new Set();
+  const byName=(a,b)=>a.nr-b.nr;
+  let cmp;
+  if(key==='name')cmp=(a,b)=>(a.nr-b.nr)*dir;
+  else if(key==='category')cmp=(a,b)=>{if(a.cr!==b.cr){if(a.cr===Infinity)return 1;if(b.cr===Infinity)return -1;return (a.cr-b.cr)*dir}return byName(a,b)};
+  else if(key==='top')cmp=(a,b)=>(topSet.has(b.sku)-topSet.has(a.sku))||byName(a,b);
+  else{
+    const k=key==='price'?'basePrice':key==='quantity'?'quantity':'profit';
+    cmp=(a,b)=>{const x=a[k],y=b[k],ax=isNum(x),bx=isNum(y);if(ax!==bx)return ax?-1:1;if(ax&&x!==y)return (x-y)*dir;return byName(a,b)}; // пустые — в конце
+  }
+  return rows.slice().sort(cmp);
+}
+// [[категория, количество]] по всему каталогу; «без категории» — последней.
+function categoryCounts(rows){
+  const m=new Map();for(const p of rows){const c=p.category||'';m.set(c,(m.get(c)||0)+1)}
+  return [...m].sort((a,b)=>a[0]===''?1:b[0]===''?-1:coll.compare(a[0],b[0]));
+}
+function activeFilters(f){return (f.cats&&f.cats.length?1:0)+(f.top?1:0)+(f.status&&f.status!=='all'?1:0)+(f.stock?1:0)+(priceNum(f.pf)!=null?1:0)+(priceNum(f.pt)!=null?1:0)+(searchNorm(f.q)?1:0)}
+
+function tableMap(){return new Map(items().map(i=>[i.sku,i]))}
+function allCtx(){return {top:top.set,table:tableMap()}}
+function sortedRows(){
+  const key=`${catalog.version}|${all.f.sort}|${all.f.sort==='top:1'?top.version:''}`;
+  if(all.sortKey!==key||!all.sorted){all.sorted=sortAll(catalog.rows||[],all.f.sort,allCtx());all.sortKey=key}
+  return all.sorted;
+}
+
+function allSkeleton(){
+  return `<div class="gdm-atools">
+  <input class="gdm-search" id="gdmAQ" type="search" placeholder="Поиск по артикулу или названию" autocomplete="off">
+  <button class="gdm-tog gdm-mob" id="gdmAFilt" type="button">Фильтры<em></em></button>
+  <div class="gdm-afl-bg" id="gdmAFlBg"></div>
+  <div class="gdm-afl" id="gdmAFl" aria-label="Фильтры">
+    <div class="gdm-afl-h"><b>Фильтры и сортировка</b><button class="gdm-btn primary" id="gdmAFlDone" type="button">Готово</button></div>
+    <div class="gdm-cat" id="gdmACat"><button class="gdm-tog" id="gdmACatBtn" type="button" aria-haspopup="true">Все категории</button>
+      <div class="gdm-catpanel"><input class="gdm-search" id="gdmACatQ" type="search" placeholder="Найти категорию" autocomplete="off">
+      <div class="gdm-catbar"><button class="gdm-btn sm" id="gdmACatAll" type="button">Отметить найденные</button><button class="gdm-btn sm" id="gdmACatNone" type="button">Снять все</button></div>
+      <div class="gdm-catlist" id="gdmACatList"></div></div></div>
+    <button class="gdm-tog" id="gdmATop" type="button" aria-pressed="false">★ Только ТОП</button>
+    <select class="gdm-sel2" id="gdmAStatus" aria-label="Статус демпинга">${STATUS_OPTS.map(([v,l])=>`<option value="${v}">${l}</option>`).join('')}</select>
+    <label class="gdm-chk"><input type="checkbox" id="gdmAStock"> В наличии</label>
+    <label class="gdm-range">Цена <input class="gdm-in" id="gdmAPf" inputmode="numeric" placeholder="от" aria-label="Цена от"> – <input class="gdm-in" id="gdmAPt" inputmode="numeric" placeholder="до" aria-label="Цена до"></label>
+    <select class="gdm-sel2" id="gdmASort" aria-label="Сортировка">${SORTS.map(([v,l])=>`<option value="${v}">${l}</option>`).join('')}</select>
+    <button class="gdm-btn" id="gdmAReset" type="button">Сбросить фильтры</button>
+  </div>
+  <button class="gdm-btn" id="gdmAReload" type="button" title="Перечитать «Прайс KASPI» из Google Sheets">Обновить список</button>
+</div>
+<div class="gdm-asum" id="gdmASum"></div>
+<div id="gdmAList"></div>`;
+}
+
+function wireAll(root){
+  const q=$('#gdmAQ',root);let qt=null;
+  q.oninput=()=>{clearTimeout(qt);qt=setTimeout(()=>{all.f.q=q.value;changed()},120)};
+  $('#gdmAFilt',root).onclick=()=>openDrawer(true);
+  $('#gdmAFlDone',root).onclick=()=>openDrawer(false);
+  $('#gdmAFlBg',root).onclick=()=>openDrawer(false);
+  $('#gdmACatBtn',root).onclick=e=>{e.stopPropagation();const c=$('#gdmACat');const open=!c.classList.contains('open');c.classList.toggle('open',open);if(open){renderCats();setTimeout(()=>{const i=$('#gdmACatQ');if(i&&window.innerWidth>760)i.focus()},0)}};
+  $('#gdmACatQ',root).oninput=e=>{all.catQ=e.target.value;renderCats()};
+  $('#gdmACatAll',root).onclick=()=>{const set=new Set(all.f.cats);for(const [c] of visibleCats())set.add(c);all.f.cats=[...set];renderCats();changed()};
+  $('#gdmACatNone',root).onclick=()=>{all.f.cats=[];renderCats();changed()};
+  $('#gdmACatList',root).addEventListener('change',e=>{const c=e.target;if(!c.matches('input[data-cat]'))return;const set=new Set(all.f.cats);const v=c.dataset.cat;if(c.checked)set.add(v);else set.delete(v);all.f.cats=[...set];changed()});
+  $('#gdmATop',root).onclick=()=>{all.f.top=!all.f.top;changed()};
+  $('#gdmAStatus',root).onchange=e=>{all.f.status=e.target.value;changed()};
+  $('#gdmAStock',root).onchange=e=>{all.f.stock=e.target.checked;changed()};
+  for(const id of ['gdmAPf','gdmAPt']){let t=null;$('#'+id,root).oninput=e=>{clearTimeout(t);t=setTimeout(()=>{all.f[id==='gdmAPf'?'pf':'pt']=e.target.value.trim();changed()},250)}}
+  $('#gdmASort',root).onchange=e=>{all.f.sort=e.target.value;changed()};
+  $('#gdmAReset',root).onclick=()=>{all.f={...DEFAULT_F,cats:[],sort:all.f.sort};all.catQ='';changed()};
+  $('#gdmAReload',root).onclick=()=>reloadCatalog();
+  $('#gdmASum',root).addEventListener('click',onAllSumClick);
+  const list=$('#gdmAList',root);
+  list.addEventListener('click',onAllClick);
+  list.addEventListener('change',onAllChange);
+  document.addEventListener('click',e=>{const c=$('#gdmACat');if(c&&c.classList.contains('open')&&!c.contains(e.target))c.classList.remove('open')});
+}
+function openDrawer(on){const d=$('#gdmAFl'),bg=$('#gdmAFlBg');if(!d)return;d.classList.toggle('open',on);bg.classList.toggle('open',on);if(!on){const c=$('#gdmACat');if(c)c.classList.remove('open')}}
+// Escape: сначала закрываются выпадающие панели вкладки. true — если что-то закрыли.
+function closeAllPopups(){
+  let closed=false;const c=$('#gdmACat'),d=$('#gdmAFl');
+  if(c&&c.classList.contains('open')){c.classList.remove('open');closed=true}
+  else if(d&&d.classList.contains('open')){openDrawer(false);closed=true}
+  return closed;
+}
+// Любое изменение фильтра или сортировки: запомнить, показать первые 100, наверх списка.
+function changed(){savePrefs();renderAllTab({reset:true})}
+
+function syncControls(){
+  const f=all.f;
+  const set=(id,prop,v)=>{const el=$('#'+id);if(el&&el[prop]!==v&&document.activeElement!==el)el[prop]=v};
+  set('gdmAQ','value',f.q);set('gdmAPf','value',f.pf);set('gdmAPt','value',f.pt);
+  set('gdmAStatus','value',f.status);set('gdmASort','value',f.sort);
+  const stock=$('#gdmAStock');if(stock)stock.checked=f.stock;
+  const t=$('#gdmATop');if(t){t.classList.toggle('on',f.top);t.setAttribute('aria-pressed',String(f.top))}
+  const cb=$('#gdmACatBtn');if(cb){cb.classList.toggle('on',f.cats.length>0);cb.textContent=!f.cats.length?'Все категории':f.cats.length===1?(f.cats[0]||NO_CAT):`Категории: ${f.cats.length}`;cb.title=f.cats.map(c=>c||NO_CAT).join(', ')}
+  const n=activeFilters(f);
+  const fb=$('#gdmAFilt');if(fb){fb.classList.toggle('on',n>0);fb.querySelector('em').textContent=n?String(n):''}
+  const rb=$('#gdmAReset');if(rb)rb.disabled=n===0;
+}
+function visibleCats(){
+  if(!catalog.rows)return [];
+  if(all.countsVer!==catalog.version){all.counts=categoryCounts(catalog.rows);all.countsVer=catalog.version}
+  const q=searchNorm(all.catQ);
+  return q?all.counts.filter(([c])=>searchNorm(c||NO_CAT).includes(q)):all.counts;
+}
+function renderCats(){
+  const box=$('#gdmACatList');if(!box)return;
+  if(!catalog.rows){box.innerHTML='<div class="gdm-empty">Загружаю прайс…</div>';return}
+  const sel=new Set(all.f.cats);const list=visibleCats();
+  box.innerHTML=list.length?list.map(([c,n])=>`<label><input type="checkbox" data-cat="${esc(c)}" ${sel.has(c)?'checked':''}><span>${esc(c||NO_CAT)}</span><em>${nf.format(n)}</em></label>`).join(''):'<div class="gdm-empty">Нет такой категории</div>';
+}
+
+function allRowHtml(p,table){
+  const st=productStatus(p,table);const sel=all.selected.has(p.sku);
+  const photo=p.photo?`<img class="gdm-ph" src="${esc(p.photo)}" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer" onerror="this.replaceWith(Object.assign(document.createElement('div'),{className:'gdm-ph none',textContent:'📦'}))">`:'<div class="gdm-ph none">📦</div>';
+  const link=p.kaspiCode?`<a href="https://kaspi.kz/shop/p/-${encodeURIComponent(p.kaspiCode)}/" target="_blank" rel="noopener">Kaspi ↗</a>`:'';
+  const under=(isNum(p.lowPrice)?`<span title="Низкая цена Kaspi">Kaspi от ${money(p.lowPrice)}</span>`:'')+(isNum(p.place)?`<span title="Место GRANTS BOOK по цене">наше место ${nf.format(p.place)}</span>`:'');
+  const adding=all.adding.has(p.sku);
+  const act=st.code==='not'?`<button type="button" class="gdm-btn sm primary" data-add="${esc(p.sku)}" ${adding||all.busy?'disabled':''}>${adding?'Добавляю…':'В демпинг'}</button>`
+    :st.code==='in'?`<button type="button" class="gdm-btn sm" data-goto="${esc(p.sku)}" title="Открыть на вкладке «В демпинге»">Открыть</button>`:'';
+  const prof=isNum(p.profit)?`<b class="${p.profit<0?'neg':'pos'}">${money(p.profit)}</b>`:'<b>—</b>';
+  return `<div class="gdm-ar${sel?' sel':''}" data-sku="${esc(p.sku)}">
+  <div class="a-chk"><input type="checkbox" class="gdm-apick" ${sel?'checked':''} aria-label="Выбрать ${esc(p.sku)}"></div>
+  <div class="a-star">${starHtml(p.sku)}</div>
+  <div class="a-ph">${photo}</div>
+  <div class="a-prod"><div class="n" title="${esc(p.name)}">${esc(p.name||'(без названия)')}</div><div class="s"><code>${esc(p.sku)}</code>${link}<span class="cat-m">${esc(p.category||NO_CAT)}</span></div></div>
+  <div class="a-cat" title="${esc(p.category)}">${esc(p.category||'—')}</div>
+  <div class="a-price a-num"><span class="gdm-lab">Базовая цена</span><b>${money(p.basePrice)}</b>${under}</div>
+  <div class="a-qty a-num"><span class="gdm-lab">Кол-во</span>${isNum(p.quantity)?nf.format(p.quantity):'—'}</div>
+  <div class="a-days a-num"><span class="gdm-lab">Дни</span>${isNum(p.deliveryDays)?nf.format(p.deliveryDays):'—'}</div>
+  <div class="a-rec a-num"><span class="gdm-lab">Рек. мин.</span>${money(p.recommendedMin)}</div>
+  <div class="a-prof a-num"><span class="gdm-lab">Прибыль при базовой</span>${prof}</div>
+  <div class="a-st"><span class="gdm-pill ${st.cls}">${esc(st.text)}</span></div>
+  <div class="a-act">${act}</div>
+</div>`;
+}
+function headHtml(){
+  const [key,d]=all.f.sort.split(':');const arrow=k=>key===k?(d==='-1'?' ↓':' ↑'):'';
+  const th=(k,label,cls='')=>`<div class="${cls}${key===k?' on':''}" data-sort="${k}" title="Сортировать">${label}${arrow(k)}</div>`;
+  const listed=all.list.length&&all.list.every(p=>all.selected.has(p.sku));
+  return `<div class="gdm-ath"><div><input type="checkbox" id="gdmAAll" ${listed?'checked':''} aria-label="Выбрать все по фильтру"></div>${th('top','★')}<div></div>${th('name','Товар')}${th('category','Категория')}${th('price','Базовая цена','a-num')}${th('quantity','Кол-во','a-num')}<div class="a-num">Дни</div><div class="a-num">Рек. мин.</div>${th('profit','Прибыль','a-num')}<div>Статус демпинга</div><div></div></div>`;
+}
+function renderAllSum(){
+  const box=$('#gdmASum');if(!box)return;
+  if(!catalog.rows){box.className='gdm-asum';box.innerHTML='';return}
+  const n=all.selected.size;
+  box.className='gdm-asum'+(n?' sel':'');
+  const shown=`Показано <b>${nf.format(all.list.length)}</b> из ${nf.format(catalog.rows.length)}`;
+  const age=catalog.builtAt?` · прайс прочитан ${esc(ago(catalog.builtAt))}`:'';
+  const pick=all.list.length&&!all.list.every(p=>all.selected.has(p.sku))?`<button class="gdm-btn sm" type="button" data-sel="filter">Выбрать все по фильтру (${nf.format(all.list.length)})</button>`:'';
+  box.innerHTML=n
+    ?`<b>Выбрано ${nf.format(n)}</b>${pick}<button class="gdm-btn sm primary" type="button" data-sel="add" ${all.busy?'disabled':''}>В демпинг (${nf.format(n)})</button><button class="gdm-btn sm" type="button" data-sel="clear">Снять выбор</button><span class="gdm-progress">${esc(all.progress)}</span><span style="margin-left:auto">${shown}</span>`
+    :`<span>${shown}${age}</span>${pick}<span class="gdm-progress">${esc(all.progress)}</span>`;
+}
+// opts.reset — новый фильтр/сортировка: снова первые 100 строк и наверх; иначе — сохранить, сколько уже показано.
+function renderAllTab(opts={}){
+  if(!$('#gdmPaneA'))return;
+  syncControls();
+  const box=$('#gdmAList');
+  if(!catalog.rows){
+    renderAllSum();
+    box.innerHTML=`<div class="gdm-wrap"><div class="gdm-empty">Загружаю «Прайс KASPI»…</div></div>`;
+    (catalog.loading||loadCatalog(false))
+      .then(()=>{renderTabs();if(state.tab==='all'&&catalog.rows)renderAllTab({reset:true})})
+      .catch(e=>{if(state.tab==='all')box.innerHTML=`<div class="gdm-msg error">«Прайс KASPI» не загрузился: ${esc(e.message)} <button class="gdm-btn sm" type="button" data-retry="1">Повторить</button></div>`});
+    return;
+  }
+  const t0=performance.now();
+  all.list=filterAll(sortedRows(),all.f,allCtx());
+  if(opts.reset){all.shown=PAGE;const root=$('#gbDemping'),pane=$('#gdmPaneA');if(root&&pane&&root.scrollTop>pane.offsetTop)root.scrollTop=pane.offsetTop}
+  const shown=Math.min(all.list.length,Math.max(PAGE,all.shown));all.shown=shown;
+  const table=tableMap();
+  box.innerHTML=`<div class="gdm-wrap"><div class="gdm-grid gdm-agrid" id="gdmARows">${headHtml()}${all.list.length?all.list.slice(0,shown).map(p=>allRowHtml(p,table)).join(''):`<div class="gdm-empty">Ничего не найдено${activeFilters(all.f)?' — <button class="gdm-btn sm" type="button" data-reset="1">Сбросить фильтры</button>':''}</div>`}</div>${moreHtml()}</div>`;
+  all.ms=Math.round(performance.now()-t0);
+  renderAllSum();watchMore();
+  const head=$('#gdmAAll');if(head)head.onchange=()=>{for(const p of all.list){if(head.checked)all.selected.add(p.sku);else all.selected.delete(p.sku)}renderAllTab()};
+}
+function moreHtml(){const left=all.list.length-all.shown;return left>0?`<div class="gdm-more" id="gdmAMore"><button class="gdm-btn" type="button" data-more="1">Показать ещё ${nf.format(Math.min(PAGE,left))} · осталось ${nf.format(left)}</button></div>`:''}
+// Подгрузка по 100 строк, когда низ списка появляется на экране.
+function showMore(){
+  const rows=$('#gdmARows'),more=$('#gdmAMore');if(!rows||all.shown>=all.list.length)return;
+  const next=all.list.slice(all.shown,all.shown+PAGE);all.shown+=next.length;
+  const table=tableMap();rows.insertAdjacentHTML('beforeend',next.map(p=>allRowHtml(p,table)).join(''));
+  if(more)more.outerHTML=moreHtml();
+  watchMore();
+}
+function watchMore(){
+  if(all.observer){all.observer.disconnect();all.observer=null}
+  const more=$('#gdmAMore');if(!more||typeof IntersectionObserver!=='function')return;
+  all.observer=new IntersectionObserver(es=>{if(es.some(e=>e.isIntersecting))showMore()},{root:$('#gbDemping'),rootMargin:'600px 0px'});
+  all.observer.observe(more);
+}
+function onAllClick(e){
+  const star=e.target.closest('[data-star]');if(star){e.stopPropagation();toggleStar(star.dataset.star);return}
+  const add=e.target.closest('[data-add]');if(add){addToDemping([add.dataset.add]);return}
+  const go=e.target.closest('[data-goto]');if(go){openInDemping(go.dataset.goto);return}
+  if(e.target.closest('[data-more]')){showMore();return}
+  if(e.target.closest('[data-retry]')){renderAllTab({reset:true});return}
+  if(e.target.closest('[data-reset]')){all.f={...DEFAULT_F,cats:[],sort:all.f.sort};changed();return}
+  const th=e.target.closest('[data-sort]');
+  if(th){const k=th.dataset.sort;const [key,d]=all.f.sort.split(':');all.f.sort=key===k&&k!=='top'?`${k}:${d==='-1'?1:-1}`:`${k}:${SORT_DEFAULT_DIR[k]||1}`;changed()}
+}
+function onAllChange(e){
+  const c=e.target;if(!c.classList||!c.classList.contains('gdm-apick'))return;
+  const row=c.closest('.gdm-ar');const sku=row&&row.dataset.sku;if(!sku)return;
+  if(c.checked)all.selected.add(sku);else all.selected.delete(sku);
+  row.classList.toggle('sel',c.checked);
+  const head=$('#gdmAAll');if(head)head.checked=all.list.length>0&&all.list.every(p=>all.selected.has(p.sku));
+  renderAllSum();
+}
+function onAllSumClick(e){
+  const b=e.target.closest('[data-sel]');if(!b)return;
+  if(b.dataset.sel==='filter'){for(const p of all.list)all.selected.add(p.sku);renderAllTab()}
+  else if(b.dataset.sel==='clear'){all.selected.clear();renderAllTab()}
+  else if(b.dataset.sel==='add')addToDemping([...all.selected],{bulk:true});
+}
+function openInDemping(sku){state.q=sku;state.filter='all';const q=$('#gdmQ');if(q)q.value=sku;switchTab('demping')}
+async function reloadCatalog(){
+  const b=$('#gdmAReload');if(b)b.disabled=true;
+  try{await loadCatalog(true);all.sorted=null;renderTabs();renderAllTab();toast(`Прайс перечитан: ${nf.format(catalog.rows.length)} товаров`,'ok','Все товары')}
+  catch(e){toast(e.message,'err','Все товары')}
+  finally{if(b)b.disabled=false}
+}
+// «В демпинг»: только по действию пользователя, выключенными (как в окне «Добавить товары»).
+// Уже добавленные (лист «ДЕМПИНГ») пропускаются без изменений; больше 50 — с подтверждением.
+async function addToDemping(skus,{bulk=false}={}){
+  if(all.busy||!skus.length)return;
+  const table=tableMap();const eligible=[],already=[],cant=[];
+  for(const sku of new Set(skus)){
+    if(table.has(sku)){already.push(sku);continue}
+    const p=catalog.bySku.get(sku);
+    if(!p||productStatus(p,table).code!=='not')cant.push(sku);else eligible.push(sku);
+  }
+  const tail=`${already.length?` · уже в демпинге: ${nf.format(already.length)}`:''}${cant.length?` · нельзя добавить: ${nf.format(cant.length)}`:''}`;
+  if(!eligible.length)return toast(`Нечего добавлять${tail}`,'warn','В демпинг');
+  if(eligible.length>CONFIRM_OVER&&!confirm(`Добавить в демпинг ${nf.format(eligible.length)} ${plural(eligible.length,'товар','товара','товаров')}?\n\nОни добавятся ВЫКЛЮЧЕННЫМИ: рек. мин. цена, макс. = базовая, шаг 10. Включить можно будет на вкладке «В демпинге».${already.length?`\nУже в демпинге (не меняются): ${nf.format(already.length)}.`:''}${cant.length?`\nНельзя добавить (нет кода Kaspi или цены): ${nf.format(cant.length)}.`:''}`))return;
+  all.busy=true;for(const s of eligible)all.adding.add(s);renderAllTab();
+  let added=0,alreadyServer=0;const skipped=[],notes=[];
+  try{
+    for(let k=0;k<eligible.length;k+=ADD_CHUNK){
+      const part=eligible.slice(k,k+ADD_CHUNK);
+      if(eligible.length>ADD_CHUNK){all.progress=`Добавляю ${nf.format(Math.min(k+part.length,eligible.length))} из ${nf.format(eligible.length)}…`;renderAllSum()}
+      const r=await api('add',{body:{skus:part},timeout:180000});
+      added+=(r.added||[]).length;alreadyServer+=r.already||0;
+      for(const x of r.skipped||[])if(x.reason!=='Уже в демпинге')skipped.push(x);
+      for(const n of r.notes||[])notes.push(n);
+      for(const s of r.added||[])all.selected.delete(s);
+    }
+    for(const s of [...already,...cant,...eligible])all.selected.delete(s); // выбор обработан целиком
+    const alreadyTotal=already.length+alreadyServer;
+    const msg=!bulk&&eligible.length===1&&added===1?`${eligible[0]} добавлен в демпинг выключенным`:`Добавлено: ${nf.format(added)} (выключены)${alreadyTotal?` · уже в демпинге: ${nf.format(alreadyTotal)}`:''}${cant.length+skipped.length?` · не добавлены: ${nf.format(cant.length+skipped.length)}`:''}`;
+    toast(msg,skipped.length?'warn':'ok','В демпинг');
+    if(skipped.length)toast(skipped.slice(0,4).map(x=>`${x.sku}: ${x.reason}`).join('\n'),'warn','Не добавлены');
+    if(notes.length&&!bulk)toast(notes.slice(0,2).map(n=>`${n.sku}: ${n.note}`).join('\n'),'info','Мин. цена');
+  }catch(e){toast(`${e.message}${added?` · успели добавить: ${nf.format(added)}`:''}`,'err','В демпинг')}
+  finally{all.busy=false;all.adding.clear();all.progress='';await load({silent:true});if(state.tab==='all')renderAllTab()}
 }
 
 // ---------- actions ----------
@@ -641,12 +1088,12 @@ function exportCsv(){
 }
 
 // ---------- load / open / close ----------
-function renderAll(){if(!state.open)return;renderHead();renderMsg();renderKpis();renderBulk();renderList()}
+function renderAll(){if(!state.open)return;renderHead();renderTabs();renderMsg();renderKpis();renderBulk();renderList();if(state.tab==='all')renderAllTab()}
 async function load({force=false,silent=false}={}){
   if(state.loading)return;state.loading=true;if(!silent){state.error='';renderList()}
   try{
     const d=await api('state',{params:{force:force?1:''},timeout:120000});
-    state.data=d;state.error='';
+    state.data=d;state.error='';applyTop(d.top);
     const skus=new Set(d.items.map(i=>i.sku));for(const s of [...state.selected])if(!skus.has(s))state.selected.delete(s);
   }catch(e){state.error=e.message;if(!silent)toast(e.message,'err','Демпинг')}
   finally{state.loading=false;renderAll()}
@@ -675,8 +1122,8 @@ function close(){
 addStyle();
 const autoOpen=new URLSearchParams(location.search).get('demping');
 let tries=0;const boot=setInterval(()=>{if(ensureNav()||++tries>120){clearInterval(boot);if(autoOpen)open()}},300);
-window.addEventListener('keydown',e=>{if(e.key!=='Escape')return;if($('.gdm-menu')){closeMenu();return}if(state.modal){closeModal();return}if(state.open)close()});
+window.addEventListener('keydown',e=>{if(e.key!=='Escape')return;if($('.gdm-menu')){closeMenu();return}if(state.modal){closeModal();return}if(closeAllPopups())return;if(state.open)close()});
 window.addEventListener('resize',()=>{if(state.open)syncHeadHeight()});
 window.addEventListener('beforeunload',e=>{if(state.open&&pendingEdits()){e.preventDefault();e.returnValue=''}});
-window.GBDemping={open,close,reload:()=>load({force:true}),add:openAdd,__test:{catalogRows,filterCatalog,searchNorm}};
+window.GBDemping={open,close,reload:()=>load({force:true}),add:openAdd,tab:switchTab,__test:{catalogRows,filterCatalog,searchNorm,filterAll,sortAll,productStatus,categoryCounts,activeFilters,loadPrefs,DEFAULT_F,lastRenderMs:()=>all.ms}};
 })();

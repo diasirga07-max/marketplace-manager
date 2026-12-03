@@ -125,12 +125,13 @@ function counters(items) {
 const EMPTY_CATALOG = { products: [], bySku: new Map(), missing: [], at: 0 };
 
 async function state({ force = false } = {}) {
-  const [settings, table, results, catalog, feed] = await Promise.all([
+  const [settings, table, results, catalog, feed, top] = await Promise.all([
     store.getSettings({ fresh: force }),
     store.readTable(),
     store.getResults({ fresh: force }),
     loadCatalog({ force }).catch((error) => ({ ...EMPTY_CATALOG, error: error.message })),
     store.getFeed().catch(() => null),
+    store.getTop({ fresh: force }).catch(() => []),
   ]);
   const items = table.items.map((row) => buildItem(row, catalog.bySku.get(row.sku), results[row.sku], settings));
   return {
@@ -138,6 +139,7 @@ async function state({ force = false } = {}) {
     settings,
     items,
     counters: counters(items),
+    top,
     catalog: { sheet: PRICE_SHEET, rows: catalog.products.length, at: catalog.at, missing: catalog.missing, notes: catalog.notes || [], error: catalog.error || '' },
     feed: feed ? { updatedAt: feed.updatedAt, mode: feed.mode, count: Object.keys(feed.prices || {}).length } : null,
     storage: store.storageStatus(),
@@ -205,8 +207,11 @@ function defaultsFor(product, settings) {
   };
 }
 
+const ALREADY = 'Уже в демпинге';
+const ADD_MAX = 500; // за один запрос; «В демпинг» для большего выбора шлёт несколько запросов
+
 async function addProducts(skus) {
-  const list = [...new Set((Array.isArray(skus) ? skus : []).map(store.cleanSku).filter(Boolean))].slice(0, 500);
+  const list = [...new Set((Array.isArray(skus) ? skus : []).map(store.cleanSku).filter(Boolean))].slice(0, ADD_MAX);
   if (!list.length) throw httpError('Не выбраны товары');
   const [catalog, table, settings] = await Promise.all([loadCatalog(), store.readTable(), store.getSettings()]);
   const inTable = new Set(table.items.map((item) => item.sku));
@@ -217,13 +222,22 @@ async function addProducts(skus) {
     const product = catalog.bySku.get(sku);
     if (!product) { skipped.push({ sku, reason: engine.STATUS.notInPrice }); continue; }
     if (product.reason) { skipped.push({ sku, reason: product.reason }); continue; }
-    if (inTable.has(sku)) { skipped.push({ sku, reason: 'Уже в демпинге' }); continue; }
+    if (inTable.has(sku)) { skipped.push({ sku, reason: ALREADY }); continue; }
     const { values, note } = defaultsFor(product, settings);
     if (note) notes.push({ sku, note });
     rows.push(values);
   }
   const added = rows.length ? await store.appendItems(rows) : [];
-  return { ok: true, added, skipped, notes };
+  // Rows already in «ДЕМПИНГ» are skipped untouched (also those another tab added meanwhile).
+  const already = skipped.filter((x) => x.reason === ALREADY).length + (rows.length - added.length);
+  return { ok: true, added, skipped, already, notes };
+}
+
+// ★ ТОП: POST op=star {sku, on} (or {skus:[…], on}). Only the mark; demping is not changed.
+async function star({ sku, skus, on } = {}) {
+  const list = Array.isArray(skus) ? skus : [sku];
+  const top = await store.setTop(list, Boolean(on));
+  return { ok: true, top, count: top.length };
 }
 
 // ---------- изменения настроек товаров ----------
@@ -576,6 +590,7 @@ module.exports = {
   removeProducts,
   saveSettings,
   search,
+  star,
   state,
   updateProducts,
   __test: { buildItem, catalogFromColumns: catalogCache.catalogFromColumns, configProblems, counters, defaultsFor, evaluate, kaspiCodeFrom: catalogCache.kaspiCodeFrom, productFrom: catalogCache.productFrom, reset: () => catalogCache.__test.reset() },
