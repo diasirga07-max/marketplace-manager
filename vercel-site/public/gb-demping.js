@@ -11,7 +11,7 @@ const FILTERS=[['all','Все'],['first','1 место'],['notFirst','Не 1 м�
 const CITIES=[['710000000','Астана'],['750000000','Алматы']];
 const ERR=new Set(['kaspiError','kaspiTimeout','noCode','noBase','noMin','invalid','notInPrice']);
 const STATUS_CLS={first:'good',notFirst:'warn',atMin:'warn',noOffer:'bad',noCompetitors:'info',kaspiError:'bad',kaspiTimeout:'bad',noCode:'bad',noBase:'bad',noMin:'bad',invalid:'bad',notInPrice:'bad',unchecked:'muted'};
-const SAVE_MS=800,TOGGLE_MS=250,CHECK_CHUNK=30,REFRESH_MS=60000;
+const SAVE_MS=800,TOGGLE_MS=250,CHECK_CHUNK=10,REFRESH_MS=60000; // CHECK_CHUNK: 2 пачки ретранслятора по 5 — один запрос укладывается в его таймаут
 const state={open:false,tab:'demping',data:null,loading:false,error:'',filter:'all',q:'',selected:new Set(),overflow:'',busy:'',
   drafts:new Map(),errs:new Map(),timers:new Map(),saving:new Set(),saved:new Set(),progress:'',refreshTimer:null,modal:null};
 
@@ -1054,18 +1054,18 @@ async function setMode(m){
 async function checkNow(skus){
   let list=skus&&skus.length?skus:items().filter(i=>i.enabled).map(i=>i.sku);
   if(!list.length)return toast('Выберите товары или включите хотя бы один','warn','Проверка');
-  if(list.length>CHECK_CHUNK*3&&!confirm(`Проверить ${list.length} ${plural(list.length,'товар','товара','товаров')}? Это займёт несколько минут.`))return;
+  if(list.length>90&&!confirm(`Проверить ${list.length} ${plural(list.length,'товар','товара','товаров')}? Это займёт несколько минут.`))return;
   if(state.busy==='check')return;
-  setBusy('check');const prog=$('#gdmProgress');let done=0,changed=0,errors=0;
+  setBusy('check');const prog=$('#gdmProgress');let done=0,changed=0,errors=0,left=0;
   try{
     for(let k=0;k<list.length;k+=CHECK_CHUNK){
       const part=list.slice(k,k+CHECK_CHUNK);
       prog.textContent=`Проверяю ${nf.format(Math.min(k+part.length,list.length))} из ${nf.format(list.length)}…`;
       const r=await api('check',{body:{skus:part},timeout:290000});
-      done+=r.checked||0;changed+=r.changed||0;errors+=r.errors||0;
+      done+=r.checked||0;changed+=r.changed||0;errors+=r.errors||0;left+=r.deferred||0;
       if(r.items){state.data={...state.data,...r,results:undefined};renderAll()}
     }
-    toast(`Проверено: ${nf.format(done)} · цена изменена: ${nf.format(changed)}${errors?` · Kaspi не отдал цены: ${nf.format(errors)}`:''}`,errors?'warn':'ok','Проверка');
+    toast(`Проверено: ${nf.format(done)} · цена изменена: ${nf.format(changed)}${errors?` · Kaspi не отдал цены: ${nf.format(errors)}`:''}${left?` · не успели: ${nf.format(left)} (данные не менялись)`:''}`,errors||left?'warn':'ok','Проверка');
   }catch(e){toast(e.message,'err','Проверка')}
   finally{prog.textContent='';setBusy('')}
 }
