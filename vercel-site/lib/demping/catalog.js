@@ -6,7 +6,7 @@
 // Cron демпинга каждые 15 минут перестраивает его, поэтому в Sheets почти никогда не ходит пользователь.
 //
 // Запись кэша: { builtAt, updatedAt, minProfit, sheet, missing, rows, internal }
-//   rows     — то, что уходит в окно «Добавить товары» (FIELDS);
+//   rows     — то, что уходит в браузер: окно «Добавить товары» и вкладка «Все товары» (FIELDS);
 //   internal — то, что нужно серверу: ссылка Kaspi и себестоимость (для рек. мин. цены и прибыли).
 
 const zlib = require('node:zlib');
@@ -18,13 +18,14 @@ const costs = require('./costs');
 
 const PRICE_SHEET = process.env.GOOGLE_SHEET_NAME || 'Прайс KASPI';
 const NAMESPACE = 'grants-book-demping-v1';
-const KEY = 'catalog:v2';
+const KEY = 'catalog:v3'; // v3: + категория, низкая цена Kaspi, место GRANTS BOOK, прибыль при базовой цене
 const TTL_MS = 30 * 60_000;
 const RC_TTL_S = 7 * 86_400; // a stale copy stays available for a week
 const MEMORY_CHECK_MS = 60_000; // how often an instance looks for a newer copy built elsewhere
 const LOCK_S = 120;
 const PART_CHARS = 1_500_000; // keep every Runtime Cache entry well under its item size limit
-const FIELDS = Object.freeze(['sku', 'name', 'basePrice', 'kaspiCode', 'recommendedMin', 'quantity', 'deliveryDays', 'photo', 'reason']);
+// New fields go to the end: indexes of the old ones stay (setMinProfit rewrites index 4).
+const FIELDS = Object.freeze(['sku', 'name', 'basePrice', 'kaspiCode', 'recommendedMin', 'quantity', 'deliveryDays', 'photo', 'reason', 'category', 'lowPrice', 'place', 'profit']);
 const INTERNAL = Object.freeze(['kaspiUrl', 'cost', 'tax', 'commission', 'pack', 'delivery', 'ads']);
 
 const STATE = globalThis.__GB_DEMPING_CATALOG || (globalThis.__GB_DEMPING_CATALOG = {
@@ -62,6 +63,19 @@ function httpUrl(value) {
   return /^https?:\/\//i.test(text) ? text : '';
 }
 
+// «Место GRANTS BOOK по цене»: 2, «2», «2 из 5» → 2; пусто, «—», «нет» → null.
+function placeFrom(value) {
+  if (typeof value === 'number') return Number.isInteger(value) && value > 0 ? value : null;
+  const match = String(value ?? '').trim().match(/^(\d{1,4})(?!\d)/);
+  const n = match ? Number(match[1]) : 0;
+  return n > 0 ? n : null;
+}
+
+function profitAtBase(basePrice, c) {
+  const value = basePrice ? costs.profitAt(basePrice, c) : null;
+  return value == null || !Number.isFinite(value) ? null : Math.round(value);
+}
+
 // One «Прайс KASPI» row (fields already picked by header) → product.
 function productFrom(raw, row) {
   const sku = cleanSku(raw.sku);
@@ -78,6 +92,9 @@ function productFrom(raw, row) {
     kaspiUrl,
     kaspiCode,
     photo: httpUrl(raw.photo),
+    category: engine.cleanText(raw.category),
+    lowPrice: engine.toPrice(raw.lowPrice),
+    place: placeFrom(raw.place),
     costs: costs.costsOf(raw),
   };
   product.reason = !kaspiCode ? engine.STATUS.noCode : !basePrice ? engine.STATUS.noBase : '';
@@ -195,10 +212,11 @@ function toEntry(products, { sheet, missing, minProfit, builtAt = Date.now() }) 
   for (const p of products) {
     const c = p.costs;
     const extra = [p.kaspiUrl, c.cost, c.tax, c.commission, c.pack, c.delivery, c.ads];
-    rows.push([p.sku, p.name, p.basePrice, p.kaspiCode, recommended(extra, minProfit), p.quantity, p.deliveryDays, p.photo, p.reason]);
+    rows.push([p.sku, p.name, p.basePrice, p.kaspiCode, recommended(extra, minProfit), p.quantity, p.deliveryDays, p.photo, p.reason,
+      p.category || '', p.lowPrice || null, p.place || null, profitAtBase(p.basePrice, c)]);
     internal.push(extra);
   }
-  return { v: 2, builtAt, updatedAt: builtAt, minProfit, sheet, missing, rows, internal };
+  return { v: 3, builtAt, updatedAt: builtAt, minProfit, sheet, missing, rows, internal };
 }
 
 async function currentMinProfit() {
@@ -304,6 +322,7 @@ function view(entry) {
     const x = entry.internal[i];
     const product = {
       sku: row[0], name: row[1], basePrice: row[2], kaspiCode: row[3], quantity: row[5], deliveryDays: row[6], photo: row[7], reason: row[8],
+      category: row[9] || '', lowPrice: row[10] || null, place: row[11] || null,
       kaspiUrl: x[0], costs: { cost: x[1], tax: x[2], commission: x[3], pack: x[4], delivery: x[5], ads: x[6] },
     };
     products.push(product);
@@ -358,6 +377,7 @@ module.exports = {
   catalogFromColumns,
   get,
   kaspiCodeFrom,
+  placeFrom,
   productFrom,
   refresh,
   setMinProfit,

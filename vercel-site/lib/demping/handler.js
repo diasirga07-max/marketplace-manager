@@ -5,11 +5,12 @@
 //   op=cron — Vercel Cron, CRON_SECRET (как у Flip);
 //   op=feed — XML-прокси grants-book-kaspi, Authorization: Bearer <DEMPING_FEED_SECRET>.
 //   GET  op=health
-//   GET  op=state[&force=1]                 товары в демпинге, счётчики, настройки бота
-//   GET  op=catalog[&force=1]               компактный каталог «Прайс KASPI» для окна «Добавить товары» (gzip;
+//   GET  op=state[&force=1]                 товары в демпинге, счётчики, настройки бота, top (★ ТОП)
+//   GET  op=catalog[&force=1]               компактный каталог «Прайс KASPI» для окна «Добавить товары» и вкладки «Все товары» (gzip;
 //                                           общий кэш: память → Runtime Cache → Sheets, см. catalog.js)
 //   GET  op=search&q=…                      поиск по каталогу (совместимость; окно фильтрует в браузере)
-//   POST op=add      {skus:[…]}
+//   POST op=add      {skus:[…]}             до 500 за запрос; уже добавленные пропускаются без изменений
+//   POST op=star     {sku, on} | {skus:[…], on}  ★ ТОП (только метка в GB_Demping, демпинг не меняет)
 //   POST op=update   {items:[{sku, min?, max?, step?, lower?, raise?, enabled?, minFromRecommended?}]}
 //   POST op=remove   {skus:[…]}
 //   POST op=settings {botEnabled?, mode?: 'test'|'live', cityId?, merchantId?, minProfit?}
@@ -129,11 +130,12 @@ async function handler(req, res) {
     if (op === 'search') return send(res, 200, await service.search(q.q || ''));
     if (op === 'history') return send(res, 200, await service.history({ sku: q.sku, limit: q.limit }));
     if (op === 'probe') return send(res, 200, await service.probe({ sku: q.sku, code: q.code, transport: q.transport }));
-    const write = { add: 1, update: 1, remove: 1, settings: 1, check: 1 };
+    const write = { add: 1, update: 1, remove: 1, settings: 1, check: 1, star: 1 };
     if (write[op]) {
       if (req.method !== 'POST') return send(res, 405, { ok: false, error: 'Используйте POST' });
       const b = body(req);
       if (op === 'add') return send(res, 200, await service.addProducts(b.skus));
+      if (op === 'star') return send(res, 200, await service.star(b));
       if (op === 'update') {
         const result = await service.updateProducts(b.items);
         return send(res, 200, result);

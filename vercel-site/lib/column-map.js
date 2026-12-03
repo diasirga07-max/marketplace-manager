@@ -32,6 +32,9 @@ const COLUMN_MAP = Object.freeze({
     kaspiUrl: ['Ссылка товара KASPI', 'Ссылка на товар KASPI', 'Ссылка KASPI'],
     kaspiCode: ['Код товара Kaspi', 'Код Kaspi'],
     photo: ['_PHOTO_URL_FOR_PRINT'],
+    category: ['Категория', 'Категория Kaspi', 'Категория товара'],
+    lowPrice: ['Низкая цена Kaspi', 'Низкая цена Kaspi ₸'], // «Низкая цена Kaspi (₸)»: скобки отбрасываются
+    place: ['Место GRANTS BOOK по цене'], // заголовок встречается дважды — берётся первый
   }),
   // Google Sheet «ДЕМПИНГ» — настройки демпинга по товарам (пишет раздел «Демпинг»).
   demping: Object.freeze({

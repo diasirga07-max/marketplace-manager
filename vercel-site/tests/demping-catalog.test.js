@@ -95,9 +95,12 @@ test('op=catalog: компактные строки, gzip, без чтения �
     assert.equal(first.headers['content-encoding'], 'gzip');
     assert.equal(first.headers.vary, 'Accept-Encoding');
     assert.match(first.headers['x-demping-catalog'], /^sheets/);
-    assert.deepEqual(first.json.fields, ['sku', 'name', 'basePrice', 'kaspiCode', 'recommendedMin', 'quantity', 'deliveryDays', 'photo', 'reason']);
-    const rec = costs.recommendedMin(costs.costsOf({ cost: 1500, tax: 0.03, commission: 0.125, pack: 40, delivery: 10, ads: 0 }), 0);
-    assert.deepEqual(first.json.rows[0], ['WBFIC0015', 'Лермонтов М. Ю: Герой нашего времени', 2650, '166628759', rec, 30, 2, 'https://img.example/1.jpg', '']);
+    assert.deepEqual(first.json.fields, ['sku', 'name', 'basePrice', 'kaspiCode', 'recommendedMin', 'quantity', 'deliveryDays', 'photo', 'reason', 'category', 'lowPrice', 'place', 'profit']);
+    const c = costs.costsOf({ cost: 1500, tax: 0.03, commission: 0.125, pack: 40, delivery: 10, ads: 0 });
+    const rec = costs.recommendedMin(c, 0);
+    const profit = Math.round(costs.profitAt(2650, c));
+    // в этом прайсе нет «Категория», «Низкая цена Kaspi (₸)», «Место GRANTS BOOK по цене» — пустые значения
+    assert.deepEqual(first.json.rows[0], ['WBFIC0015', 'Лермонтов М. Ю: Герой нашего времени', 2650, '166628759', rec, 30, 2, 'https://img.example/1.jpg', '', '', null, null, profit]);
     assert.equal(first.json.rows[2][8], 'Нет кода товара Kaspi');
     assert.equal(first.json.total, 4);
     assert.ok(!('internal' in first.json) && !JSON.stringify(first.json).includes('"cost"'), 'себестоимость в браузер не уходит');
