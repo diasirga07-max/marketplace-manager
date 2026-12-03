@@ -9,8 +9,8 @@ window.GB_DEMPING_LOADED=true;
 const API='/api/data';
 const FILTERS=[['all','Все'],['first','1 место'],['notFirst','Не 1 место'],['atMin','На минимуме'],['error','Ошибки'],['off','Выключены']];
 const CITIES=[['710000000','Астана'],['750000000','Алматы']];
-const ERR=new Set(['kaspiError','noCode','noBase','noMin','invalid','notInPrice']);
-const STATUS_CLS={first:'good',notFirst:'warn',atMin:'warn',noOffer:'bad',noCompetitors:'info',kaspiError:'bad',noCode:'bad',noBase:'bad',noMin:'bad',invalid:'bad',notInPrice:'bad',unchecked:'muted'};
+const ERR=new Set(['kaspiError','kaspiTimeout','noCode','noBase','noMin','invalid','notInPrice']);
+const STATUS_CLS={first:'good',notFirst:'warn',atMin:'warn',noOffer:'bad',noCompetitors:'info',kaspiError:'bad',kaspiTimeout:'bad',noCode:'bad',noBase:'bad',noMin:'bad',invalid:'bad',notInPrice:'bad',unchecked:'muted'};
 const SAVE_MS=800,TOGGLE_MS=250,CHECK_CHUNK=30,REFRESH_MS=60000;
 const state={open:false,data:null,loading:false,error:'',filter:'all',q:'',selected:new Set(),overflow:'',busy:'',
   drafts:new Map(),errs:new Map(),timers:new Map(),saving:new Set(),saved:new Set(),progress:'',refreshTimer:null,modal:null};

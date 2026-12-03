@@ -19,7 +19,7 @@ const kaspiJson = (code, price = 2600) => JSON.stringify({ offers: [ME, { mercha
 // ---------- Code.gs в vm ----------
 
 function loadRelay({ secret = SECRET, kaspi = (req) => ({ status: 200, body: kaspiJson(req.url.split('/').pop()) }), fetchAllThrows = false } = {}) {
-  const calls = { fetchAll: [], fetch: [], sleep: [] };
+  const calls = { fetchAll: [], fetch: [], sleep: [], log: [] };
   const response = (r) => ({ getResponseCode: () => r.status, getContentText: () => r.body });
   const context = vm.createContext({
     UrlFetchApp: {
@@ -35,6 +35,7 @@ function loadRelay({ secret = SECRET, kaspi = (req) => ({ status: 200, body: kas
     },
     PropertiesService: { getScriptProperties: () => ({ getProperty: (key) => (key === 'RELAY_SECRET' ? secret : null) }) },
     ContentService: { MimeType: { JSON: 'application/json' }, createTextOutput: (text) => ({ text, setMimeType() { return this; } }) },
+    Logger: { log: (line) => calls.log.push(String(line)) },
     console,
   });
   vm.runInContext(fs.readFileSync(path.join(__dirname, '../../kaspi-offers-relay/Code.gs'), 'utf8'), context, { filename: 'Code.gs' });
@@ -52,6 +53,15 @@ function relayFetch(relay, seen = []) {
     seen.push(body);
     return new Response(JSON.stringify(relay.post(body)), { status: 200, headers: { 'content-type': 'application/json' } });
   };
+}
+
+// A relay call that never answers: rejects when the request's AbortSignal fires. AbortSignal.timeout's
+// timer is unref'd, so a ref'd timer keeps the test process alive until then.
+function hang(init) {
+  return new Promise((resolve, reject) => {
+    const keep = setTimeout(() => reject(new Error('signal never fired')), 5000);
+    init.signal.addEventListener('abort', () => { clearTimeout(keep); reject(init.signal.reason); });
+  });
 }
 
 test('Code.gs: без верного секрета ничего не запрашивает', () => {
@@ -73,7 +83,7 @@ test('Code.gs: тот же запрос к Kaspi, пачками по 5, отв�
   assert.equal(out.cityId, '750000000');
   assert.deepEqual(out.results.map((r) => [r.code, r.status]), [['111', 200], ['222', 200], ['333', 405], ['444', 200], ['555', 200], ['666', 200], ['777', 200]]);
   assert.deepEqual(relay.calls.fetchAll.map((chunk) => chunk.length), [5, 2]);
-  assert.deepEqual(relay.calls.sleep, [300]);
+  assert.deepEqual(relay.calls.sleep, []); // без пауз: пачка от сайта (5 кодов) — один fetchAll
   const req = relay.calls.fetchAll[0][0];
   assert.equal(req.url, 'https://kaspi.kz/yml/offer-view/offers/111');
   assert.equal(req.method, 'post');
@@ -93,6 +103,44 @@ test('Code.gs: сбой сети в fetchAll — запросы по одном�
   assert.deepEqual(out.results.map((r) => [r.code, r.status, r.error || '']), [['111', 200, ''], ['222', 0, 'Timeout']]);
 });
 
+test('Code.gs: пачка от сайта из 5 кодов — один fetchAll; testOneCode пишет время и ответ Kaspi', () => {
+  const relay = loadRelay();
+  const codes = ['101', '102', '103', '104', '105'];
+  const out = relay.post({ secret: SECRET, codes });
+  assert.equal(out.results.length, 5);
+  assert.deepEqual(relay.calls.fetchAll.map((chunk) => chunk.length), [5]);
+  assert.deepEqual(relay.calls.sleep, []);
+
+  const one = loadRelay({ secret: null }); // секрет для теста не нужен
+  const r = one.context.testOneCode();
+  assert.equal(r.code, '166628759');
+  assert.equal(r.status, 200);
+  assert.equal(one.calls.fetch[0].url, 'https://kaspi.kz/yml/offer-view/offers/166628759');
+  assert.match(one.calls.log[0], /^Kaspi 166628759: HTTP 200 за \d+ мс; предложений в ответе: 2, продавцов всего: 2; 1 место: GRANTS BOOK - офиц\. магазин — 2650 ₸$/);
+
+  const blocked = loadRelay({ kaspi: () => ({ status: 405, body: '<html>405 Not Allowed</html>' }) });
+  blocked.context.testOneCode();
+  assert.match(blocked.calls.log[0], /HTTP 405 за \d+ мс; ответ не JSON: <html>405 Not Allowed/);
+  const down = loadRelay({ kaspi: () => ({ throws: 'Address unavailable' }) });
+  down.context.testOneCode();
+  assert.match(down.calls.log[0], /ошибка сети за \d+ мс — Address unavailable/);
+});
+
+test('Code.gs: ключ константой в secretMatches; пока не вписан — берётся свойство RELAY_SECRET', () => {
+  const source = fs.readFileSync(path.join(__dirname, '../../kaspi-offers-relay/Code.gs'), 'utf8');
+  assert.match(source, /function secretMatches\(given\) \{\n  let expected = 'ВСТАВЬТЕ_СЮДА_КЛЮЧ';/);
+  const KEY = 'constant-key-abcdefghijklmnop0123';
+  const patched = source.replace("let expected = 'ВСТАВЬТЕ_СЮДА_КЛЮЧ';", `let expected = '${KEY}';`);
+  const context = vm.createContext({
+    Utilities: { computeDigest: (a, v) => [...crypto.createHash('sha256').update(String(v), 'utf8').digest()], DigestAlgorithm: {}, Charset: {} },
+    PropertiesService: { getScriptProperties: () => ({ getProperty: () => 'property-value-should-be-ignored' }) },
+  });
+  vm.runInContext(patched, context);
+  assert.equal(context.secretMatches(KEY), true);
+  assert.equal(context.secretMatches('property-value-should-be-ignored'), false);
+  assert.equal(context.secretMatches(''), false);
+});
+
 // ---------- offers.js: выбор транспорта ----------
 
 function withEnv(vars, fn) {
@@ -103,7 +151,7 @@ function withEnv(vars, fn) {
   };
 }
 
-const NO_TRANSPORT_ENV = { KASPI_OFFERS_RELAY_URL: null, KASPI_RELAY_SECRET: null, KASPI_RELAY_BATCH: null, KASPI_OFFERS_PROXY_URL: null, KASPI_OFFERS_USE_WB_PROXY: null, WB_PROXY_URL: null, WB_PROXY_URLS: null };
+const NO_TRANSPORT_ENV = { KASPI_OFFERS_RELAY_URL: null, KASPI_RELAY_SECRET: null, KASPI_RELAY_BATCH: null, KASPI_RELAY_PARALLEL: null, KASPI_OFFERS_PROXY_URL: null, KASPI_OFFERS_USE_WB_PROXY: null, WB_PROXY_URL: null, WB_PROXY_URLS: null };
 
 test('настройка ретранслятора и выбор транспорта по переменным', withEnv(NO_TRANSPORT_ENV, async () => {
   assert.equal(offers.relayConfig(), null);
@@ -112,11 +160,15 @@ test('настройка ретранслятора и выбор транспо
   process.env.KASPI_OFFERS_RELAY_URL = RELAY_URL;
   assert.equal(offers.relayStatus(), 'нет KASPI_RELAY_SECRET');
   process.env.KASPI_RELAY_SECRET = `  ${SECRET}\n`;
-  assert.deepEqual(offers.relayConfig(), { url: RELAY_URL, secret: SECRET, batch: 20 });
+  assert.deepEqual(offers.relayConfig(), { url: RELAY_URL, secret: SECRET, batch: 5, parallel: 3, timeoutMs: 25_000 });
   assert.equal(offers.relayStatus(), 'настроен');
   assert.equal(offers.autoTransport(), 'relay');
-  process.env.KASPI_RELAY_BATCH = '5';
-  assert.equal(offers.relayConfig().batch, 5);
+  process.env.KASPI_RELAY_BATCH = '20';
+  process.env.KASPI_RELAY_PARALLEL = '10';
+  assert.equal(offers.relayConfig().batch, 20);
+  assert.equal(offers.relayConfig().parallel, 3); // не больше 3 одновременных вызовов
+  process.env.KASPI_RELAY_PARALLEL = '1';
+  assert.equal(offers.relayConfig().parallel, 1);
   process.env.KASPI_OFFERS_RELAY_URL = 'http://example.com/exec';
   assert.equal(offers.relayConfig(), null);
   assert.match(offers.relayStatus(), /https/);
@@ -153,7 +205,7 @@ test('fetchMany: при настроенном ретрансляторе — п
   const first = out.results.get(codes[0]).value;
   assert.deepEqual(first.offers.map((o) => [o.merchantId, o.price]), [['30418106', 2650], ['1', 2600]]);
   assert.equal(first.total, 2);
-  assert.deepEqual(out.stats, { relay: 45, direct: 0, relayFailed: 0, relayError: '' });
+  assert.deepEqual(out.stats, { relay: 45, direct: 0, relayFailed: 0, relayTimedOut: 0, relayBatches: 3, relayError: '' });
 }));
 
 test('ответ ретранслятора по коду: 200 → цены, 405/капча → «Kaspi не отдал цены», status 0 → сеть, без кода → прямой запрос', withEnv(NO_TRANSPORT_ENV, async () => {
@@ -205,6 +257,77 @@ test('ретранслятор упал — те же коды запрашив�
       assert.ok(!stats.relayError.includes(SECRET), name);
     }
     assert.ok(warnings.length >= failures.length && warnings.every((w) => !w.includes(SECRET)));
+  } finally { offers.fetchOffers = original; console.warn = originalWarn; }
+}));
+
+test('fetchMany: пачки по 5, не больше 3 вызовов ретранслятора одновременно', withEnv(NO_TRANSPORT_ENV, async () => {
+  const relay = loadRelay();
+  const forward = relayFetch(relay);
+  let active = 0;
+  let peak = 0;
+  const sizes = [];
+  const relayFetchImpl = async (url, init) => {
+    active += 1; peak = Math.max(peak, active);
+    sizes.push(JSON.parse(init.body).codes.length);
+    await new Promise((r) => setTimeout(r, 15));
+    active -= 1;
+    return forward(url, init);
+  };
+  process.env.KASPI_OFFERS_RELAY_URL = RELAY_URL;
+  process.env.KASPI_RELAY_SECRET = SECRET;
+  const codes = Array.from({ length: 23 }, (_, i) => String(200000000 + i));
+  const { results, stats } = await offers.fetchMany(codes, { relayFetchImpl, fetchImpl: async () => { throw new Error('direct must not be used'); } });
+  assert.deepEqual(sizes.sort((a, b) => b - a), [5, 5, 5, 5, 3]);
+  assert.equal(peak, 3);
+  assert.equal(results.size, 23);
+  assert.ok([...results.values()].every((r) => r.ok && r.value.transport === 'relay'));
+  assert.equal(stats.relayBatches, 5);
+}));
+
+test('пачка не уложилась в таймаут — её коды «Kaspi не ответил вовремя» без прямых запросов, остальные сохраняются', withEnv(NO_TRANSPORT_ENV, async () => {
+  const relay = loadRelay();
+  const forward = relayFetch(relay);
+  const slow = new Set(['300000005']); // во второй пачке
+  const relayFetchImpl = async (url, init) => {
+    const { codes } = JSON.parse(init.body);
+    if (codes.some((c) => slow.has(c))) {
+      await hang(init); // как настоящий fetch: ждём, пока AbortSignal.timeout не оборвёт запрос
+    }
+    return forward(url, init);
+  };
+  const original = offers.fetchOffers;
+  const direct = [];
+  offers.fetchOffers = async (code) => { direct.push(code); throw new Error('direct must not be used'); };
+  const originalWarn = console.warn;
+  const warnings = [];
+  console.warn = (...a) => warnings.push(a.join(' '));
+  const got = [];
+  try {
+    const codes = Array.from({ length: 12 }, (_, i) => String(300000000 + i));
+    const { results, stats } = await offers.fetchMany(codes, {
+      relay: { url: RELAY_URL, secret: SECRET, batch: 5, parallel: 3, timeoutMs: 60 },
+      relayFetchImpl,
+      onResult: async (code, r) => got.push(code),
+    });
+    assert.equal(got.length, 12); // каждый код получил результат
+    assert.deepEqual(direct, []);
+    const late = codes.slice(5, 10);
+    for (const code of codes) {
+      const r = results.get(code);
+      if (late.includes(code)) {
+        assert.equal(r.ok, false, code);
+        assert.equal(r.error.kind, 'timeout');
+        assert.equal(r.error.transport, 'relay');
+        assert.match(r.error.message, /^Kaspi не ответил вовремя: Ретранслятор не ответил за 0 с/);
+      } else {
+        assert.equal(r.ok, true, code);
+      }
+    }
+    assert.equal(stats.relayTimedOut, 5);
+    assert.equal(stats.relay, 7);
+    assert.equal(stats.direct, 0);
+    assert.ok(warnings.some((w) => /«Kaspi не ответил вовремя», цена демпинга прежняя \(коды 300000005, 300000006/.test(w)), warnings.join('\n'));
+    assert.ok(warnings.every((w) => !w.includes(SECRET)));
   } finally { offers.fetchOffers = original; console.warn = originalWarn; }
 }));
 
@@ -284,6 +407,56 @@ test('проверка цен раздела идёт через ретранс�
     assert.equal(relay.calls.fetchAll[0][0].url, 'https://kaspi.kz/yml/offer-view/offers/166628759');
   } finally {
     globalThis.fetch = originalFetch;
+    restore();
+  }
+}));
+
+test('ретранслятор не успел — цена демпинга остаётся прежней, статус «Kaspi не ответил вовремя», причина в логе', withEnv({ ...NO_TRANSPORT_ENV, KASPI_OFFERS_RELAY_URL: RELAY_URL, KASPI_RELAY_SECRET: SECRET }, async () => {
+  const { createFake, install } = require('./helpers/fake-sheets');
+  const service = require('../lib/demping/service');
+  const store = require('../lib/demping/store');
+  const fake = createFake();
+  fake.seed('Прайс KASPI', [
+    ['Артикул', 'Название', 'Цена оптовая', 'Налог', 'Комиссия Kaspi', 'Расходы на упаковку', 'Доставка', 'Цена за рекламу', 'Цена Kaspi округл. до 10 (₸)', 'Количество', 'Дни доставки', 'Ссылка товара КASPI', 'Код товара Kaspi'],
+    ['WBFIC0015', 'Герой нашего времени', 1500, 0.03, 0.125, 40, 10, 0, 2650, 30, 2, 'https://kaspi.kz/shop/p/x-166628759/', ''],
+  ]);
+  const restore = install(fake);
+  const kv = globalThis.__GB_DEMPING_KV;
+  kv.memory.clear(); kv.index = null; kv.indexAt = 0; kv.functionsPromise = Promise.resolve(null);
+  if (globalThis.__GB_DEMPING_CATALOG) { globalThis.__GB_DEMPING_CATALOG.functionsPromise = Promise.resolve(null); }
+  if (service.__test.reset) service.__test.reset();
+  const relay = loadRelay();
+  const originalFetch = globalThis.fetch;
+  const originalWarn = console.warn;
+  const warnings = [];
+  try {
+    globalThis.fetch = relayFetch(relay);
+    await service.addProducts(['WBFIC0015']);
+    await service.updateProducts([{ sku: 'WBFIC0015', enabled: true }]);
+    await service.saveSettings({ mode: 'live', botEnabled: true });
+    await service.checkProducts(['WBFIC0015']);
+    assert.equal((await store.getResults({ fresh: true })).WBFIC0015.price, 2590);
+    const feedBefore = await service.feed();
+    assert.deepEqual(feedBefore.prices, { WBFIC0015: 2590 });
+
+    // ретранслятор зависает: запрос обрывается по таймауту пачки
+    globalThis.fetch = async (url, init) => hang(init);
+    console.warn = (...a) => warnings.push(a.join(' '));
+    const realTimeout = AbortSignal.timeout;
+    AbortSignal.timeout = () => realTimeout.call(AbortSignal, 20);
+    let r;
+    try { r = await service.checkProducts(['WBFIC0015']); } finally { AbortSignal.timeout = realTimeout; }
+    assert.equal(r.errors, 1);
+    assert.equal(r.relayTimedOut, 1);
+    const result = (await store.getResults({ fresh: true })).WBFIC0015;
+    assert.equal(result.price, 2590); // прежняя
+    assert.deepEqual(result.status, { code: 'kaspiTimeout', text: 'Kaspi не ответил вовремя' });
+    assert.match(result.error, /Kaspi не ответил вовремя/);
+    assert.deepEqual((await service.feed()).prices, { WBFIC0015: 2590 }); // в XML остаётся прежняя цена
+    assert.ok(warnings.some((w) => /\[DEMPING\] цена не изменена у 1 товаров: WBFIC0015 \(Kaspi не ответил вовремя: .*; цена 2590\)/.test(w)), warnings.join('\n'));
+  } finally {
+    globalThis.fetch = originalFetch;
+    console.warn = originalWarn;
     restore();
   }
 }));
