@@ -99,6 +99,16 @@ async function skuExists(sku) {
   return col.some((s) => s.toUpperCase() === String(sku).trim().toUpperCase());
 }
 
+async function priceForSku(sku) {
+  if (!sheets.configured() || !String(sku || '').trim()) return null;
+  const rows = await sheets.getValues(SHEET, 'A:N');
+  const wanted = String(sku).trim().toUpperCase();
+  const row = rows.find((r) => String((r && r[0]) || '').trim().toUpperCase() === wanted);
+  if (!row) return null;
+  const value = Number(row[13]);
+  return Number.isFinite(value) && value > 0 ? value : null;
+}
+
 async function appendRow(card, wholesaleOverride) {
   if (!sheets.configured()) throw new Error('GOOGLE_SERVICE_ACCOUNT_JSON не настроен');
   const p = preview(card, wholesaleOverride);
@@ -134,4 +144,4 @@ async function xmlHasSku(sku) {
   return { url: XML_URL, status: r.status, found };
 }
 
-module.exports = { appendRow, compute, nextSku, preview, skuExists, wholesaleFor, xmlHasSku, PREORDER_DAYS };
+module.exports = { appendRow, compute, nextSku, preview, priceForSku, skuExists, wholesaleFor, xmlHasSku, PREORDER_DAYS };
