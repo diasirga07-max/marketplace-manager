@@ -75,7 +75,7 @@ function origin(req) {
   return `${proto}://${host}`;
 }
 
-const POST_OPS = new Set(['upload-url', 'design', 'design-text', 'parse', 'auto-category', 'auto-attributes', 'save-settings', 'settings-image', 'change-category', 'manual', 'save', 'autofill', 'ai-title', 'ai-description', 'upload', 'validate', 'publish', 'check', 'duplicate', 'delete', 'price-add', 'xml-check', 'flip-create-drafts', 'flip-save-draft', 'flip-save-settings', 'flip-delete-draft']);
+const POST_OPS = new Set(['upload-url', 'design', 'design-text', 'parse', 'auto-category', 'auto-attributes', 'save-settings', 'settings-image', 'change-category', 'manual', 'save', 'autofill', 'ai-title', 'ai-description', 'ai-description-save', 'upload', 'validate', 'publish', 'check', 'duplicate', 'delete', 'price-add', 'xml-check', 'flip-create-drafts', 'flip-save-draft', 'flip-save-settings', 'flip-delete-draft']);
 
 function statusFor(error) {
   if (error && error.code === 'ai_quota') return 429;
@@ -164,6 +164,8 @@ async function handler(req, res) {
       case 'autofill': return send(res, 200, { ok: true, ...(await service.autofill(req, b)) });
       case 'ai-title': return send(res, 200, { ok: true, ...(await service.aiTitle(req, b)) });
       case 'ai-description': return send(res, 200, { ok: true, ...(await service.aiDescription(req, b)) });
+      case 'ai-description-save': return send(res, 200, { ok: true, ...(await service.aiDescriptionSave(req, b)) });
+      case 'ids': return send(res, 200, { ok: true, ...(await service.ids({ status: q.status, q: q.q })) });
       case 'upload': return send(res, 200, { ok: true, ...(await service.upload(b)) });
       case 'upload-url': return send(res, 200, { ok: true, ...(await service.uploadUrl(b)) });
       case 'design': return send(res, 200, { ok: true, ...(await service.designPhoto(req, b)) });

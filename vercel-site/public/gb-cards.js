@@ -41,6 +41,7 @@ html[data-gb-theme=dark] #gbCards,html[data-gb-theme=dark] #gcBar,html[data-gb-t
 .gc-btn{border:1px solid var(--line);background:var(--card);border-radius:10px;padding:8px 13px;font-weight:700;cursor:pointer;color:var(--ink);font-size:13px;font-family:inherit;display:inline-flex;align-items:center;gap:6px;text-decoration:none}
 .gc-btn:hover{border-color:#98a2b3}.gc-btn:disabled{opacity:.45;cursor:not-allowed}
 .gc-btn.green{background:var(--green);border-color:var(--green);color:#fff}.gc-btn.green:hover{background:var(--green2)}
+.gc-btn.red{background:#fff;border-color:var(--red);color:var(--red)}.gc-btn.red:hover{background:#fef3f2}
 .gc-btn.violet{background:var(--violet);border-color:var(--violet);color:#fff}.gc-btn.sm{padding:5px 9px;font-size:12px;border-radius:8px}
 .gc-btn.danger{color:var(--red)}
 .gc-body{padding:16px 18px 110px;display:grid;gap:14px;max-width:1200px;width:100%;margin:0 auto}
@@ -132,11 +133,13 @@ function renderHead(){
   if(S.view==='list'){
     const flip=S.section==='flip';
     h.innerHTML=`<div class="gc-title">${flip?'📚 Kaspi → Flip':'📋 Копирование карточек с МП'}</div>
-      ${flip?`<button class="gc-btn" data-act="flip-reload">↻ Обновить</button><button class="gc-btn green" data-act="flip-manual">＋ Черновик вручную</button>`:`<input class="gc-in" id="gcSearch" placeholder="Поиск: название, SKU, артикул WB" style="max-width:280px" value="${esc(S.q)}"><button class="gc-btn" data-act="reload">↻ Обновить</button><button class="gc-btn" data-act="settings" title="Настройки раздела">⚙ Настройки</button><button class="gc-btn green" data-act="add">＋ Добавить карточку</button>`}
+      ${flip?`<button class="gc-btn" data-act="flip-reload">↻ Обновить</button><button class="gc-btn green" data-act="flip-manual">＋ Черновик вручную</button>`:`<input class="gc-in" id="gcSearch" placeholder="Поиск: название, SKU, артикул WB" style="max-width:280px" value="${esc(S.q)}"><button class="gc-btn" data-act="reload">↻ Обновить</button><button class="gc-btn" data-act="settings" title="Настройки раздела">⚙ Настройки</button><button class="gc-btn" data-act="bulk-desc" title="Переписать описания всех карточек через ИИ">✨ Описания ИИ</button><button class="gc-btn green" data-act="add">＋ Добавить карточки</button>`}
       ${STANDALONE?'':'<button class="gc-btn" data-act="close">✕ Закрыть</button>'}`;
   }else{
     const c=S.card||{};
+    const nv=navPos();
     h.innerHTML=`<button class="gc-btn" data-act="back-list">← К списку</button>
+      ${nv?`<div class="gc-row" style="gap:4px;flex-wrap:nowrap"><button class="gc-btn" data-act="nav" data-dir="-1" ${nv.i<=0||S.busy?'disabled':''} title="Предыдущая карточка (Alt + ←)">‹</button><span style="font-size:13px;color:var(--muted);white-space:nowrap">${nv.i+1} / ${nv.n}</span><button class="gc-btn" data-act="nav" data-dir="1" ${nv.i>=nv.n-1||S.busy?'disabled':''} title="Следующая карточка (Alt + →)">›</button></div>`:''}
       <div class="gc-title" style="font-size:18px">${esc(c.title||'Карточка')} ${c.status?pill(c.status):''}</div>
       <div class="gc-steps">${[1,2,3].map((n,i)=>`${i?'<span class="gc-sep"></span>':''}<button class="gc-step ${S.step===n?'on':S.step>n?'done':''}" data-act="step" data-step="${n}"><b>${n}</b>${['Источник','Данные карточки','Предпросмотр'][i]}</button>`).join('')}</div>
       <button class="gc-btn" data-act="close">✕</button>`;
@@ -236,16 +239,69 @@ function flipDraftHtml(d){
 }
 
 async function loadList(){
+  S.nav=null;
   if(S.section==='flip')return loadFlipData();
   S.loading=true;S.error='';
   try{S.list=await api('list',{params:{status:S.tab,page:S.page,q:S.q}})}catch(e){S.error=e.message}
   finally{S.loading=false;if(S.view==='list')renderBody()}
 }
 
+// ---------- bulk AI descriptions ----------
+// Rewrites descriptions card by card (one request per card, sequential: the AI limit and the store).
+function bulkDescModal(){
+  const counts=(S.list&&S.list.counts)||{};
+  const m=document.createElement('div');m.className='gc-modal';m.innerHTML=`<div class="gc-modal-box" style="width:min(720px,100%)">
+    <div class="gc-row"><b style="font-size:18px;margin-right:auto">✨ Обновить описания через ИИ</b><button class="gc-btn sm" data-close>✕</button></div>
+    <div class="gc-f"><label>Какие карточки</label><select class="gc-in" id="gcBdScope">
+      <option value="all">Все карточки (${counts.all||0})</option>
+      <option value="draft">Только черновики (${counts.draft||0})</option>
+      ${(S.tab&&S.tab!=='all'&&S.tab!=='draft')||S.q?`<option value="current">Как в текущем списке${S.q?` (поиск «${esc(S.q)}»)`:''}</option>`:''}
+    </select><div class="hint">ИИ переписывает описание каждой карточки по описанию с WB (или текущему) и сразу сохраняет. Лист «Авторское право» добавляется сам. У опубликованных карточек описание меняется здесь — в Kaspi оно попадёт после повторной отправки.</div></div>
+    <div id="gcBdMsg"></div>
+    <div class="gc-row" style="justify-content:flex-end"><button class="gc-btn" data-close>Закрыть</button><button class="gc-btn red" id="gcBdStop" style="display:none">⏹ Остановить</button><button class="gc-btn green" id="gcBdGo">Запустить</button></div></div>`;
+  document.body.appendChild(m);
+  const goBtn=$('#gcBdGo',m),stopBtn=$('#gcBdStop',m),msg=$('#gcBdMsg',m);
+  let running=false,stop=false,lastFails=[];
+  const run=async(items,label)=>{
+    running=true;stop=false;$('#gcBdScope',m).disabled=true;goBtn.disabled=true;
+    stopBtn.style.display='';stopBtn.disabled=false;stopBtn.textContent='⏹ Остановить';
+    let ok=0,i=0;const fails=[];const t0=Date.now();
+    const draw=(cur)=>{const pct=Math.round(i/items.length*100);const left=i?Math.max(1,Math.round((Date.now()-t0)/i*(items.length-i)/60000)):0;
+      msg.innerHTML=`<div class="gc-card" style="padding:10px 12px;display:grid;gap:8px">
+        <div style="font-size:13px"><b>${esc(label)}</b>: ${i} из ${items.length} · готово ${ok}${fails.length?` · <span style="color:var(--red)">ошибок ${fails.length}</span>`:''}${i&&i<items.length?` · осталось ≈ ${left} мин`:''}</div>
+        <div style="height:8px;background:var(--line);border-radius:99px;overflow:hidden"><div style="height:100%;width:${pct}%;background:var(--green)"></div></div>
+        ${cur?`<div style="font-size:13px;color:var(--muted)"><span class="gc-spin"></span> ${esc(cur.sku||'')} · ${esc(cur.title||'')}</div>`:''}
+        ${fails.length?`<div style="max-height:22vh;overflow:auto;font-size:12px;display:grid;gap:3px">${fails.map(f=>`<div><b>${esc(f.sku||'')}</b> ${esc(f.title||'')} — <span style="color:var(--red)">${esc(f.msg)}</span></div>`).join('')}</div>`:''}</div>`};
+    for(;i<items.length;i++){
+      if(stop)break;
+      const it=items[i];draw(it);
+      try{await api('ai-description-save',{body:{id:it.id},timeout:58000,label:'ИИ описание'});ok++}
+      catch(e){fails.push({...it,msg:e.message});if(!ok&&fails.length>=3){notice('ИИ не отвечает — остановлено. Проверьте лимит Cloudflare AI.','err');break}}
+    }
+    draw(null);running=false;stopBtn.style.display='none';goBtn.disabled=false;
+    msg.insertAdjacentHTML('beforeend',`<div class="gc-note ${fails.length?'warn':'ok'}" style="margin-top:8px">Описания обновлены: <b>${ok}</b>${fails.length?` · ошибок: ${fails.length}`:''}${stop?' · остановлено вручную':''}.</div>`);
+    lastFails=fails;goBtn.textContent=fails.length?`Повторить для ошибок (${fails.length})`:'Запустить ещё раз';
+    S.nav=null;loadList();
+  };
+  stopBtn.onclick=()=>{stop=true;stopBtn.disabled=true;stopBtn.textContent='Останавливаем после текущей…'};
+  goBtn.onclick=async()=>{
+    if(running)return;
+    if(lastFails.length){const retry=lastFails;lastFails=[];return run(retry,'Повтор')}
+    const scope=$('#gcBdScope',m).value;
+    const params=scope==='all'?{status:'all',q:''}:scope==='draft'?{status:'draft',q:''}:{status:S.tab||'all',q:S.q||''};
+    let items;
+    try{items=(await api('ids',{params,timeout:20000})).items||[]}catch(e){notice(e.message,'err');return}
+    if(!items.length){notice('Нет карточек','warn');return}
+    if(!confirm(`Переписать описания у ${items.length} карточек через ИИ?\n\nТекущие описания будут заменены.`))return;
+    run(items,'Описания');
+  };
+  m.addEventListener('click',e=>{if(!running&&(e.target===m||e.target.closest('[data-close]')))m.remove()});
+}
+
 // ---------- add ----------
-// Up to 10 WB links at once (one per line, or separated by spaces/commas). Links are processed one
+// Up to 100 WB links at once (one per line, or separated by spaces/commas). Links are processed one
 // after another (each: WB → category → attributes) — the server store is not written in parallel.
-const MAX_LINKS=10;
+const MAX_LINKS=100;
 function splitLinks(text){
   const seen=new Set(),out=[];
   for(const raw of String(text||'').split(/[\s,;]+/)){
@@ -258,19 +314,20 @@ function splitLinks(text){
 function addModal(prefill=''){
   const m=document.createElement('div');m.className='gc-modal';m.innerHTML=`<div class="gc-modal-box" style="width:min(760px,100%)">
     <div class="gc-row"><b style="font-size:18px;margin-right:auto">Добавить карточки</b><button class="gc-btn sm" data-close>✕</button></div>
-    <div class="gc-f"><label>Ссылки на товары WB — до ${MAX_LINKS} штук, каждая с новой строки</label><textarea class="gc-ta" id="gcUrl" style="min-height:150px;font-size:14px" placeholder="https://www.wildberries.ru/catalog/123456/detail.aspx&#10;https://www.wildberries.ru/catalog/654321/detail.aspx&#10;или просто артикулы WB">${esc(prefill)}</textarea><div class="hint" id="gcUrlHint">Подходит wildberries.ru, global.wildberries.ru или просто артикул WB. Повторы убираются автоматически.</div></div>
+    <div class="gc-f"><label>Ссылки на товары WB — до ${MAX_LINKS} штук, каждая с новой строки. Не закрывайте вкладку, пока идёт копирование (≈20–40 с на товар)</label><textarea class="gc-ta" id="gcUrl" style="min-height:150px;font-size:14px" placeholder="https://www.wildberries.ru/catalog/123456/detail.aspx&#10;https://www.wildberries.ru/catalog/654321/detail.aspx&#10;или просто артикулы WB">${esc(prefill)}</textarea><div class="hint" id="gcUrlHint">Подходит wildberries.ru, global.wildberries.ru или просто артикул WB. Повторы убираются автоматически.</div></div>
     <div id="gcAddMsg"></div>
-    <div class="gc-row" style="justify-content:flex-end"><button class="gc-btn" data-close>Отмена</button><button class="gc-btn green" id="gcGo">Скопировать карточки</button></div></div>`;
+    <div class="gc-row" style="justify-content:flex-end"><button class="gc-btn" data-close>Отмена</button><button class="gc-btn red" id="gcStop" style="display:none">⏹ Остановить</button><button class="gc-btn green" id="gcGo">Скопировать карточки</button></div></div>`;
   document.body.appendChild(m);
   const inp=$('#gcUrl',m),btn=$('#gcGo',m),hint=$('#gcUrlHint',m);inp.focus();
   const count=()=>{const n=splitLinks(inp.value).length;btn.textContent=n>1?`Скопировать карточки (${n})`:'Скопировать карточку';btn.disabled=n>MAX_LINKS;hint.innerHTML=n>MAX_LINKS?`<span style="color:var(--red)">Ссылок ${n} — за один раз можно до ${MAX_LINKS}. Удалите лишние.</span>`:'Подходит wildberries.ru, global.wildberries.ru или просто артикул WB. Повторы убираются автоматически.'};
   inp.addEventListener('input',count);count();
-  let running=false;
+  let running=false,stop=false;
+  $('#gcStop',m).onclick=()=>{stop=true;$('#gcStop',m).disabled=true;$('#gcStop',m).textContent='Останавливаем после текущей…'};
   const go=async()=>{
     if(running)return;
     const links=splitLinks(inp.value);if(!links.length)return;
     if(links.length>MAX_LINKS){notice(`За один раз можно до ${MAX_LINKS} ссылок`,'warn');return}
-    running=true;inp.disabled=true;btn.disabled=true;btn.innerHTML='<span class="gc-spin"></span> Копируем…';
+    running=true;inp.disabled=true;btn.disabled=true;btn.innerHTML='<span class="gc-spin"></span> Копируем…';$('#gcStop',m).style.display='';
     const rows=links.map(url=>({url,st:{},card:null,failed:false,done:false}));
     const STEPS=[['wb','WB'],['cat','Категория'],['attr','Характеристики']];
     const icon=x=>x&&x.state==='ok'?'✅':x&&x.state==='err'?'❌':x&&x.state==='run'?'<span class="gc-spin"></span>':'⏳';
@@ -284,6 +341,8 @@ function addModal(prefill=''){
         ${r.manual?`<div style="margin-left:22px"><button class="gc-btn sm" data-manual="${i}">Ввести данные вручную</button></div>`:''}</div>`}).join('')+'</div>'};
     draw();
     for(const r of rows){
+      if(stop){r.skipped=true;continue}
+      btn.innerHTML=`<span class="gc-spin"></span> Копируем ${rows.indexOf(r)+1} из ${rows.length}…`;
       const run=async(k,fn)=>{r.st[k]={state:'run'};draw();try{const x=await fn();r.st[k]={state:'ok'};draw();return x}catch(e){r.st[k]={state:'err',msg:e.message};draw();throw e}};
       try{
         const x=await run('wb',()=>api('parse',{body:{url:r.url},timeout:45000,label:'Создание черновика (WB → фото → артикул → сохранение)'}));
@@ -291,12 +350,13 @@ function addModal(prefill=''){
       }catch(e){r.failed=true;r.done=true;if(e.code==='wb_blocked'||e.code==='step_timeout')r.manual=true;draw();continue}
       r.failed=await autoSteps(r.card,run);r.done=true;draw();
     }
-    running=false;
-    const ok=rows.filter(r=>r.card),bad=rows.filter(r=>!r.card);
+    running=false;$('#gcStop',m).style.display='none';
+    const skipped=rows.filter(r=>r.skipped).length;
+    const ok=rows.filter(r=>r.card),bad=rows.filter(r=>!r.card&&!r.skipped);
     if(rows.length===1&&ok.length&&!ok[0].failed){m.remove();openCard(ok[0].card.id,2);return}
     btn.disabled=false;btn.textContent='Готово — к списку';btn.onclick=()=>{m.remove();S.tab='all';S.page=1;loadList()};
     const dups=rows.filter(r=>r.dup).length;
-    $('#gcAddMsg',m).insertAdjacentHTML('beforeend',`<div class="gc-note ${bad.length?'warn':'ok'}" style="margin-top:8px">Создано черновиков: <b>${ok.length}</b> из ${rows.length}${bad.length?` · не получилось: ${bad.length}`:''}${dups?` · уже копировались раньше: ${dups}`:''}. Цена у всех — 6000 ₸, её можно поменять позже.</div>`);
+    $('#gcAddMsg',m).insertAdjacentHTML('beforeend',`<div class="gc-note ${bad.length?'warn':'ok'}" style="margin-top:8px">Создано черновиков: <b>${ok.length}</b> из ${rows.length}${bad.length?` · не получилось: ${bad.length}`:''}${dups?` · уже копировались раньше: ${dups}`:''}${skipped?` · остановлено, не обработано: ${skipped}`:''}. Цена у всех — 6000 ₸, её можно поменять позже.</div>`);
     loadList();
   };
   btn.onclick=go;inp.addEventListener('keydown',e=>{if(e.key==='Enter'&&(e.ctrlKey||e.metaKey))go()});
@@ -352,6 +412,21 @@ function setCard(c){S.card=JSON.parse(JSON.stringify(c));S.orig=JSON.stringify(e
 async function loadSettings(){try{S.settings=(await api('settings',{timeout:20000})).settings}catch{}}
 const sheet=()=>S.settings&&S.settings.copyrightImage;
 
+// ---------- navigation between cards (same filter/search as the list, all pages) ----------
+function navKey(){return `${S.tab||'all'}|${S.q||''}`}
+function navPos(){const N=S.nav;if(!N||N.key!==navKey()||!S.card)return null;const i=N.items.findIndex(x=>x.id===S.card.id);return i<0?null:{i,n:N.items.length}}
+async function loadNav(force=false){
+  if(!force&&S.nav&&S.nav.key===navKey())return;
+  const key=navKey();
+  try{const r=await api('ids',{params:{status:S.tab||'all',q:S.q||''},timeout:20000});S.nav={key,items:r.items||[]};if(S.view==='card')renderHead()}catch{}
+}
+async function goNav(dir){
+  const p=navPos();if(!p||S.busy)return;
+  const next=S.nav.items[p.i+dir];if(!next)return;
+  if(dirty()&&!(await save(true)))return;
+  openCard(next.id,S.step===1?2:S.step);
+}
+
 async function openCard(id,step=2,card=null){
   S.view='card';S.id=id;S.step=step;S.error='';S.card=null;S.errors=null;S.payload=null;writeUrl();
   if(S.id!==S.photosFor){S.photosFor=S.id;S.sel=new Set();S.pending=[];S.working=new Set();S.results=[];S.batch=null;S.photoMenu='';S.designStyle=null}
@@ -362,8 +437,11 @@ async function openCard(id,step=2,card=null){
     render();
     loadCats();
     if(S.card.categoryCode)loadAttrs(S.card.categoryCode);
+    loadNav();
+    if(S.step===3)goStep3Refresh();
   }catch(e){S.error=e.message;renderBody()}
 }
+async function goStep3Refresh(){S.payload=null;S.errors=null;try{const v=await api('validate',{body:{id:S.card.id}});S.payload=v.payload;S.errors=v.errors}catch(e){S.errors=[{message:e.message}]}if(S.step===3&&S.view==='card')renderBody()}
 
 async function loadCats(){
   if(S.cats||S.catsLoading)return;S.catsLoading=true;
@@ -911,6 +989,8 @@ async function onClick(e){
     case 'check-row':S.menu='';return checkStatus(id);
     case 'dup':S.menu='';try{await api('duplicate',{body:{id}});notice('Карточка продублирована','ok')}catch(err){notice(err.message,'err')}return loadList();
     case 'del':S.menu='';if(!confirm('Удалить карточку из списка? В Kaspi ничего не удаляется.'))return renderBody();try{await api('delete',{body:{id}});notice('Удалено','ok')}catch(err){notice(err.message,'err')}return loadList();
+    case 'nav':return goNav(Number(t.dataset.dir));
+    case 'bulk-desc':return bulkDescModal();
     case 'back-list':if(dirty()&&!confirm('Есть несохранённые изменения. Выйти без сохранения?'))return;S.view='list';S.card=null;writeUrl();render();return loadList();
     case 'step':return goStep(Number(t.dataset.step));
     case 'prev':return goStep(S.step-1);
@@ -1032,6 +1112,7 @@ if(STANDALONE){
   let tries=0;const boot=setInterval(()=>{if(ensureNav()||++tries>120)clearInterval(boot)},300);
 }
 window.addEventListener('keydown',e=>{if(e.key!=='Escape'||!S.open||document.querySelector('.gc-modal'))return;const cl=$('#gcCatList');if(cl)cl.remove()});
+document.addEventListener('keydown',e=>{if(!S.open||S.view!=='card'||!e.altKey)return;if(e.key==='ArrowLeft'){e.preventDefault();goNav(-1)}else if(e.key==='ArrowRight'){e.preventDefault();goNav(1)}});
 window.addEventListener('beforeunload',e=>{if(S.open&&dirty()){e.preventDefault();e.returnValue=''}});
 window.GBCards={open,close};
 })();
