@@ -196,18 +196,19 @@ function rgba(hex, a) {
 
 function titleSize(text, big) {
   const n = String(text || '').length;
-  if (big) return n > 34 ? 38 : n > 24 ? 44 : 54;
-  return n > 34 ? 30 : n > 24 ? 34 : 40;
+  // Large captions: readable on a phone screen in the Kaspi feed.
+  if (big) return n > 44 ? 50 : n > 34 ? 56 : n > 24 ? 64 : 74;
+  return n > 44 ? 42 : n > 34 ? 48 : n > 24 ? 54 : 60;
 }
 
 function pointsRow(points, { size, color, accent, weight }) {
   if (!points.length) return null;
   return h('div', { display: 'flex', flexWrap: 'wrap', justifyContent: 'center', gap: 8, marginTop: 10 },
     points.map((p) => h('div', {
-      display: 'flex', alignItems: 'center', gap: 7, padding: '4px 12px', borderRadius: 999,
+      display: 'flex', alignItems: 'center', gap: 9, padding: '6px 16px', borderRadius: 999,
       backgroundColor: rgba(accent, 0.14), border: `2px solid ${rgba(accent, 0.55)}`,
       fontSize: size, fontWeight: weight, color,
-    }, [h('div', { width: 10, height: 10, borderRadius: 999, backgroundColor: accent }, []), p])));
+    }, [h('div', { width: 14, height: 14, borderRadius: 999, backgroundColor: accent }, []), p])));
 }
 
 // Kazakh block on top (bigger, visual priority), Russian at the bottom, «Модель GB100» in a corner.
@@ -219,17 +220,17 @@ function layout(texts, style) {
   const accent = style.accent_color;
   const band = (dir) => `linear-gradient(${dir}, rgba(${scrim},0.88) 0%, rgba(${scrim},0.72) 60%, rgba(${scrim},0) 100%)`;
   return h('div', { width: SIZE, height: SIZE, display: 'flex', flexDirection: 'column', justifyContent: 'space-between', position: 'relative', fontFamily: 'Noto Sans' }, [
-    h('div', { display: 'flex', flexDirection: 'column', alignItems: 'center', padding: '58px 90px 40px', backgroundImage: band('to bottom') }, [
+    h('div', { display: 'flex', flexDirection: 'column', alignItems: 'center', padding: '50px 60px 40px', backgroundImage: band('to bottom') }, [
       texts.kz_title ? h('div', { display: 'flex', textAlign: 'center', justifyContent: 'center', fontFamily: family, fontWeight: 700, fontSize: titleSize(texts.kz_title, true), lineHeight: 1.12, color }, texts.kz_title) : null,
-      pointsRow(texts.kz_points, { size: 21, color, accent, weight: 600 }),
+      pointsRow(texts.kz_points, { size: 32, color, accent, weight: 600 }),
     ].filter(Boolean)),
-    h('div', { display: 'flex', flexDirection: 'column', alignItems: 'center', padding: '36px 90px 26px', backgroundImage: band('to top') }, [
+    h('div', { display: 'flex', flexDirection: 'column', alignItems: 'center', padding: '36px 60px 26px', backgroundImage: band('to top') }, [
       texts.ru_title ? h('div', { display: 'flex', textAlign: 'center', justifyContent: 'center', fontFamily: family, fontWeight: 700, fontSize: titleSize(texts.ru_title, false), lineHeight: 1.15, color }, texts.ru_title) : null,
-      pointsRow(texts.ru_points, { size: 18, color, accent, weight: 400 }),
+      pointsRow(texts.ru_points, { size: 28, color, accent, weight: 400 }),
     ].filter(Boolean)),
     h('div', {
       position: 'absolute', top: 14, right: 16, display: 'flex', padding: '3px 10px', borderRadius: 8,
-      fontSize: 16, fontWeight: 600, color: dark ? '#ffffff' : '#1d1d1f', backgroundColor: dark ? 'rgba(0,0,0,0.45)' : 'rgba(255,255,255,0.75)',
+      fontSize: 22, fontWeight: 600, color: dark ? '#ffffff' : '#1d1d1f', backgroundColor: dark ? 'rgba(0,0,0,0.45)' : 'rgba(255,255,255,0.75)',
       border: `1px solid ${dark ? 'rgba(255,255,255,0.35)' : 'rgba(0,0,0,0.15)'}`,
     }, 'Модель GB100'),
   ]);

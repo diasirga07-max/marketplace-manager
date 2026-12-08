@@ -2,7 +2,7 @@
 
 // Copyright notice for every card (section settings, editable):
 //  • a bilingual text block always at the end of the description (exactly once);
-//  • a copyright sheet image always as the LAST photo (WB/own photos: at most 9, so ≤ 10 in total).
+//  • a copyright sheet image always as the LAST photo (Kaspi gets at most 9 product photos + the sheet = 10).
 
 const DEFAULT_TEXT = 'Тауар карточкасындағы суреттер авторлық құқықпен қорғалған. Суреттерді құқық иесінің рұқсатынсыз көшіруге, таратуға және пайдалануға тыйым салынады.\n'
   + 'Изображения в карточке товара защищены авторским правом. Копирование, распространение и использование изображений без разрешения правообладателя запрещено.';
@@ -47,10 +47,11 @@ function sheetUrl(settings, origin) {
   return (settings && settings.copyrightImage) || `${origin}${DEFAULT_IMAGE_PATH}`;
 }
 
-// Product photos without the sheet, at most 9.
+// Product photos without the sheet. All of them are kept on the draft (every WB photo is copied,
+// the user deletes the extra ones); Kaspi gets at most MAX_PHOTOS — checked before publishing.
 function productPhotos(images, settings) {
   const sheet = settings && settings.copyrightImage;
-  return (Array.isArray(images) ? images : []).filter((u) => u && u !== sheet && !String(u).includes('/cards-copyright.jpg')).slice(0, MAX_PHOTOS);
+  return (Array.isArray(images) ? images : []).filter((u) => u && u !== sheet && !String(u).includes('/cards-copyright.jpg'));
 }
 
 module.exports = { DEFAULT_IMAGE_PATH, DEFAULT_TEXT, MAX_PHOTOS, applyBlock, productPhotos, sheetUrl, stripBlock };
