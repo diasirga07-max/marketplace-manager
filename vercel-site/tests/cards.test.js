@@ -9,6 +9,7 @@ const ai = require('../lib/cards/ai');
 const kaspi = require('../lib/cards/kaspi');
 const { createService } = require('../lib/cards/service');
 const handler = require('../lib/cards/handler');
+const isbnLib = require('../lib/cards/isbn');
 
 test('WB link / article parsing', () => {
   assert.equal(wb.parseNmId('https://global.wildberries.ru/catalog/1535261538/detail.aspx'), 1535261538);
@@ -106,7 +107,7 @@ function fakes(overrides = {}) {
       async schema() { return { type: 'array', items: { type: 'object', required: ['sku', 'title', 'category'] } }; },
       async importProducts(body) { calls.imported.push(body); return { code: 'IMP-1', status: 'UPLOADED' }; },
       async importStatus() { return { code: 'IMP-1', status: 'FINISHED' }; },
-      async importResult() { return [{ sku: 'KITAPENT00107', status: 'SUCCESS' }]; },
+      async importResult() { return [{ sku: 'WBBOOK00001', status: 'SUCCESS' }]; },
     },
     ai: {
       ...ai,
@@ -117,10 +118,12 @@ function fakes(overrides = {}) {
     price: {
       ...price,
       async nextSku(extra) { return extra.includes('KITAPENT00107') ? 'KITAPENT00108' : 'KITAPENT00107'; },
+      async nextWbSku({ book, extra }) { return price.__testNextWbSku({ book, extra, sheet: [] }); },
       async skuExists() { return false; },
       async appendRow(card, w) { calls.appended.push({ sku: card.sku, w }); return { row: 6452, ...price.preview(card, w) }; },
       async xmlHasSku() { return { found: true }; },
     },
+    isbn: { ...isbnLib, async lookup() { return ''; } },
     ...overrides,
   };
   return { service: createService(deps), calls, deps };
@@ -132,9 +135,12 @@ test('full flow: parse → draft → publish → cron → price row', async () =
   assert.equal(created.card.categoryCode, '', 'parse only reads WB; category is a separate step');
   await service.autoCategory({}, { id: created.card.id });
   const { card } = await service.autoAttributes({}, { id: created.card.id });
-  assert.equal(card.sku, 'KITAPENT00107');
+  assert.equal(card.sku, 'WBBOOK00001', 'WB book → WBBOOK + number');
   assert.equal(card.brand, 'КЛЭВРИКА');
-  assert.equal(card.images.length, 9, 'max 9 WB photos + the copyright sheet');
+  assert.equal(card.images.length, 10, 'every WB photo is copied to the draft');
+  assert.equal(card.price, 6000, 'default price 6000 ₸');
+  assert.equal(card.isbnSource, 'generated');
+  assert.ok(isbnLib.valid13(card.isbn) && card.isbn.startsWith('978601'), card.isbn);
   assert.match(card.description, /\n\nТауар карточкасындағы суреттер авторлық құқықпен қорғалған\./);
   assert.equal(card.categoryCode, 'Master - Encyclopedias');
   assert.equal(card.attributes['Books*Pages'], 160);
@@ -143,12 +149,17 @@ test('full flow: parse → draft → publish → cron → price row', async () =
 
   // Draft survives a reload; next SKU skips the one already taken by this draft.
   assert.equal((await service.find(card.id)).title, card.title);
-  assert.equal(await service.nextSku(), 'KITAPENT00108');
+  assert.equal(await service.nextSku({ book: true }), 'WBBOOK00002');
+  assert.equal(await service.nextSku(), 'WB00002', 'shared counter for WB and WBBOOK');
 
   // Price is mandatory.
+  await service.save({ id: card.id, patch: { price: '' } });
   let v = await service.validate({}, { id: card.id, origin: 'https://site' });
   assert.equal(v.ok, false);
   assert.ok(v.errors.some((e) => e.field === 'price'));
+  // More than 9 photos (+ sheet) → publish is blocked until the extra ones are deleted.
+  assert.ok(v.errors.some((e) => e.field === 'images' && /удалите лишние: 1/.test(e.message)), JSON.stringify(v.errors));
+  await service.save({ id: card.id, patch: { images: card.images.slice(0, 9) } });
 
   // Missing mandatory attribute is reported.
   await service.save({ id: card.id, patch: { price: 4990, attributes: { 'Books*Pages': 160 } } });
@@ -171,7 +182,7 @@ test('full flow: parse → draft → publish → cron → price row', async () =
   assert.equal(pub.card.status, 'review');
   assert.equal(pub.card.kaspiImportCode, 'IMP-1');
   const sent = calls.imported[0][0];
-  assert.equal(sent.sku, 'KITAPENT00107');
+  assert.equal(sent.sku, 'WBBOOK00001');
   assert.equal(sent.images.length, 10, '9 photos + the copyright sheet');
   assert.equal(sent.images[9].url, 'https://site/cards-copyright.jpg?v=2', 'the sheet is always last');
   assert.equal((sent.description.match(/авторским правом/g) || []).length, 1);
@@ -186,7 +197,7 @@ test('full flow: parse → draft → publish → cron → price row', async () =
   assert.equal(after.status, 'published');
 
   const preview = await service.pricePreview({ id: card.id });
-  assert.equal(preview.preview.columns.A, 'KITAPENT00107');
+  assert.equal(preview.preview.columns.A, 'WBBOOK00001');
   const added = await service.priceAdd({ id: card.id, wholesale: preview.preview.wholesale });
   assert.equal(added.card.priceRow.row, 6452);
   assert.equal(added.card.priceRow.xmlFound, true);
@@ -228,7 +239,7 @@ test('Kaspi import error marks the card as error', async () => {
   const { card } = await service.createFromWb({}, { url: '1' });
   await service.autoCategory({}, { id: card.id });
   await service.autoAttributes({}, { id: card.id });
-  await service.save({ id: card.id, patch: { price: 1000 } });
+  await service.save({ id: card.id, patch: { price: 1000, images: card.images.slice(0, 9) } });
   await assert.rejects(service.publish({}, { id: card.id, origin: 'x' }), /bad category/);
   const c = await service.find(card.id);
   assert.equal(c.status, 'error');
@@ -411,13 +422,15 @@ test('pipeline: WB first, AI only for empty fields, AI outage keeps WB values', 
   const r = await service.autoAttributes({}, { id: card.id });
   const c = r.card;
   assert.ok(!seen.includes('Books*Bind'), 'AI is not asked about fields filled from WB');
-  assert.ok(seen.includes('Books*Author') && seen.includes('Books*ISBN'));
+  assert.ok(seen.includes('Books*Author') && !seen.includes('Books*ISBN'), 'ISBN comes from the card, not from AI');
+  assert.equal(c.attributes['Books*ISBN'], c.isbn);
+  assert.equal(c.attrSource['Books*ISBN'], 'isbn');
   assert.equal(c.attributes['Books*Bind'], 'v0', 'WB value is not overwritten by AI');
   assert.equal(c.attrSource['Books*Bind'], 'wb');
   assert.equal(c.attributes['Books*Author'], 'Иванова А.');
   assert.equal(c.attrSource['Books*Author'], 'ai');
-  assert.equal(c.auto.fill.wb, 10);
-  assert.deepEqual(c.auto.fill.missing, ['ISBN']);
+  assert.equal(c.auto.fill.wb, 11);
+  assert.deepEqual(c.auto.fill.missing, []);
 
   // AI down: WB transfer still works, error is one short line.
   const second = fakes();
@@ -427,10 +440,10 @@ test('pipeline: WB first, AI only for empty fields, AI outage keeps WB values', 
   const c2 = (await second.service.createFromWb({}, { url: '891111406' })).card;
   await second.service.autoCategory({}, { id: c2.id });
   const r2 = (await second.service.autoAttributes({}, { id: c2.id })).card;
-  assert.equal(r2.auto.fill.wb, 10);
+  assert.equal(r2.auto.fill.wb, 11);
   assert.equal(r2.auto.aiError, 'AI недоступен');
   assert.equal((r2.auto.notes || {}).attributes, undefined, 'the AI error is shown once, not per step');
-  assert.deepEqual(r2.auto.fill.missing.sort(), ['ISBN', 'Автор']);
+  assert.deepEqual(r2.auto.fill.missing.sort(), ['Автор']);
 });
 
 // ---------- Blob storage ----------
@@ -510,9 +523,9 @@ test('copyright block: appended once after an empty line, idempotent, replaced w
   assert.equal(cr.applyBlock('', {}), cr.DEFAULT_TEXT);
 });
 
-test('copyright sheet: product photos ≤ 9, the sheet never counts as a product photo', () => {
+test('copyright sheet: all product photos kept on the draft, the sheet never counts as a product photo', () => {
   const photos = Array.from({ length: 12 }, (_, i) => `https://basket-01.wbbasket.ru/vol1/part1/1/images/big/${i + 1}.webp`);
-  assert.equal(cr.productPhotos(photos, {}).length, 9);
+  assert.equal(cr.productPhotos(photos, {}).length, 12, 'every WB photo stays; extra ones are deleted by hand');
   assert.deepEqual(cr.productPhotos(['a', 'https://site/cards-copyright.jpg', 'b'], {}), ['a', 'b']);
   assert.deepEqual(cr.productPhotos(['a', 'https://blob/sheet.jpg'], { copyrightImage: 'https://blob/sheet.jpg' }), ['a']);
   assert.equal(cr.sheetUrl({}, 'https://site'), 'https://site/cards-copyright.jpg?v=2');
@@ -631,7 +644,7 @@ const sharpLib = require('sharp');
 test('upload limit is counted from the photos on screen, not from the saved card', async () => {
   const { service } = fakes();
   const { card } = await service.createFromWb({}, { url: '1' });
-  assert.equal(card.images.length, 9, 'saved card is full (9 + sheet)');
+  assert.equal(card.images.length, 10, 'all WB photos are on the draft');
   const data = (await sharpLib({ create: { width: 10, height: 10, channels: 3, background: '#fff' } }).jpeg().toBuffer()).toString('base64');
   // the user deleted 3 photos on screen (not saved yet) → 6 shown → upload allowed
   const r = await service.upload({ id: card.id, data, count: 6 });
@@ -767,4 +780,74 @@ test('design plan normalisation: Kazakh/Russian texts trimmed, max 3 points, sty
   assert.equal(p.texts.kz_points.length, 3);
   assert.equal(p.style.text_color, '#ffffff', 'invalid colour → readable default');
   assert.equal(p.style.font, 'serif');
+});
+
+// ---------- WB articles, ISBN ----------
+test('WB articles: WB00001 for goods, WBBOOK00001 for books, one shared counter, never repeats', () => {
+  const next = price.__testNextWbSku;
+  assert.equal(next({ book: true, extra: [] }), 'WBBOOK00001');
+  assert.equal(next({ book: false, extra: [] }), 'WB00001');
+  assert.equal(next({ book: false, extra: ['WBBOOK00001', 'KITAPENT00107'] }), 'WB00002');
+  assert.equal(next({ book: true, extra: ['WB00007'], sheet: ['WBBOOK00003', 'KITAPENT00001'] }), 'WBBOOK00008', '«Прайс KASPI» and site cards are both checked');
+  assert.equal(next({ book: true, extra: ['wbbook00009'] }), 'WBBOOK00010', 'case-insensitive');
+});
+
+test('ISBN: check digit by the 1/3 rule, normalisation, extraction from WB options', () => {
+  // 978-601-1234-56-? : 9+21+8+18+0+3+1+6+3+12+5+18 = 104 → 10 − 4 = 6
+  assert.equal(isbnLib.check13('978601123456'), 6);
+  assert.equal(isbnLib.check13('978601123458'), 0, 'result 10 becomes 0');
+  assert.equal(isbnLib.normalize('978-5-17-118366-0'), '9785171183660');
+  assert.equal(isbnLib.normalize('978-5-17-118366-1'), '', 'wrong check digit');
+  assert.equal(isbnLib.normalize('5-17-118366-X'), '9785171183660', 'ISBN-10 → ISBN-13');
+  assert.equal(isbnLib.fromOptions([{ name: 'Автор', value: 'X' }, { name: 'ISBN', value: '978-5-17-000000-1, 978-5-17-118366-0' }]), '9785171183660');
+  assert.equal(isbnLib.format('9786011234566'), '978-601-1234-56-6');
+  const g = isbnLib.generate(new Set());
+  assert.ok(g.startsWith('978601') && g.length === 13 && isbnLib.valid13(g), g);
+  let calls = 0;
+  const seq = [0.123456, 0.123456, 0.654321];
+  const taken = new Set([isbnLib.generate(new Set(), () => 0.123456)]);
+  const g2 = isbnLib.generate(taken, () => { calls += 1; return seq[calls - 1]; });
+  assert.ok(!taken.has(g2), 'generated ISBN never repeats a taken one');
+  assert.equal(isbnLib.isBookWb({ subject: 'Книги', options: [] }), true);
+  assert.equal(isbnLib.isBookWb({ subject: 'Игрушки', options: [] }), false);
+});
+
+test('ISBN search: 2 s limit, title must match, never throws', async () => {
+  const ok = async () => ({ ok: true, json: async () => ({ items: [
+    { volumeInfo: { title: 'Совсем другая книга', industryIdentifiers: [{ type: 'ISBN_13', identifier: '9785171183660' }] } },
+    { volumeInfo: { title: 'Энциклопедия для мальчиков', industryIdentifiers: [{ type: 'ISBN_10', identifier: '517118366X' }] } },
+  ] }) });
+  assert.equal(await isbnLib.lookup({ title: 'Энциклопедия для мальчиков. Книга для мальчиков 8 лет' }, { fetchImpl: ok }), '9785171183660');
+  const slow = (url, { signal }) => new Promise((_, reject) => { const t = setTimeout(() => reject(new Error('late')), 5000); signal.addEventListener('abort', () => { clearTimeout(t); reject(new Error('aborted')); }); });
+  const t0 = Date.now();
+  assert.equal(await isbnLib.lookup({ title: 'Книга' }, { fetchImpl: slow, timeout: 150 }), '');
+  assert.ok(Date.now() - t0 < 1000);
+  assert.equal(await isbnLib.lookup({ title: 'Книга' }, { fetchImpl: async () => { throw new Error('net'); } }), '');
+});
+
+test('ISBN on a new card: WB first, then search, then generated; non-books get none', async () => {
+  const fromWb = fakes();
+  const base = await fromWb.deps.wb.parse();
+  fromWb.deps.wb.parse = async () => ({ ...base, options: [...base.options, { name: 'ISBN', value: '978-5-17-118366-0' }] });
+  const a = (await fromWb.service.createFromWb({}, { url: '1' })).card;
+  assert.equal(a.isbn, '9785171183660');
+  assert.equal(a.isbnSource, 'wb');
+
+  const searched = fakes();
+  searched.deps.isbn.lookup = async () => '9786010000001';
+  const b = (await searched.service.createFromWb({}, { url: '1' })).card;
+  assert.equal(b.isbnSource, 'search');
+
+  const toy = fakes();
+  toy.deps.wb.parse = async () => ({ ...base, subject: 'Конструкторы', subjectRoot: 'Игрушки', options: [] });
+  const c = (await toy.service.createFromWb({}, { url: '1' })).card;
+  assert.equal(c.sku, 'WB00001');
+  assert.equal(c.isbn, '');
+  assert.equal(c.price, 6000);
+
+  // a wrong ISBN typed by hand is reported before publishing
+  await fromWb.service.save({ id: a.id, patch: { isbn: '9785171183661' } });
+  const v = await fromWb.service.validate({}, { id: a.id, origin: 'https://site' });
+  assert.ok(v.errors.some((e) => e.field === 'isbn'));
+  assert.equal((await fromWb.service.find(a.id)).isbnSource, 'manual');
 });

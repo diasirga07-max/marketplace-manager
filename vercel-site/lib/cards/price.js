@@ -94,6 +94,29 @@ async function nextSku(extra = []) {
   return `KITAPENT${String(n).padStart(5, '0')}`;
 }
 
+// Articles of WB copies: WB00001… for goods, WBBOOK00001… for books. One shared counter for
+// both prefixes, so the number never repeats; checked against «Прайс KASPI» (column A) and `extra`
+// (every card / Flip draft of the site).
+function wbSkuFrom(list, book) {
+  const all = list.map((s) => String(s || '').trim().toUpperCase());
+  const taken = new Set(all);
+  const usedNumbers = new Set();
+  let max = 0;
+  for (const s of all) {
+    const m = s.match(/^WB(?:BOOK)?(\d+)$/);
+    if (m) { const n = Number(m[1]); usedNumbers.add(n); max = Math.max(max, n); }
+  }
+  const prefix = book ? 'WBBOOK' : 'WB';
+  const make = (x) => `${prefix}${String(x).padStart(5, '0')}`;
+  let n = max + 1;
+  while (usedNumbers.has(n) || taken.has(make(n))) n += 1;
+  return make(n);
+}
+
+async function nextWbSku({ book = false, extra = [] } = {}) {
+  return wbSkuFrom([...(sheets.configured() ? await skuColumn() : []), ...extra], book);
+}
+
 async function skuExists(sku) {
   const col = await skuColumn();
   return col.some((s) => s.toUpperCase() === String(sku).trim().toUpperCase());
@@ -144,4 +167,4 @@ async function xmlHasSku(sku) {
   return { url: XML_URL, status: r.status, found };
 }
 
-module.exports = { appendRow, compute, nextSku, preview, priceForSku, skuExists, wholesaleFor, xmlHasSku, PREORDER_DAYS };
+module.exports = { appendRow, compute, nextSku, nextWbSku, preview, priceForSku, skuExists, wholesaleFor, xmlHasSku, PREORDER_DAYS, __testNextWbSku: ({ book, extra = [], sheet = [] }) => wbSkuFrom([...sheet, ...extra], book) };

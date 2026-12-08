@@ -6,7 +6,7 @@
 //   op=health, op=img (public JPG of a WB photo — Kaspi downloads it), op=cron (CRON_SECRET).
 //   GET  op=list&status=&page=&q=      table
 //   GET  op=get&id=                    one card
-//   GET  op=next-sku
+//   GET  op=next-sku&book=1         WB00001 / WBBOOK00001 (shared counter)
 //   GET  op=categories                 Kaspi categories (24h cache)
 //   GET  op=attributes&category=       Kaspi attributes + dictionary values (24h cache)
 //   POST op=parse {url}                WB → new draft (WB data only)
@@ -150,7 +150,7 @@ async function handler(req, res) {
       case 'save-settings': return send(res, 200, { ok: true, ...(await service.saveSettings({ ...b, origin: origin(req) })) });
       case 'settings-image': return send(res, 200, { ok: true, ...(await service.settingsImage({ ...b, origin: origin(req) })) });
       case 'change-category': return send(res, 200, { ok: true, ...(await service.changeCategory(req, b)) });
-      case 'next-sku': return send(res, 200, { ok: true, sku: await service.nextSku() });
+      case 'next-sku': return send(res, 200, { ok: true, sku: await service.nextSku({ book: q.book === '1' }) });
       case 'categories': return send(res, 200, { ok: true, categories: await timed('Kaspi категории', (signal) => kaspi.categories({ signal })) });
       case 'attributes': {
         const info = await service.attributesRu(req, String(q.category || ''));

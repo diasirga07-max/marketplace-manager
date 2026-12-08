@@ -161,7 +161,7 @@ function renderBar(){
   const back=`<button class="gc-btn" data-act="prev" ${S.step===1?'disabled':''}>← Назад</button>`;
   let next='';
   if(S.step<3)next=`<button class="gc-btn green" data-act="next" ${S.step===2&&!ready.ok?`disabled title="${esc(ready.why)}"`:''}>Далее →</button>`;
-  else if(S.card.status==='draft'||S.card.status==='error')next=`<button class="gc-btn green" data-act="publish" ${S.busy||!ready.ok?'disabled':''}>${S.busy==='publish'?'<span class="gc-spin"></span>':'🚀'} Опубликовать в Kaspi</button>`;
+  else if(S.card.status==='draft'||S.card.status==='error'){const over=S.card.images.length-MAX_PHOTOS;if(over>0)next=`<span style="font-size:12px;color:var(--red)">Удалите лишние фото: ${over}</span> `;next+=`<button class="gc-btn green" data-act="publish" ${S.busy||!ready.ok||over>0?'disabled':''}>${S.busy==='publish'?'<span class="gc-spin"></span>':'🚀'} Опубликовать в Kaspi</button>`;}
   else if(S.card.status==='review')next=`<button class="gc-btn" data-act="check" ${S.busy?'disabled':''}>${S.busy==='check'?'<span class="gc-spin"></span>':'↻'} Проверить статус</button>`;
   bar.innerHTML=`<div class="gc-bar-in">${back}${S.step===2&&!ready.ok?`<span style="font-size:12px;color:var(--red)">${esc(ready.why)}</span>`:''}<span class="sp"></span>${save}${next}</div>`;
 }
@@ -243,36 +243,68 @@ async function loadList(){
 }
 
 // ---------- add ----------
+// Up to 10 WB links at once (one per line, or separated by spaces/commas). Links are processed one
+// after another (each: WB → category → attributes) — the server store is not written in parallel.
+const MAX_LINKS=10;
+function splitLinks(text){
+  const seen=new Set(),out=[];
+  for(const raw of String(text||'').split(/[\s,;]+/)){
+    const t=raw.trim();if(!t)continue;
+    const m=t.match(/\/catalog\/(\d{4,15})(?:[/?#]|$)/i)||t.match(/[?&](?:nm|card|article)=(\d{4,15})(?:&|$)/i)||t.match(/^(\d{4,15})$/);
+    const key=m?m[1]:t;if(seen.has(key))continue;seen.add(key);out.push(t);
+  }
+  return out;
+}
 function addModal(prefill=''){
-  const m=document.createElement('div');m.className='gc-modal';m.innerHTML=`<div class="gc-modal-box">
-    <div class="gc-row"><b style="font-size:18px;margin-right:auto">Добавить карточку</b><button class="gc-btn sm" data-close>✕</button></div>
-    <div class="gc-f"><label>Ссылка на товар WB</label><input class="gc-in" id="gcUrl" placeholder="https://www.wildberries.ru/catalog/123456/detail.aspx или артикул" value="${esc(prefill)}"><div class="hint">Подходит wildberries.ru, global.wildberries.ru или просто артикул WB.</div></div>
+  const m=document.createElement('div');m.className='gc-modal';m.innerHTML=`<div class="gc-modal-box" style="width:min(760px,100%)">
+    <div class="gc-row"><b style="font-size:18px;margin-right:auto">Добавить карточки</b><button class="gc-btn sm" data-close>✕</button></div>
+    <div class="gc-f"><label>Ссылки на товары WB — до ${MAX_LINKS} штук, каждая с новой строки</label><textarea class="gc-ta" id="gcUrl" style="min-height:150px;font-size:14px" placeholder="https://www.wildberries.ru/catalog/123456/detail.aspx&#10;https://www.wildberries.ru/catalog/654321/detail.aspx&#10;или просто артикулы WB">${esc(prefill)}</textarea><div class="hint" id="gcUrlHint">Подходит wildberries.ru, global.wildberries.ru или просто артикул WB. Повторы убираются автоматически.</div></div>
     <div id="gcAddMsg"></div>
-    <div class="gc-row" style="justify-content:flex-end"><button class="gc-btn" data-close>Отмена</button><button class="gc-btn green" id="gcGo">Скопировать карточку</button></div></div>`;
+    <div class="gc-row" style="justify-content:flex-end"><button class="gc-btn" data-close>Отмена</button><button class="gc-btn green" id="gcGo">Скопировать карточки</button></div></div>`;
   document.body.appendChild(m);
-  const inp=$('#gcUrl',m);inp.focus();
+  const inp=$('#gcUrl',m),btn=$('#gcGo',m),hint=$('#gcUrlHint',m);inp.focus();
+  const count=()=>{const n=splitLinks(inp.value).length;btn.textContent=n>1?`Скопировать карточки (${n})`:'Скопировать карточку';btn.disabled=n>MAX_LINKS;hint.innerHTML=n>MAX_LINKS?`<span style="color:var(--red)">Ссылок ${n} — за один раз можно до ${MAX_LINKS}. Удалите лишние.</span>`:'Подходит wildberries.ru, global.wildberries.ru или просто артикул WB. Повторы убираются автоматически.'};
+  inp.addEventListener('input',count);count();
+  let running=false;
   const go=async()=>{
-    const url=inp.value.trim();if(!url)return;
-    const btn=$('#gcGo',m);btn.disabled=true;btn.innerHTML='<span class="gc-spin"></span> Копируем…';
-    const steps=[['wb','Данные с Wildberries и черновик'],['cat','Категория Kaspi'],['attr','Характеристики Kaspi']];
-    const st={};
-    const draw=()=>{$('#gcAddMsg',m).innerHTML='<div class="gc-card" style="padding:10px 12px;display:grid;gap:6px">'+steps.map(([k,t])=>{const x=st[k]||{};const icon=x.state==='ok'?'✅':x.state==='err'?'❌':x.state==='run'?'<span class="gc-spin"></span>':'⏳';return `<div style="display:flex;gap:8px;align-items:flex-start;font-size:13px"><span style="width:18px">${icon}</span><div><b>${esc(t)}</b>${x.ms!=null?` <span style="color:var(--muted)">${(x.ms/1000).toFixed(1)} с</span>`:''}${x.msg?`<div style="color:${x.state==='err'?'var(--red)':'var(--muted)'}">${esc(x.msg)}</div>`:''}</div></div>`}).join('')+'</div>'};
-    const run=async(k,fn)=>{st[k]={state:'run'};draw();const t0=Date.now();try{const r=await fn();st[k]={state:'ok',ms:Date.now()-t0};draw();return r}catch(e){st[k]={state:'err',ms:Date.now()-t0,msg:e.message};draw();throw e}};
-    let card=null;
-    try{
-      const r=await run('wb',()=>api('parse',{body:{url},timeout:45000,label:'Создание черновика (WB → фото → артикул → сохранение)'}));
-      card=r.card;if(r.duplicateOf)notice('Этот товар WB уже копировался раньше — создана ещё одна карточка','warn');
-    }catch(e){
-      btn.disabled=false;btn.textContent='Скопировать карточку';
-      if(e.code==='wb_blocked'||e.code==='step_timeout'){const b2=document.createElement('button');b2.className='gc-btn';b2.textContent='Ввести данные вручную';b2.onclick=()=>{m.remove();manualModal(url)};$('#gcAddMsg',m).appendChild(b2)}
-      return;
+    if(running)return;
+    const links=splitLinks(inp.value);if(!links.length)return;
+    if(links.length>MAX_LINKS){notice(`За один раз можно до ${MAX_LINKS} ссылок`,'warn');return}
+    running=true;inp.disabled=true;btn.disabled=true;btn.innerHTML='<span class="gc-spin"></span> Копируем…';
+    const rows=links.map(url=>({url,st:{},card:null,failed:false,done:false}));
+    const STEPS=[['wb','WB'],['cat','Категория'],['attr','Характеристики']];
+    const icon=x=>x&&x.state==='ok'?'✅':x&&x.state==='err'?'❌':x&&x.state==='run'?'<span class="gc-spin"></span>':'⏳';
+    const draw=()=>{$('#gcAddMsg',m).innerHTML='<div class="gc-card" style="padding:10px 12px;display:grid;gap:8px;max-height:46vh;overflow:auto">'+rows.map((r,i)=>{
+      const c=r.card,errs=STEPS.map(([k])=>r.st[k]).filter(x=>x&&x.state==='err');
+      return `<div style="display:grid;gap:3px;font-size:13px;border-bottom:1px solid var(--line);padding-bottom:6px">
+        <div class="gc-row" style="flex-wrap:nowrap"><b style="width:22px">${i+1}.</b><span style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${c?`<b>${esc(c.sku||'')}</b> · ${esc(c.title||r.url)}`:esc(r.url)}</span>
+        ${STEPS.map(([k,t])=>`<span title="${esc(t)}" style="white-space:nowrap">${icon(r.st[k])} ${t}</span>`).join(' ')}
+        ${c&&r.done?`<button class="gc-btn sm" data-open="${esc(c.id)}">Открыть</button>`:''}</div>
+        ${errs.map(x=>`<div style="color:var(--red);margin-left:22px">${esc(x.msg)}</div>`).join('')}
+        ${r.manual?`<div style="margin-left:22px"><button class="gc-btn sm" data-manual="${i}">Ввести данные вручную</button></div>`:''}</div>`}).join('')+'</div>'};
+    draw();
+    for(const r of rows){
+      const run=async(k,fn)=>{r.st[k]={state:'run'};draw();try{const x=await fn();r.st[k]={state:'ok'};draw();return x}catch(e){r.st[k]={state:'err',msg:e.message};draw();throw e}};
+      try{
+        const x=await run('wb',()=>api('parse',{body:{url:r.url},timeout:45000,label:'Создание черновика (WB → фото → артикул → сохранение)'}));
+        r.card=x.card;if(x.duplicateOf)r.dup=true;
+      }catch(e){r.failed=true;r.done=true;if(e.code==='wb_blocked'||e.code==='step_timeout')r.manual=true;draw();continue}
+      r.failed=await autoSteps(r.card,run);r.done=true;draw();
     }
-    const failed=await autoSteps(card,run);
-    if(failed){btn.disabled=false;btn.textContent='Открыть карточку';btn.onclick=()=>{m.remove();openCard(card.id,2)};return}
-    m.remove();openCard(card.id,2);
+    running=false;
+    const ok=rows.filter(r=>r.card),bad=rows.filter(r=>!r.card);
+    if(rows.length===1&&ok.length&&!ok[0].failed){m.remove();openCard(ok[0].card.id,2);return}
+    btn.disabled=false;btn.textContent='Готово — к списку';btn.onclick=()=>{m.remove();S.tab='all';S.page=1;loadList()};
+    const dups=rows.filter(r=>r.dup).length;
+    $('#gcAddMsg',m).insertAdjacentHTML('beforeend',`<div class="gc-note ${bad.length?'warn':'ok'}" style="margin-top:8px">Создано черновиков: <b>${ok.length}</b> из ${rows.length}${bad.length?` · не получилось: ${bad.length}`:''}${dups?` · уже копировались раньше: ${dups}`:''}. Цена у всех — 6000 ₸, её можно поменять позже.</div>`);
+    loadList();
   };
-  $('#gcGo',m).onclick=go;inp.addEventListener('keydown',e=>{if(e.key==='Enter')go()});
-  m.addEventListener('click',e=>{if(e.target===m||e.target.closest('[data-close]'))m.remove()});
+  btn.onclick=go;inp.addEventListener('keydown',e=>{if(e.key==='Enter'&&(e.ctrlKey||e.metaKey))go()});
+  m.addEventListener('click',e=>{
+    const o=e.target.closest('[data-open]');if(o){m.remove();openCard(o.dataset.open,2);return}
+    const mm=e.target.closest('[data-manual]');if(mm){const r=$('#gcUrl',m).value;const links=splitLinks(r);m.remove();manualModal(links[Number(mm.dataset.manual)]||'');return}
+    if(!running&&(e.target===m||e.target.closest('[data-close]')))m.remove();
+  });
 }
 
 // Category and attributes are picked in separate requests (each step ≤ 20 s on the server).
@@ -294,7 +326,7 @@ function manualModal(url){
     <div class="gc-f"><label>Бренд</label><input class="gc-in" id="gmBrand"></div>
     <div class="gc-f"><label>Описание</label><textarea class="gc-ta" id="gmDesc" style="min-height:120px"></textarea></div>
     <div class="gc-f"><label>Характеристики (по одной в строке: «Название: значение»)</label><textarea class="gc-ta" id="gmOpts" style="min-height:90px"></textarea></div>
-    <div class="gc-f"><label>Ссылки на фото (по одной в строке, до 10)</label><textarea class="gc-ta" id="gmImgs" style="min-height:70px" placeholder="https://basket-…wbbasket.ru/…/images/big/1.webp"></textarea><div class="hint">Свои фото можно будет загрузить на следующем шаге.</div></div>
+    <div class="gc-f"><label>Ссылки на фото (по одной в строке)</label><textarea class="gc-ta" id="gmImgs" style="min-height:70px" placeholder="https://basket-…wbbasket.ru/…/images/big/1.webp"></textarea><div class="hint">Свои фото можно будет загрузить на следующем шаге.</div></div>
     <div id="gmMsg"></div>
     <div class="gc-row" style="justify-content:flex-end"><button class="gc-btn" data-close>Отмена</button><button class="gc-btn green" id="gmGo">Создать черновик</button></div></div>`;
   document.body.appendChild(m);
@@ -314,7 +346,7 @@ function manualModal(url){
 
 // ---------- card ----------
 function dirty(){return S.card&&JSON.stringify(editable(S.card))!==S.orig}
-function editable(c){return {sku:c.sku,title:c.title,brand:c.brand,price:c.price,description:c.description,images:c.images,categoryCode:c.categoryCode,categoryTitle:c.categoryTitle,attributes:c.attributes,attrSource:c.attrSource||{}}}
+function editable(c){return {sku:c.sku,title:c.title,brand:c.brand,price:c.price,isbn:c.isbn||'',description:c.description,images:c.images,categoryCode:c.categoryCode,categoryTitle:c.categoryTitle,attributes:c.attributes,attrSource:c.attrSource||{}}}
 function setCard(c){S.card=JSON.parse(JSON.stringify(c));S.orig=JSON.stringify(editable(S.card));S.errors=null;S.payload=null}
 
 async function loadSettings(){try{S.settings=(await api('settings',{timeout:20000})).settings}catch{}}
@@ -357,6 +389,7 @@ function missing(){
   if(!(Number(c.price)>0))out.push('price');
   if(!c.title)out.push('title');
   if(!c.sku)out.push('sku');
+  if(c.isbn&&!isbnOk(c.isbn))out.push('isbn');
   if(!c.images.length)out.push('images');
   if(!c.categoryCode)out.push('categoryCode');
   (S.attrs||[]).forEach(a=>{if(a.mandatory&&emptyVal((c.attributes||{})[a.code]))out.push('attr:'+a.code)});
@@ -368,7 +401,7 @@ function canNext(){
   if(S.card.categoryCode&&(S.attrs==null||S.attrsFor!==S.card.categoryCode))return {ok:false,why:'Загружаются характеристики…'};
   const m=missing();
   if(!m.length)return {ok:true,why:''};
-  const names={price:'базовую цену',title:'название',sku:'артикул',images:'фото',categoryCode:'категорию'};
+  const names={price:'базовую цену',title:'название',sku:'артикул',images:'фото',categoryCode:'категорию',isbn:'верный ISBN'};
   const attrsN=m.filter(x=>x.startsWith('attr:')).length;
   const parts=m.filter(x=>!x.startsWith('attr:')).map(x=>names[x]);
   if(attrsN)parts.push(`обязательные характеристики (${attrsN})`);
@@ -382,11 +415,15 @@ function step1Html(){
     <div class="gc-kv"><div>Артикул WB (ID)</div><div><b>${esc(c.sourceId||'—')}</b></div>
     <div>Название на WB</div><div>${esc(w.title||'—')}</div><div>Бренд на WB</div><div>${esc(w.brand||c.brand||'—')}</div>
     <div>Предмет WB</div><div>${esc([w.subject,w.subjectRoot].filter(Boolean).join(' / ')||'—')}</div>
-    <div>Фото на WB</div><div>${esc(w.photoTotal||c.images.length)} (берём до 10)</div>
+    <div>Фото на WB</div><div>${esc(w.photoTotal||c.images.length)} (копируем все — лишние удалите на шаге 2)</div>
     ${w.priceRub?`<div>Цена WB</div><div>${esc(w.priceRub)} ₽</div>`:''}
     <div>Создана</div><div>${esc(fmt(c.createdAt))}</div></div></div>
     ${w.options&&w.options.length?`<div class="gc-card"><div class="gc-h">Характеристики WB</div><div class="gc-opts">${w.options.map(o=>`<div>${esc(o.name)}</div><div>${esc(o.value)}</div>`).join('')}</div></div>`:''}`;
 }
+
+function isbnBadge(src){return src==='wb'?'<span class="gc-src wb" title="Из характеристик Wildberries">WB</span>':src==='search'?'<span class="gc-src ai" style="background:#175cd3" title="Найден поиском по названию">ПОИСК</span>':src==='generated'?'<span class="gc-src ai" style="background:#b54708" title="Сгенерирован автоматически">СГЕНЕРИРОВАН</span>':''}
+function isbnHint(src){return src==='wb'?'Взят из характеристик WB.':src==='search'?'На WB не было — найден поиском по названию и автору.':src==='generated'?'Не найден — сгенерирован (978-601-…, контрольная цифра посчитана). Проверьте.':'13 цифр, контрольная цифра проверяется перед публикацией.'}
+function isbnOk(v){const d=String(v||'').replace(/[^\dX]/gi,'');if(!d)return true;if(!/^97[89]\d{10}$/.test(d))return false;let s=0;for(let i=0;i<12;i++)s+=Number(d[i])*(i%2?3:1);const r=10-s%10;return (r===10?0:r)===Number(d[12])}
 
 function errBox(){
   const c=S.card;let h='';
@@ -401,8 +438,9 @@ function step2Html(){
   const catTitle=c.categoryCode?(c.categoryTitle||((S.cats||[]).find(x=>x.code===c.categoryCode)||{}).title||c.categoryCode):'';
   return `${errBox()}
   <div class="gc-card"><div class="gc-h">Данные карточки</div><div class="gc-grid">
-    <div class="gc-f"><label>Артикул (SKU)</label><input class="gc-in${cls('sku')}" data-f="sku" value="${esc(c.sku)}"><div class="hint">По умолчанию — следующий свободный KITAPENT.</div></div>
-    <div class="gc-f"><label>Базовая цена, ₸ *</label><input class="gc-in${cls('price')}" data-f="price" type="number" min="1" step="1" inputmode="numeric" value="${esc(c.price==null?'':c.price)}" placeholder="Например, 4990"></div>
+    <div class="gc-f"><label>Артикул (SKU)</label><input class="gc-in${cls('sku')}" data-f="sku" value="${esc(c.sku)}"><div class="hint">Создаётся сам: WB00001 — товары, WBBOOK00001 — книги. Не повторяется с другими карточками и «Прайс KASPI».</div></div>
+    <div class="gc-f"><label>Базовая цена, ₸ *</label><input class="gc-in${cls('price')}" data-f="price" type="number" min="1" step="1" inputmode="numeric" value="${esc(c.price==null?'':c.price)}" placeholder="6000"><div class="hint">По умолчанию 6000 ₸ — поменяете позже.</div></div>
+    ${c.isbn||/^WBBOOK/i.test(c.sku||'')?`<div class="gc-f"><label>ISBN ${isbnBadge(c.isbnSource)}</label><input class="gc-in${cls('isbn')}" data-f="isbn" value="${esc(c.isbn||'')}" inputmode="numeric" placeholder="978601…"><div class="hint">${esc(isbnHint(c.isbnSource))}</div></div>`:''}
     <div class="gc-f" style="grid-column:1/-1"><label>Название товара <span style="font-weight:500">(${esc((c.title||'').length)}/200)</span></label><div class="gc-row" style="flex-wrap:nowrap"><input class="gc-in${cls('title')}" data-f="title" value="${esc(c.title)}"><button class="gc-btn violet" data-act="ai-title" ${S.busy?'disabled':''}>${S.busy==='ai-title'?'<span class="gc-spin"></span>':'✨'} Дополнить AI</button></div></div>
     <div class="gc-f"><label>Бренд</label><input class="gc-in" data-f="brand" value="${esc(c.brand)}"><div class="hint">Если не указан — будет передан как NoName.</div></div>
     <div class="gc-f" style="grid-column:1/-1"><div class="gc-row"><label style="margin-right:auto;font-size:12px;font-weight:700;color:var(--muted)">Описание</label><button class="gc-btn violet sm" data-act="ai-desc" ${S.busy?'disabled':''}>${S.busy==='ai-desc'?'<span class="gc-spin"></span>':'✨'} Дополнить AI</button></div><textarea class="gc-ta" data-f="description">${esc(c.description)}</textarea></div>
@@ -430,7 +468,7 @@ function attrField(a){
   const v=(S.card.attributes||{})[a.code];
   const miss=a.mandatory&&emptyVal(v)?' gc-miss':'';
   const src=((S.card.attrSource||{})[a.code])||'';
-  const badge=src==='wb'?'<span class="gc-src wb" title="Перенесено с Wildberries">WB</span>':src==='ai'?'<span class="gc-src ai" title="Заполнено AI — проверьте">AI</span>':'';
+  const badge=src==='isbn'?isbnBadge(S.card.isbnSource)||'<span class="gc-src wb">ISBN</span>':src==='wb'?'<span class="gc-src wb" title="Перенесено с Wildberries">WB</span>':src==='ai'?'<span class="gc-src ai" title="Заполнено AI — проверьте">AI</span>':'';
   const label=`<label title="${esc(a.code)}">${esc(a.title)}${a.mandatory?' *':''}${a.multiValued?' <span style="font-weight:500">(несколько)</span>':''}${badge}</label>`;
   let input;
   if(a.dictionary){
@@ -604,7 +642,8 @@ function photosHtml(c,cls){
   const sheetTile=sheet()?`<div class="gc-ph lock" title="Лист об авторском праве — всегда последнее фото. Заменить картинку можно в настройках раздела."><img src="${esc(sheet())}" alt="Авторское право"><span class="n">${shown}</span><span class="lockbadge">🔒 Авторское право</span></div>`:'';
   const progress=S.batch?`<span style="font-size:13px;font-weight:700"><span class="gc-spin"></span> ${esc(ACTIONS[S.batch.action]||'')}: ${S.batch.done} из ${S.batch.total}</span>`:'';
   const resN=S.results.filter(r=>!r.closed&&!r.done).length;
-  return `<div class="gc-card"><div class="gc-row" style="margin-bottom:8px"><div class="gc-h" style="margin:0">Фотографии (${shown} / 10)</div><span style="font-size:12px;color:var(--muted)">Перетащите, чтобы поменять порядок. Первое фото — обложка, последнее — лист «Авторское право». Свои фото: кнопка, перетаскивание файлов сюда или Cmd/Ctrl+V.</span></div>
+  const over=c.images.length-MAX_PHOTOS;
+  return `<div class="gc-card"><div class="gc-row" style="margin-bottom:8px"><div class="gc-h" style="margin:0${over>0?';color:var(--red)':''}">Фотографии (${shown} / 10)</div><span style="font-size:12px;color:var(--muted)">Перетащите, чтобы поменять порядок. Первое фото — обложка, последнее — лист «Авторское право». Свои фото: кнопка, перетаскивание файлов сюда или Cmd/Ctrl+V.</span></div>
     <div class="gc-phbar">
       <button class="gc-btn sm" data-act="sel-all" ${busy||!c.images.length?'disabled':''}>Выбрать все</button>
       <button class="gc-btn sm" data-act="sel-none" ${busy||!selN?'disabled':''}>Снять выбор</button>
@@ -614,7 +653,7 @@ function photosHtml(c,cls){
       ${progress}
     </div>
     <div class="gc-photos${cls('images')}" id="gcPhotos" style="border-radius:12px">${tiles}${pend}${add}${sheetTile}</div>
-    ${room()===0&&!S.pending.length?'<div class="hint" style="margin-top:8px;font-size:12px;color:var(--muted)">Добавлено 10 из 10, удалите фото, чтобы загрузить новое.</div>':''}</div>`;
+    ${over>0?`<div class="gc-note warn" style="margin-top:8px">С WB скопированы все фото (${c.images.length}). Kaspi принимает до 10 вместе с листом «Авторское право» — удалите лишние: <b>${over}</b>. Пока их больше, публикация недоступна.</div>`:room()===0&&!S.pending.length?'<div class="hint" style="margin-top:8px;font-size:12px;color:var(--muted)">Добавлено 10 из 10, удалите фото, чтобы загрузить новое.</div>':''}</div>`;
 }
 
 const IMG_TYPES=/^image\/(jpeg|png|webp)$/i;
@@ -908,8 +947,9 @@ function onInput(e){
   if(t.id==='gcSearch'){clearTimeout(searchT);searchT=setTimeout(()=>{S.q=t.value;S.page=1;loadList()},350);return}
   if(t.id==='gcCat'){showCatList(t.value);return}
   if(!S.card)return;
-  if(t.dataset.f){const f=t.dataset.f;S.card[f]=f==='price'?(t.value===''?null:Number(t.value)):f==='sku'?t.value.toUpperCase():t.value;
-    t.classList.toggle('gc-miss',(f==='price'&&!(Number(t.value)>0))||((f==='title'||f==='sku')&&!t.value.trim()));renderBar();return}
+  if(t.dataset.f){const f=t.dataset.f;S.card[f]=f==='price'?(t.value===''?null:Number(t.value)):f==='sku'?t.value.toUpperCase():f==='isbn'?t.value.toUpperCase().replace(/[^\dX]/g,'').slice(0,13):t.value;
+    if(f==='isbn'){const a=(S.attrs||[]).find(x=>/isbn/i.test(x.code)||/isbn/i.test(x.title||''));if(a){const at=S.card.attributes||(S.card.attributes={});if(S.card.isbn)at[a.code]=a.multiValued?[S.card.isbn]:S.card.isbn;else delete at[a.code];markManual(a.code)}}
+    t.classList.toggle('gc-miss',(f==='price'&&!(Number(t.value)>0))||((f==='title'||f==='sku')&&!t.value.trim())||(f==='isbn'&&!isbnOk(t.value)));renderBar();return}
   if(t.dataset.attr&&t.tagName==='INPUT'){setAttr(t);t.classList.toggle('gc-miss',t.closest('.gc-f').querySelector('label').textContent.includes('*')&&!t.value.trim());renderBar()}
 }
 

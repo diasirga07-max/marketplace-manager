@@ -7,9 +7,12 @@ const { timed } = require('./steps');
 const mapping = require('./mapping');
 const cr = require('./copyright');
 const DEFAULT_TEMPLATE = require('./design-template');
+const isbnDefault = require('./isbn');
 
 const STATUSES = ['draft', 'review', 'published', 'error'];
-const MAX_IMAGES = cr.MAX_PHOTOS; // 9 product photos + the copyright sheet = 10
+const MAX_IMAGES = cr.MAX_PHOTOS; // Kaspi: 9 product photos + the copyright sheet = 10
+const MAX_DRAFT_IMAGES = 60; // a draft keeps every WB photo; extra ones are deleted by hand before publishing
+const DEFAULT_PRICE = 6000; // ₸, every new card starts with it — the real price is set later
 const PAGE = 20;
 const SKU_RE = /^[A-Za-z0-9_-]{1,40}$/;
 
@@ -19,7 +22,7 @@ function bad(message) {
   return err;
 }
 
-function createService({ store, wb, kaspi, ai, images, price, design, now = () => Date.now() }) {
+function createService({ store, wb, kaspi, ai, images, price, design, isbn: isbnLib = isbnDefault, now = () => Date.now() }) {
   // ---------- storage ----------
   async function all(fresh = false) {
     const list = await store.getValue('cards', [], { fresh });
@@ -69,8 +72,27 @@ function createService({ store, wb, kaspi, ai, images, price, design, now = () =
   }
 
   // ---------- creation ----------
-  async function nextSku() {
-    return price.nextSku((await all()).map((c) => c.sku));
+  // Every article already used on the site (cards + Flip drafts) — «Прайс KASPI» is read by price.js.
+  async function usedSkus() {
+    const drafts = await store.getValue('flip-drafts', []).catch(() => []);
+    return [...(await all()).map((c) => c.sku), ...(Array.isArray(drafts) ? drafts.map((d) => d.article) : [])].filter(Boolean);
+  }
+
+  // WB copies: WB00001 for goods, WBBOOK00001 for books (shared counter, never repeats).
+  async function nextSku({ book = false } = {}) {
+    return price.nextWbSku({ book, extra: await usedSkus() });
+  }
+
+  // ISBN of a WB book: WB characteristics → search (≤ 2 s) → generated 978-601-… (not used by another card).
+  async function resolveIsbn(data) {
+    const fromWb = isbnLib.fromOptions(data.options);
+    if (fromWb) return { isbn: fromWb, isbnSource: 'wb' };
+    if (!isbnLib.isBookWb(data)) return { isbn: '', isbnSource: '' };
+    const found = await timed('ISBN поиск', () => isbnLib.lookup({ title: data.title, author: isbnLib.authorFrom(data.options) }), { budget: isbnLib.LOOKUP_TIMEOUT + 500, detail: (r) => r || 'не найден' })
+      .catch(() => '');
+    if (found) return { isbn: found, isbnSource: 'search' };
+    const taken = new Set((await all()).map((c) => c.isbn).filter(Boolean));
+    return { isbn: isbnLib.generate(taken), isbnSource: 'generated' };
   }
 
   // ---------- automatic category & attributes (separate requests, each ≤ 20 s per step) ----------
@@ -126,8 +148,14 @@ function createService({ store, wb, kaspi, ai, images, price, design, now = () =
     const wbPart = mapping.fromWb(attrs, card);
     const values = {};
     const sources = {};
+    // The card's ISBN (WB / found / generated) always goes into the Kaspi ISBN field.
+    const isbnAttr = card.isbn ? attrs.find((a) => /isbn/i.test(a.code) || /isbn/i.test(a.title || '')) : null;
+    if (isbnAttr && empty(existing[isbnAttr.code])) {
+      values[isbnAttr.code] = isbnAttr.multiValued ? [card.isbn] : card.isbn;
+      sources[isbnAttr.code] = 'isbn';
+    }
     for (const [k, v] of Object.entries(wbPart.values)) {
-      if (empty(existing[k])) { values[k] = v; sources[k] = 'wb'; }
+      if (empty(existing[k]) && empty(values[k])) { values[k] = v; sources[k] = 'wb'; }
     }
     console.log(`[cards] WB → Kaspi напрямую: ${Object.keys(values).length} из ${attrs.length} (${wbPart.matched.map((m) => `${m.code}←${m.from}`).join(', ').slice(0, 600)})`);
     const remaining = attrs.filter((a) => empty(values[a.code]) && empty(existing[a.code]));
@@ -315,7 +343,9 @@ function createService({ store, wb, kaspi, ai, images, price, design, now = () =
       sku: '',
       title: '',
       brand: '',
-      price: null,
+      price: DEFAULT_PRICE,
+      isbn: '',
+      isbnSource: '',
       description: '',
       images: [],
       categoryCode: '',
@@ -333,9 +363,9 @@ function createService({ store, wb, kaspi, ai, images, price, design, now = () =
     };
   }
 
-  async function safeNextSku() {
+  async function safeNextSku(book = false) {
     try {
-      return await timed('SKU из «Прайс KASPI»', () => nextSku(), { budget: 8000, detail: (r) => r });
+      return await timed('Артикул WB/WBBOOK', () => nextSku({ book }), { budget: 8000, detail: (r) => r });
     } catch {
       return '';
     }
@@ -345,14 +375,17 @@ function createService({ store, wb, kaspi, ai, images, price, design, now = () =
     const data = await timed('WB card.json', () => wb.parse(url), { budget: 15000, detail: (r) => `nm=${r.sourceId} ${r.basket} опций=${r.options.length}` });
     // Photos are NOT downloaded here: the card keeps WB links and the browser shows WB previews.
     // JPG conversion + Blob upload happen only on publish.
-    const photoUrls = await timed('Фото', async () => data.images.slice(0, MAX_IMAGES), { budget: 1000, detail: (r) => `${r.length} ссылок WB (+ лист «Авторское право»), без загрузки` });
+    const photoUrls = await timed('Фото', async () => data.images.slice(0, MAX_DRAFT_IMAGES), { budget: 1000, detail: (r) => `${r.length} ссылок WB (все фото, + лист «Авторское право»), без загрузки` });
+    const book = isbnLib.isBookWb(data);
+    const isbnInfo = await resolveIsbn(data).catch((e) => { console.warn('[cards] ISBN', e.message); return { isbn: '', isbnSource: '' }; });
     const sectionSettings = await getSettings();
     const existing = await timed('Проверка дубликатов', async () => (await all()).find((c) => c.source === 'WB' && c.sourceId === data.sourceId), { budget: 8000 })
       .catch(() => null);
     const card = baseCard({
       sourceUrl: data.sourceUrl,
       sourceId: data.sourceId,
-      sku: await safeNextSku(),
+      sku: await safeNextSku(book),
+      ...isbnInfo,
       title: ai.cleanTitle(data.title),
       brand: data.brand,
       description: cr.applyBlock(ai.cleanDescription(data.description), sectionSettings),
@@ -369,20 +402,24 @@ function createService({ store, wb, kaspi, ai, images, price, design, now = () =
       },
     });
     if (!card.sku) note(card, 'sku', 'Не удалось прочитать «Прайс KASPI» — укажите артикул вручную');
+    if (card.isbnSource === 'generated') note(card, 'isbn', `ISBN не найден на WB и в поиске — сгенерирован ${isbnLib.format(card.isbn)}. Проверьте перед публикацией`);
     await timed('Сохранение черновика', () => mutate((list) => { list.push(card); }), { budget: 10000 });
     return { card, duplicateOf: existing ? existing.id : '' };
   }
 
   // Manual entry when WB blocks the server.
   async function createManual(req, body) {
+    const manualWb = { subject: String(body.subject || ''), options: Array.isArray(body.options) ? body.options : [], title: String(body.title || '') };
+    const book = isbnLib.isBookWb(manualWb) || /книг|энциклопед|учебник|словар|сказк|раскраск/i.test(manualWb.title);
     const card = baseCard({
       sourceUrl: String(body.sourceUrl || '').trim(),
       sourceId: String((wb.parseNmId(body.sourceUrl) || body.sourceId || '')).trim(),
-      sku: await safeNextSku(),
+      sku: await safeNextSku(book),
+      ...(book ? await resolveIsbn({ ...manualWb, subject: manualWb.subject || 'Книги' }).catch(() => ({})) : {}),
       title: ai.cleanTitle(body.title),
       brand: String(body.brand || '').trim(),
       description: cr.applyBlock(ai.cleanDescription(body.description), await getSettings()),
-      images: (Array.isArray(body.images) ? body.images : []).map(String).filter(Boolean).slice(0, MAX_IMAGES),
+      images: (Array.isArray(body.images) ? body.images : []).map(String).filter(Boolean).slice(0, MAX_DRAFT_IMAGES),
       wb: {
         title: String(body.title || ''),
         description: String(body.description || ''),
@@ -398,7 +435,7 @@ function createService({ store, wb, kaspi, ai, images, price, design, now = () =
   }
 
   // ---------- editing ----------
-  const EDITABLE = ['sku', 'title', 'brand', 'price', 'description', 'images', 'categoryCode', 'categoryTitle', 'attributes', 'attrSource'];
+  const EDITABLE = ['sku', 'title', 'brand', 'price', 'isbn', 'description', 'images', 'categoryCode', 'categoryTitle', 'attributes', 'attrSource'];
 
   function sanitize(patch) {
     const out = {};
@@ -408,7 +445,8 @@ function createService({ store, wb, kaspi, ai, images, price, design, now = () =
     if ('brand' in out) out.brand = String(out.brand || '').trim();
     if ('price' in out) out.price = out.price === '' || out.price == null ? null : Math.round(Number(out.price)) || null;
     if ('description' in out) out.description = String(out.description || '');
-    if ('images' in out) out.images = (Array.isArray(out.images) ? out.images : []).map(String).filter(Boolean).slice(0, MAX_IMAGES);
+    if ('images' in out) out.images = (Array.isArray(out.images) ? out.images : []).map(String).filter(Boolean).slice(0, MAX_DRAFT_IMAGES);
+    if ('isbn' in out) out.isbn = String(out.isbn || '').toUpperCase().replace(/[^\dX]/g, '').slice(0, 13);
     if ('attributes' in out) out.attributes = out.attributes && typeof out.attributes === 'object' ? out.attributes : {};
     if ('attrSource' in out) out.attrSource = out.attrSource && typeof out.attrSource === 'object' ? out.attrSource : {};
     return out;
@@ -431,6 +469,7 @@ function createService({ store, wb, kaspi, ai, images, price, design, now = () =
       const c = list.find((x) => x.id === id);
       if (!c) throw bad('Карточка не найдена');
       if (fields.sku && list.some((x) => x.id !== id && x.sku === fields.sku)) throw bad(`Артикул ${fields.sku} уже используется в другой карточке`);
+      if ('isbn' in fields && fields.isbn !== (c.isbn || '')) c.isbnSource = fields.isbn ? 'manual' : '';
       Object.assign(c, fields, { updatedAt: now() });
       if (c.status === 'error') c.status = 'draft';
       return c;
@@ -444,7 +483,7 @@ function createService({ store, wb, kaspi, ai, images, price, design, now = () =
     const copy = baseCard({
       ...JSON.parse(JSON.stringify(src)),
       id: crypto.randomUUID(),
-      sku: await nextSku(),
+      sku: await nextSku({ book: /^WBBOOK/i.test(src.sku || '') || isbnLib.isBookWb(src.wb) }),
       status: 'draft',
       kaspiImportCode: '',
       kaspiError: '',
@@ -662,6 +701,9 @@ function createService({ store, wb, kaspi, ai, images, price, design, now = () =
     if (!(Number(card.price) > 0)) errors.push({ field: 'price', message: 'Укажите базовую цену' });
     if (!card.description) errors.push({ field: 'description', message: 'Добавьте описание' });
     if (!card.images.length) errors.push({ field: 'images', message: 'Нужно хотя бы одно фото' });
+    const photoN = cr.productPhotos(card.images, st).length;
+    if (photoN > MAX_IMAGES) errors.push({ field: 'images', message: `Kaspi принимает до ${MAX_IMAGES + 1} фото вместе с листом «Авторское право». Сейчас ${photoN + 1} — удалите лишние: ${photoN - MAX_IMAGES}` });
+    if (card.isbn && !isbnLib.normalize(card.isbn)) errors.push({ field: 'isbn', message: `ISBN ${card.isbn} неверный (нужно 13 цифр с правильной контрольной цифрой)` });
     if (!card.categoryCode) errors.push({ field: 'categoryCode', message: 'Выберите категорию Kaspi' });
     let attrs = [];
     if (card.categoryCode && kaspi.configured()) {

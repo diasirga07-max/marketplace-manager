@@ -2,7 +2,7 @@
 
 // Wildberries public card data (no auth):
 //   basket-NN.wbbasket.ru/vol{vol}/part{part}/{nm}/info/ru/card.json  → name, brand, description, options, photo count
-//   basket-NN.wbbasket.ru/vol{vol}/part{part}/{nm}/images/big/{i}.webp → photos
+//   basket-NN.wbbasket.ru/vol{vol}/part{part}/{nm}/images/big/{i}.webp → photos (all of them)
 //   card.wb.ru/cards/v4/detail (v2 fallback)                          → price (optional, often blocked for datacenter IPs)
 // The basket number depends on vol and changes over time, so it is discovered by probing
 // basket-01…basket-MAX in parallel and remembered per vol.
@@ -12,7 +12,7 @@ const { cached } = require('./cache');
 const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0.0.0 Safari/537.36';
 const TIMEOUT = 8000;
 const MAX_BASKET = 80;
-const MAX_PHOTOS = 10;
+const MAX_PHOTOS = 60; // all WB photos are taken (WB keeps up to 30); the user deletes extra ones
 const BASKETS = globalThis.__GB_WB_BASKETS || (globalThis.__GB_WB_BASKETS = new Map());
 
 class WbError extends Error {
