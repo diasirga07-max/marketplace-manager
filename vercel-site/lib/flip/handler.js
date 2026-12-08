@@ -10,6 +10,7 @@
 //   GET  op=sales&from&to[&page]      sales report (summary; items for supplierType=fee)
 //   GET  op=dynamics&from&to&granularity=day|week|month
 //   GET  op=probe                     diagnostics: shape of every Flip response, no values
+//   GET  op=probe-catalog[&part=N]    catalog method discovery (GET only): status + shape, no values
 //   POST op=backfill {days, force}    fill daily history (resumable, one request per day)
 //   GET  op=poll                      Vercel Cron every 5 min (CRON_SECRET): remember new orders
 //        (also reachable as /api/flip/poll-orders)
@@ -74,7 +75,7 @@ async function handler(req, res) {
       return send(res, 200, result);
     }
     if (op === 'probe') return send(res, 200, await probe());
-    if (op === 'probe-catalog') return send(res, 200, await probeCatalog());
+    if (op === 'probe-catalog') return send(res, 200, await probeCatalog({ part: q.part }));
     if (op === 'orders') return send(res, 200, { ok: true, ...(await service.orders({ live: q.live === '1' })) });
     if (op === 'check' || op === 'badge') return send(res, 200, { ok: true, ...(await service.check({ since: Number(q.since) || 0 })) });
     if (op === 'sales') {

@@ -24,10 +24,22 @@
 //   GET  op=price-preview&id=&wholesale=
 //   POST op=price-add {id, wholesale}  row in «Прайс KASPI» (only after explicit confirmation in the UI)
 //   POST op=xml-check {id}
-//   GET  op=flip-probe-catalog        read-only Flip catalog endpoint discovery
 //   GET  op=cron                       Vercel Cron every 15 min → status of every «На проверке Kaspi» card
-//   GET  op=flip-data / POST op=flip-create-drafts|flip-save-draft|flip-save-settings|flip-delete-draft
-//   GET  op=flip-probe-catalog        read-only Flip catalog endpoint discovery
+//                                      (+ Flip drafts «Отправлено / На модерации Flip», lib/cards/flip-service.js)
+// «Kaspi → Flip» (lib/cards/flip-service.js), all under GB_ACCESS_CODE:
+//   GET  op=flip-data                  sources (published WB → Kaspi cards), drafts, counts, settings, relay status
+//   GET  op=flip-get&id=               one draft
+//   GET  op=flip-categories            Flip categories I chose before (learned)
+//   GET  op=flip-probe-catalog&part=N  read-only Flip catalog method discovery (8 GETs per part): status + shape, no values
+//   POST op=flip-from-kaspi {url}      Kaspi link/code → draft (page through the Apps Script relay)
+//   POST op=flip-create-drafts {sourceIds}  published WB → Kaspi cards → drafts (no Kaspi requests)
+//   POST op=flip-manual {...}          draft typed by hand (relay not configured / Kaspi did not answer)
+//   POST op=flip-save-draft {id, patch} / op=flip-delete-draft {id} / op=flip-save-settings {markupPercent, copyright}
+//   POST op=flip-price {id, article}   price from «Прайс KASPI» (column N) + Flip markup
+//   POST op=flip-duplicates {id}       my products on Flip (orders/sales API) + flip.kz storefront search by ISBN/barcode
+//   POST op=flip-photos {id}           next photos → JPG → Vercel Blob (≤ 4 per request)
+//   POST op=flip-preview {id}          checks + exactly what would be sent
+//   POST op=flip-submit {id}           refused (409 flip_api_unconfirmed) until Flip product methods are confirmed
 
 const crypto = require('node:crypto');
 const store = require('./blob-store');
@@ -40,8 +52,14 @@ const design = require('./design');
 const { createService } = require('./service');
 const { timed } = require('./steps');
 const flipProbe = require('../flip/probe');
+const flipClient = require('../flip/client');
+const flipDuplicates = require('../flip/duplicates');
+const kaspiCard = require('./kaspi-card');
+const priceBook = require('./price-book');
+const { createFlipService } = require('./flip-service');
 
 const service = createService({ store, wb, kaspi, ai, images, price, design });
+const flip = createFlipService({ store, kaspiCard, priceBook, images, design, wb, ai, duplicates: flipDuplicates, flipClient });
 
 function send(res, status, data) {
   res.statusCode = status;
@@ -75,9 +93,11 @@ function origin(req) {
   return `${proto}://${host}`;
 }
 
-const POST_OPS = new Set(['upload-url', 'design', 'design-text', 'parse', 'auto-category', 'auto-attributes', 'save-settings', 'settings-image', 'change-category', 'manual', 'save', 'autofill', 'ai-title', 'ai-description', 'ai-description-save', 'fix-skus', 'upload', 'validate', 'publish', 'check', 'duplicate', 'delete', 'price-add', 'xml-check', 'flip-create-drafts', 'flip-save-draft', 'flip-save-settings', 'flip-delete-draft']);
+const POST_OPS = new Set(['upload-url', 'design', 'design-text', 'parse', 'auto-category', 'auto-attributes', 'save-settings', 'settings-image', 'change-category', 'manual', 'save', 'autofill', 'ai-title', 'ai-description', 'ai-description-save', 'fix-skus', 'upload', 'validate', 'publish', 'check', 'duplicate', 'delete', 'price-add', 'xml-check', 'flip-from-kaspi', 'flip-create-drafts', 'flip-manual', 'flip-save-draft', 'flip-save-settings', 'flip-delete-draft', 'flip-price', 'flip-duplicates', 'flip-photos', 'flip-preview', 'flip-submit']);
 
 function statusFor(error) {
+  if (error && error.code === 'flip_api_unconfirmed') return 409;
+  if (error && ['kaspi_unavailable', 'kaspi_not_found', 'kaspi_parse'].includes(error.code)) return 502;
   if (error && error.code === 'ai_quota') return 429;
   if (error && error.httpStatus && !error.status) return error.httpStatus;
   if (error && (error.code === 'not_configured' || error.code === 'ai_unavailable')) return 503;
@@ -133,6 +153,8 @@ async function handler(req, res) {
         ai: ai.aiStatus(),
         imageAi: design.cfConfigured() ? 'Cloudflare Workers AI подключён' : 'нет CLOUDFLARE_ACCOUNT_ID / CLOUDFLARE_API_TOKEN',
         cron: process.env.CRON_SECRET ? 'CRON_SECRET задан' : 'нет CRON_SECRET',
+        flip: flipClient.configured() ? 'FLIP_API_KEY задан' : 'нет FLIP_API_KEY',
+        kaspiRelay: `ретранслятор Kaspi: ${kaspiCard.relayStatus()}`,
         ...store.status(),
         probe: await store.probe().catch((e) => ({ ok: false, reason: e.message })),
       });
@@ -140,7 +162,9 @@ async function handler(req, res) {
     if (op === 'img') return img(req, res);
     if (op === 'cron') {
       if (!cronAuthorized(req)) return send(res, 401, { ok: false, error: 'Unauthorized' });
-      return send(res, 200, { ok: true, ...(await service.cron()) });
+      const kaspiPart = await service.cron();
+      const flipPart = await flip.cron().catch((e) => ({ error: e.message }));
+      return send(res, 200, { ok: true, ...kaspiPart, flip: flipPart });
     }
     const b = body(req);
     switch (op) {
@@ -179,15 +203,21 @@ async function handler(req, res) {
       case 'price-preview': return send(res, 200, { ok: true, ...(await service.pricePreview({ id: String(q.id || ''), wholesale: q.wholesale })) });
       case 'price-add': return send(res, 200, { ok: true, ...(await service.priceAdd(b)) });
       case 'xml-check': return send(res, 200, { ok: true, ...(await service.xmlCheck(b)) });
-      case 'flip-data': return send(res, 200, { ok: true, ...(await service.flipData()) });
-      case 'flip-create-drafts': return send(res, 200, { ok: true, ...(await service.flipCreateDrafts(b)) });
-      case 'flip-save-draft': return send(res, 200, { ok: true, ...(await service.flipSaveDraft(b)) });
-      case 'flip-save-settings': return send(res, 200, { ok: true, ...(await service.flipSaveSettings(b)) });
-      case 'flip-delete-draft': return send(res, 200, { ok: true, ...(await service.flipDeleteDraft(b)) });
-      case 'flip-probe-catalog': {
-        if (req.method !== 'GET') { res.setHeader('Allow', 'GET'); return send(res, 405, { ok: false, error: 'Нужен GET' }); }
-        return send(res, 200, await flipProbe.probeCatalog());
-      }
+      case 'flip-data': return send(res, 200, { ok: true, ...(await flip.data()) });
+      case 'flip-get': return send(res, 200, { ok: true, ...(await flip.get({ id: String(q.id || '') })) });
+      case 'flip-categories': return send(res, 200, { ok: true, ...(await flip.categories()) });
+      case 'flip-from-kaspi': return send(res, 200, { ok: true, ...(await flip.fromKaspi(req, b)) });
+      case 'flip-create-drafts': return send(res, 200, { ok: true, ...(await flip.fromCards(req, b)) });
+      case 'flip-manual': return send(res, 200, { ok: true, ...(await flip.manual(req, b)) });
+      case 'flip-save-draft': return send(res, 200, { ok: true, ...(await flip.save(b)) });
+      case 'flip-save-settings': return send(res, 200, { ok: true, ...(await flip.saveSettings(b)) });
+      case 'flip-delete-draft': return send(res, 200, { ok: true, ...(await flip.remove(b)) });
+      case 'flip-price': return send(res, 200, { ok: true, ...(await flip.priceFor(b)) });
+      case 'flip-duplicates': return send(res, 200, { ok: true, ...(await flip.checkDuplicates(b)) });
+      case 'flip-photos': return send(res, 200, { ok: true, ...(await flip.photos({ ...b, origin: origin(req) })) });
+      case 'flip-preview': return send(res, 200, { ok: true, ...(await flip.preview({ ...b, origin: origin(req) })) });
+      case 'flip-submit': return send(res, 200, { ok: true, ...(await flip.submit(b)) });
+      case 'flip-probe-catalog': return send(res, 200, await flipProbe.probeCatalog({ part: q.part || 1 }));
       default: return send(res, 400, { ok: false, error: `Неизвестная операция ${op}` });
     }
   } catch (error) {
@@ -201,4 +231,4 @@ function isPublic(req) {
   return op === 'health' || op === 'cron' || op === 'img';
 }
 
-module.exports = { handler, isPublic, service };
+module.exports = { handler, isPublic, service, flip };

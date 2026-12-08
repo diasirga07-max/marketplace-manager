@@ -9,7 +9,7 @@ const API='/api/cards';
 const STANDALONE=Boolean(window.GB_CARDS_STANDALONE);
 const TABS=[['all','Все'],['draft','Черновик'],['review','На проверке Kaspi'],['published','Опубликован'],['error','Ошибка']];
 const ST={draft:['Черновик','muted'],pending:['На проверке Kaspi','warn'],review:['На проверке Kaspi','warn'],published:['Опубликован','ok'],error:['Ошибка','err']};
-const S={settings:null,sel:new Set(),pending:[],working:new Set(),results:[],batch:null,photoMenu:'',designStyle:null,open:false,view:'list',section:'kaspi',flip:{data:null,error:'',loading:false,selected:new Set(),draft:null,probe:null},tab:'all',page:1,q:'',list:null,loading:false,error:'',id:'',step:1,card:null,orig:'',cats:null,attrs:null,attrsFor:'',busy:'',errors:null,payload:null,overflow:'',menu:''};
+const S={settings:null,sel:new Set(),pending:[],working:new Set(),results:[],batch:null,photoMenu:'',designStyle:null,open:false,view:'list',section:'kaspi',flip:{data:null,error:'',loading:false,selected:new Set(),draft:null,draftOrig:'',probe:null,tab:'all',urls:'',batch:null,busy:'',step:'',preview:null,cats:null},tab:'all',page:1,q:'',list:null,loading:false,error:'',id:'',step:1,card:null,orig:'',cats:null,attrs:null,attrsFor:'',busy:'',errors:null,payload:null,overflow:'',menu:''};
 
 const $=(s,r=document)=>r.querySelector(s);
 const esc=v=>String(v==null?'':v).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -104,7 +104,7 @@ html[data-gb-theme=dark] #gbCards,html[data-gb-theme=dark] #gcBar,html[data-gb-t
 .gc-json{background:#0d1117;color:#e6edf3;border-radius:12px;padding:12px;font:12px/1.45 ui-monospace,Menlo,monospace;white-space:pre-wrap;word-break:break-all;max-height:420px;overflow:auto}
 .gc-desc{white-space:pre-wrap;font-size:14px;line-height:1.5}
 .gc-opts{display:grid;grid-template-columns:minmax(140px,40%) 1fr;gap:4px 12px;font-size:13px}.gc-opts div:nth-child(odd){color:var(--muted)}
-.gc-flip-grid{display:grid;grid-template-columns:minmax(300px,1fr) minmax(300px,1fr);gap:14px;align-items:start}.gc-flip-stack{display:grid;gap:12px}.gc-flip-row{display:grid;grid-template-columns:24px 54px 1fr auto;gap:10px;align-items:center;padding:9px 0;border-bottom:1px solid var(--line)}.gc-flip-row:last-child{border-bottom:0}.gc-flip-thumb{width:48px;height:60px;border-radius:7px;object-fit:cover;background:var(--soft)}.gc-flip-editor{display:grid;grid-template-columns:minmax(280px,1.2fr) minmax(250px,.8fr);gap:14px;align-items:start}.gc-flip-fields{display:grid;gap:10px}.gc-flip-photos{display:grid;gap:6px}.gc-flip-photo{display:grid;grid-template-columns:26px 1fr auto;gap:6px;align-items:center}.gc-flip-preview{position:sticky;top:72px}.gc-flip-preview img{max-width:100%;max-height:300px;object-fit:contain;border-radius:12px;background:var(--soft)}.gc-flip-pre{font-size:12px;color:var(--muted)}@media(max-width:820px){.gc-flip-grid,.gc-flip-editor{grid-template-columns:1fr}.gc-flip-preview{position:static}}
+.gc-flip-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px;align-items:start}.gc-flip-stack{display:grid;gap:12px}.gc-flip-row{display:grid;grid-template-columns:24px 54px 1fr auto;gap:10px;align-items:center;padding:9px 0;border-bottom:1px solid var(--line)}.gc-flip-row:last-child{border-bottom:0}.gc-flip-thumb{width:48px;height:60px;border-radius:7px;object-fit:cover;background:var(--soft)}.gc-flip-editor{display:grid;grid-template-columns:minmax(0,1.3fr) minmax(0,.7fr);gap:14px;align-items:start}.gc-flip-fields{display:grid;gap:10px}.gc-flip-char{display:grid;grid-template-columns:minmax(120px,.8fr) 1.2fr auto;gap:6px;margin-bottom:6px}.gc-flip-badge{position:absolute;right:6px;bottom:6px;background:#b54708;color:#fff;font-size:10px;font-weight:800;padding:2px 6px;border-radius:6px}.gc-flip-pre{display:block}.gc-flip-preview{position:sticky;top:72px}.gc-flip-preview img{max-width:100%;max-height:300px;object-fit:contain;border-radius:12px;background:var(--soft)}.gc-flip-pre{font-size:12px;color:var(--muted)}@media(max-width:820px){.gc-flip-grid,.gc-flip-editor{grid-template-columns:1fr}.gc-flip-preview{position:static}}
 
 .gc-list{min-width:680px}
 /* ───── phone (iPhone mini 375 px and up to 600 px) ───── */
@@ -220,13 +220,14 @@ function pill(s){const x=ST[s]||[s,'muted'];return `<span class="gc-pill ${x[1]}
 
 function renderBody(){
   const b=$('#gcBody');if(!b)return;
-  if(S.view==='list')b.innerHTML=S.section==='flip'?flipHtml():listHtml();
+  if(S.view==='list'){b.innerHTML=S.section==='flip'?flipHtml():listHtml();if(S.section==='flip'&&S.flip.draft)bindFlipDnD()}
   else if(!S.card)b.innerHTML=`<div class="gc-card gc-empty">${S.error?esc(S.error):'<span class="gc-spin"></span> Загрузка карточки…'}</div>`;
   else b.innerHTML=S.step===1?step1Html():S.step===2?step2Html():step3Html();
 }
 
 function renderBar(){
   const bar=$('#gcBar');if(!bar)return;
+  if(S.open&&S.view==='list'&&S.section==='flip'&&S.flip.draft){bar.style.display='flex';bar.innerHTML=flipBar();return}
   if(!S.open||S.view!=='card'||!S.card){bar.style.display='none';return}
   bar.style.display='flex';
   const ready=canNext();
@@ -242,7 +243,7 @@ function renderBar(){
 // ---------- list ----------
 function listHtml(){
   const L=S.list;const counts=(L&&L.counts)||{};
-  const sections=`<div class="gc-tabs"><button class="gc-tab ${S.section==='kaspi'?'on':''}" data-act="flip-section" data-section="kaspi">WB → Kaspi</button><button class="gc-tab ${S.section==='flip'?'on':''}" data-act="flip-section" data-section="flip">Kaspi → Flip</button></div>`;
+  const sections=flipSectionTabs();
   const tabs=`<div class="gc-tabs">${TABS.map(([k,t])=>`<button class="gc-tab ${S.tab===k?'on':''}" data-act="tab" data-tab="${k}">${t}<small>${counts[k]!=null?counts[k]:''}</small></button>`).join('')}</div>`;
   if(S.error&&!L)return sections+tabs+`<div class="gc-card gc-note err">${esc(S.error)} <button class="gc-btn sm" data-act="reload">Повторить</button></div>`;
   if(!L)return sections+tabs+'<div class="gc-card gc-empty"><span class="gc-spin"></span> Загрузка…</div>';
@@ -262,51 +263,266 @@ function listHtml(){
   return sections+tabs+`<div class="gc-card gc-list-card" style="padding:6px 10px;overflow-x:auto"><table class="gc-table gc-list"><thead><tr><th style="width:56px">Превью</th><th>Название</th><th>Источник</th><th>Статус</th><th>Обновлён</th><th style="width:50px"></th></tr></thead><tbody>${rows}</tbody></table>${pager}</div>`;
 }
 
+// ---------- Kaspi → Flip ----------
+// Черновики Flip: сервер — lib/cards/flip-service.js (ops flip-*). Отправка на Flip выключена, пока методы API не подтверждены.
+const FST={draft:['Черновик','muted'],sent:['Отправлено на Flip','warn'],moderation:['На модерации Flip','warn'],published:['Опубликован','ok'],error:['Ошибка','err']};
+const FTABS=[['all','Все'],['draft','Черновик'],['sent','Отправлено'],['moderation','На модерации'],['published','Опубликован'],['error','Ошибка']];
+const CAT_BY={learned:'из вашего прошлого выбора для этой категории Kaspi',similar:'похожая на ваш прошлый выбор — проверьте',ai:'подобрано AI среди ваших прошлых категорий — проверьте',manual:'выбрано вручную'};
+function flipPill(s){const x=FST[s]||[s,'muted'];return `<span class="gc-pill ${x[1]}">${esc(x[0])}</span>`}
 function flipSectionTabs(){return `<div class="gc-tabs"><button class="gc-tab ${S.section==='kaspi'?'on':''}" data-act="flip-section" data-section="kaspi">WB → Kaspi</button><button class="gc-tab ${S.section==='flip'?'on':''}" data-act="flip-section" data-section="flip">Kaspi → Flip</button></div>`}
+const isBlobUrl=u=>/^https:\/\/[^/]+\.blob\.vercel-storage\.com\//i.test(String(u||''));
 
 async function loadFlipData(){
   const F=S.flip;F.loading=true;F.error='';
-  try{F.data=await api('flip-data',{timeout:20000});if(F.draft){F.draft=(F.data.drafts||[]).find(x=>x.id===F.draft.id)||null}}
-  catch(e){F.error=e.message}
-  finally{F.loading=false;if(S.view==='list'&&S.section==='flip')renderBody()}
+  try{F.data=await api('flip-data',{timeout:30000,label:'Черновики Flip'})}catch(e){F.error=e.message}
+  finally{F.loading=false;if(S.view==='list'&&S.section==='flip'&&!F.draft)renderBody()}
 }
 
+async function loadFlipCats(){if(S.flip.cats)return;try{S.flip.cats=(await api('flip-categories',{timeout:20000})).categories}catch{S.flip.cats=[]}if(S.flip.draft)renderBody()}
+
 function flipHtml(){
-  const F=S.flip,D=F.data||{},sources=D.sources||[],drafts=D.drafts||[];
+  const F=S.flip;
   if(F.draft)return flipSectionTabs()+flipDraftHtml(F.draft);
-  const sourceRows=sources.map(c=>`<label class="gc-flip-row"><input type="checkbox" data-flip-source="${esc(c.id)}" ${F.selected.has(c.id)?'checked':''}><img class="gc-flip-thumb" src="${esc(c.preview||'')}" alt="" loading="lazy"><span><b>${esc(c.title||'Без названия')}</b><span class="gc-flip-pre">${esc(c.sku||'Артикул не указан')}</span></span><span class="gc-pill ok">Опубликован</span></label>`).join('');
-  const draftRows=drafts.map(d=>`<div class="gc-flip-row" style="grid-template-columns:54px 1fr auto"><img class="gc-flip-thumb" src="${esc(d.images&&d.images[0]||'')}" alt="" loading="lazy"><span><b>${esc(d.title||'Новый черновик')}</b><span class="gc-flip-pre">${esc(d.article||'Артикул не назначен')} · ${esc(d.status||'draft')}</span></span><button class="gc-btn sm" data-act="flip-edit" data-id="${esc(d.id)}">Открыть</button></div>`).join('');
-  const probe=F.probe?`<div class="gc-note ${F.probe.ok?'ok':'warn'}">${F.probe.configured?`Проверено: ${F.probe.results.filter(x=>x.found).map(x=>esc(x.method)).join(', ')||'подтверждённых методов не найдено'}`:esc(F.probe.error||'Нет ключа Flip')}</div><pre class="gc-json">${esc(JSON.stringify(F.probe.results||[],null,2))}</pre>`:'';
-  return flipSectionTabs()+`<div class="gc-card gc-note warn" style="margin-bottom:12px"><b>Черновой режим.</b> Товары на Flip не отправляются и существующие предложения не меняются. Сначала проверьте методы каталога Flip; после подтверждения API добавим отправку.</div>
-    ${F.error?`<div class="gc-card gc-note err">${esc(F.error)}</div>`:''}
+  const D=F.data||{},sources=D.sources||[],drafts=D.drafts||[],counts=D.counts||{},st=D.settings||{markupPercent:0,copyright:true};
+  const relayOk=D.relay==='настроен';
+  const free=sources.filter(c=>!c.draftId);
+  const sourceRows=sources.map(c=>`<label class="gc-flip-row"><input type="checkbox" data-flip-source="${esc(c.id)}" ${F.selected.has(c.id)?'checked':''} ${c.draftId?'disabled':''}><img class="gc-flip-thumb" src="${esc(c.preview||'')}" alt="" loading="lazy"><span><b>${esc(c.title||'Без названия')}</b><span class="gc-flip-pre">${esc(c.sku||'Артикул не указан')}${c.isbn?' · ISBN '+esc(c.isbn):''}</span></span>${c.draftId?`<button class="gc-btn sm" data-act="flip-edit" data-id="${esc(c.draftId)}">Черновик есть</button>`:'<span class="gc-pill ok">Опубликован</span>'}</label>`).join('');
+  const shown=drafts.filter(d=>F.tab==='all'||d.status===F.tab);
+  const draftRows=shown.map(d=>`<div class="gc-flip-row" style="grid-template-columns:54px 1fr auto"><img class="gc-flip-thumb" src="${esc(d.preview||'')}" alt="" loading="lazy"><span><a class="gc-link" href="#" data-act="flip-edit" data-id="${esc(d.id)}"><b>${esc(d.title||'Без названия')}</b></a><span class="gc-flip-pre">${esc(d.article||'артикул не указан')} · ${esc(money(d.price))} · ${esc({kaspi:'Kaspi',card:'WB → Kaspi',manual:'вручную'}[d.source]||'')}${d.duplicates?` · <span style="color:${d.duplicates?'#b54708':'inherit'}">найдено на Flip: ${d.duplicates}</span>`:''}</span>${d.status==='error'&&d.error?`<span class="gc-flip-pre" style="color:var(--red)">${esc(d.error.slice(0,160))}</span>`:''}</span><span style="display:grid;gap:4px;justify-items:end">${flipPill(d.status)}<button class="gc-btn sm" data-act="flip-edit" data-id="${esc(d.id)}">Открыть</button></span></div>`).join('');
+  const tabs=`<div class="gc-tabs" style="margin:8px 0">${FTABS.map(([k,t])=>`<button class="gc-tab ${F.tab===k?'on':''}" data-act="flip-tab" data-tab="${k}">${t}<small>${counts[k]!=null?counts[k]:''}</small></button>`).join('')}</div>`;
+  const run=F.batch?`<div class="gc-card" style="padding:10px 12px;display:grid;gap:6px;margin-top:10px">${F.batch.map(x=>`<div style="display:flex;gap:8px;font-size:13px"><span style="width:18px">${x.state==='ok'?'✅':x.state==='err'?'❌':x.state==='run'?'<span class="gc-spin"></span>':'⏳'}</span><div><b>${esc(x.url)}</b>${x.msg?`<div style="color:${x.state==='err'?'var(--red)':'var(--muted)'}">${esc(x.msg)}</div>`:''}${x.state==='err'&&x.manual?`<button class="gc-btn sm" style="margin-top:4px" data-act="flip-manual" data-url="${esc(x.url)}">Заполнить вручную</button>`:''}${x.id?` <button class="gc-btn sm" data-act="flip-edit" data-id="${esc(x.id)}">Открыть</button>`:''}</div></div>`).join('')}</div>`:'';
+  return flipSectionTabs()+`<div class="gc-card gc-note warn"><b>Отправка на Flip пока не подключена</b> — методы создания товаров в API Flip не подтверждены (публичной документации нет). Черновики, цены, проверка дублей и предпросмотр работают. Ваши существующие карточки и остатки на Flip этот раздел не меняет.</div>
+    ${F.error?`<div class="gc-card gc-note err">${esc(F.error)} <button class="gc-btn sm" data-act="flip-reload">Повторить</button></div>`:''}
     <div class="gc-flip-grid">
       <div class="gc-flip-stack">
-        <div class="gc-card"><div class="gc-row"><b>Мои опубликованные карточки WB → Kaspi</b><button class="gc-btn sm" data-act="flip-select-all">Выбрать все</button></div><div class="gc-flip-pre" style="margin:6px 0 10px">Выберите товары для переноса в редактируемые черновики.</div>${F.loading&&!F.data?'<div class="gc-empty"><span class="gc-spin"></span> Загружаем…</div>':sourceRows||'<div class="gc-empty">Опубликованных карточек пока нет.</div>'}<div class="gc-row" style="justify-content:flex-end;margin-top:10px"><button class="gc-btn green" data-act="flip-create-selected" ${F.selected.size?'':'disabled'}>Создать черновики (${F.selected.size})</button></div></div>
-        <div class="gc-card"><div class="gc-row"><b>Черновики Flip</b><button class="gc-btn sm" data-act="flip-reload">Обновить</button></div>${draftRows||'<div class="gc-empty">Черновиков пока нет.</div>'}</div>
+        <div class="gc-card"><b>С Kaspi по ссылке</b>
+          <div class="gc-f" style="margin-top:8px"><textarea class="gc-ta" id="gfUrls" style="min-height:76px" placeholder="https://kaspi.kz/shop/p/…-166628759/ или код товара — до 10, каждая с новой строки">${esc(F.urls||'')}</textarea>
+          <div class="hint">Название, описание, бренд, категория, все характеристики и фото в максимальном размере. Страница берётся через ретранслятор Apps Script.</div></div>
+          ${relayOk?'':`<div class="gc-note warn" style="margin-top:8px">Ретранслятор Kaspi: ${esc(D.relay||'—')}. Без него Kaspi обычно не отвечает серверу — используйте «Заполнить вручную».</div>`}
+          <div class="gc-row" style="justify-content:flex-end;margin-top:8px"><button class="gc-btn" data-act="flip-manual">Заполнить вручную</button><button class="gc-btn green" data-act="flip-from-kaspi" ${F.busy==='kaspi'?'disabled':''}>${F.busy==='kaspi'?'<span class="gc-spin"></span> Копируем…':'Скопировать с Kaspi'}</button></div>${run}</div>
+        <div class="gc-card"><div class="gc-row"><b style="margin-right:auto">Мои карточки WB → Kaspi · Опубликован</b><button class="gc-btn sm" data-act="flip-select-all" ${free.length?'':'disabled'}>Выбрать все</button></div><div class="gc-flip-pre" style="margin:6px 0 10px">Данные берутся с карточки, без запроса к Kaspi. Отметьте несколько — черновики создадутся пачкой.</div>${F.loading&&!F.data?'<div class="gc-empty"><span class="gc-spin"></span> Загружаем…</div>':sourceRows||'<div class="gc-empty">Опубликованных карточек пока нет.</div>'}<div class="gc-row" style="justify-content:flex-end;margin-top:10px"><button class="gc-btn green" data-act="flip-create-selected" ${F.selected.size&&F.busy!=='cards'?'':'disabled'}>${F.busy==='cards'?'<span class="gc-spin"></span> Создаём…':`Создать черновики (${F.selected.size})`}</button></div></div>
       </div>
       <div class="gc-flip-stack">
-        <div class="gc-card"><div class="gc-row"><b>Каталог Flip API</b><button class="gc-btn sm" data-act="flip-probe" ${F.probing?'disabled':''}>${F.probing?'<span class="gc-spin"></span> Проверяем…':'Проверить методы'}</button></div><div class="gc-flip-pre" style="margin-top:8px">Только GET-запросы. Будут показаны статусы и форма ответа без значений.</div>${probe}</div>
-        <div class="gc-card"><b>Настройки черновиков</b><div class="gc-f" style="margin-top:10px"><label>Наценка Flip, %</label><input class="gc-in" type="number" min="0" max="500" step="1" data-flip-setting="markupPercent" value="${esc(D.settings&&D.settings.markupPercent||0)}"><div class="hint">Цена по умолчанию — колонка N в «Прайс KASPI» плюс эта наценка.</div></div><label class="gc-row" style="justify-content:flex-start;margin-top:8px"><input type="checkbox" data-flip-setting="copyright" ${D.settings&&D.settings.copyright!==false?'checked':''}> Добавлять лист «Авторское право»</label><button class="gc-btn" style="margin-top:10px" data-act="flip-save-settings">Сохранить настройки</button></div>
-        <div class="gc-card"><b>Источник с Kaspi</b><p class="gc-flip-pre">Загрузка карточки с Kaspi станет доступна после проверки ретранслятора. Пока можно создать ручной черновик и заполнить поля самостоятельно.</p><button class="gc-btn" data-act="flip-manual">＋ Ручной черновик</button></div>
+        <div class="gc-card"><div class="gc-row"><b style="margin-right:auto">Черновики Flip</b><button class="gc-btn sm" data-act="flip-reload">↻</button></div>${tabs}${F.loading&&!F.data?'<div class="gc-empty"><span class="gc-spin"></span></div>':draftRows||'<div class="gc-empty">Черновиков пока нет.</div>'}</div>
+        <div class="gc-card"><b>Настройки Flip</b><div class="gc-f" style="margin-top:10px"><label>Наценка Flip, %</label><input class="gc-in" type="number" min="0" max="500" step="1" id="gfMarkup" value="${esc(st.markupPercent||0)}"><div class="hint">Цена по умолчанию = цена артикула в «Прайс KASPI» (колонка N) + наценка, вверх до 10 ₸. Применяется к новым черновикам и по кнопке «Цена из прайса».</div></div><label class="gc-row" style="justify-content:flex-start;margin-top:8px"><input type="checkbox" id="gfCopyright" ${st.copyright!==false?'checked':''}> Лист «Авторское право» последним фото (для Flip)</label><button class="gc-btn" style="margin-top:10px" data-act="flip-save-settings">Сохранить настройки</button></div>
+        ${probeHtml()}
       </div>
     </div>`;
 }
 
-function flipDraftHtml(d){
-  const photos=(d.images||[]).map((url,i)=>`<div class="gc-flip-photo"><img class="gc-flip-thumb" src="${esc(url)}" alt=""><input class="gc-in" data-flip-photo="${i}" value="${esc(url)}"><span><button class="gc-btn sm" data-act="flip-photo-up" data-idx="${i}" ${i===0?'disabled':''}>↑</button> <button class="gc-btn sm" data-act="flip-photo-down" data-idx="${i}" ${i===(d.images||[]).length-1?'disabled':''}>↓</button> <button class="gc-btn sm danger" data-act="flip-photo-remove" data-idx="${i}">×</button></span></div>`).join('');
-  return `<div class="gc-row" style="margin-bottom:10px"><button class="gc-btn" data-act="flip-back">← К черновикам</button><b style="margin-right:auto">Редактирование черновика Flip</b><button class="gc-btn" data-act="flip-delete" data-id="${esc(d.id)}">Удалить</button></div>
-    <div class="gc-flip-editor"><div class="gc-card gc-flip-fields">
-      <div class="gc-f"><label>Название</label><input class="gc-in" data-flip="title" value="${esc(d.title)}"></div>
-      <div class="gc-f"><label>Описание</label><textarea class="gc-ta" data-flip="description" style="min-height:120px">${esc(d.description)}</textarea></div>
-      <div class="gc-attrs"><div class="gc-f"><label>Бренд</label><input class="gc-in" data-flip="brand" value="${esc(d.brand)}"></div><div class="gc-f"><label>Категория Flip</label><input class="gc-in" data-flip="category" value="${esc(d.category)}" placeholder="Выберите после проверки каталога"></div></div>
-      <div class="gc-f"><label>Характеристики (JSON)</label><textarea class="gc-ta" data-flip="characteristicsJson" style="min-height:120px">${esc(d.characteristicsRaw||JSON.stringify(d.characteristics||{},null,2))}</textarea></div>
-      <div class="gc-attrs"><div class="gc-f"><label>Мой артикул</label><input class="gc-in" data-flip="article" value="${esc(d.article)}"></div><div class="gc-f"><label>Штрихкод / ISBN</label><input class="gc-in" data-flip="barcode" value="${esc(d.barcode||d.isbn)}"></div></div>
-      <div class="gc-f"><label>Цена, ₸</label><input class="gc-in" type="number" min="0" step="1" data-flip="price" value="${esc(d.price==null?'':d.price)}"><div class="hint">Цена из колонки N: ${esc(d.basePrice==null?'не найдена':money(d.basePrice))}; наценка: ${esc(d.markupPercent||0)} %.</div></div>
-      <div class="gc-f"><label>Фотографии — порядок можно менять кнопками</label><div class="gc-flip-photos">${photos||'<span class="hint">Фото пока не добавлены.</span>'}</div><div class="gc-row"><input class="gc-in" id="flipPhotoUrl" placeholder="https://… JPG или CDN-ссылка"><button class="gc-btn sm" data-act="flip-photo-add">Добавить фото</button></div></div>
-      <label class="gc-row" style="justify-content:flex-start"><input type="checkbox" data-flip="copyright" ${d.copyright?'checked':''}> Лист «Авторское право»</label>
-      <div class="gc-row"><button class="gc-btn green" data-act="flip-save" data-id="${esc(d.id)}">Сохранить черновик</button><button class="gc-btn" disabled title="Отправка появится после проверки методов API">Отправить на Flip</button><span class="gc-flip-pre">Отправка пока отключена</span></div>
-    </div><div class="gc-card gc-flip-preview"><b>Предпросмотр</b><div style="margin-top:12px">${d.images&&d.images[0]?`<img src="${esc(d.images[0])}" alt="">`:''}</div><h3>${esc(d.title||'Название товара')}</h3><div class="gc-flip-pre">${esc(d.brand||'Бренд')} · ${esc(d.category||'Категория Flip')}</div><p class="gc-flip-pre">Артикул: ${esc(d.article||'—')}<br>Штрихкод / ISBN: ${esc(d.barcode||d.isbn||'—')}<br>Цена: ${esc(d.price==null?'—':money(d.price))}</p><div class="gc-desc">${esc(d.description||'Описание товара')}</div></div></div>`;
+function probeHtml(){
+  const P=S.flip.probe;
+  const rows=P&&P.results&&P.results.length?`<table class="gc-table" style="margin-top:8px"><thead><tr><th>Метод</th><th>HTTP</th><th>Вывод</th></tr></thead><tbody>${P.results.map(r=>`<tr><td style="font-family:ui-monospace,Menlo,monospace;font-size:12px">${esc(r.method)}</td><td>${esc(r.status==null?'—':r.status)}</td><td>${r.exists?'<b>':''}${esc(r.verdict||'')}${r.exists?'</b>':''}</td></tr>`).join('')}</tbody></table>
+    <details style="margin-top:8px"><summary style="cursor:pointer;font-weight:700;font-size:13px">Форма ответов (без значений)</summary><pre class="gc-json" style="margin-top:6px">${esc(JSON.stringify(P.results,null,2))}</pre></details>
+    <button class="gc-btn sm" style="margin-top:8px" data-act="flip-probe-copy">📋 Скопировать результат</button>`:'';
+  return `<div class="gc-card"><div class="gc-row"><b style="margin-right:auto">Методы каталога Flip (диагностика)</b><button class="gc-btn sm" data-act="flip-probe" ${P&&P.running?'disabled':''}>${P&&P.running?`<span class="gc-spin"></span> Часть ${P.part||1} из ${P.parts||2}…`:'Проверить методы'}</button></div>
+    <div class="gc-flip-pre" style="margin-top:6px">По одному GET-запросу к возможным методам (категории, характеристики, товары, бренды), последовательно с паузой. Показываются только статус и форма ответа — без значений. Пришлите результат разработчику: по нему подключим отправку.</div>
+    ${P&&P.error?`<div class="gc-note err" style="margin-top:8px">${esc(P.error)}</div>`:''}${rows}</div>`;
 }
+
+function flipDraftHtml(d){
+  const F=S.flip,cats=F.cats||[],notes=Object.values(d.notes||{}).filter(Boolean);
+  const kc=d.kaspiCategory||{};
+  const src=d.source==='kaspi'?`Kaspi ${d.kaspiCode?`<a class="gc-link" href="${esc(d.sourceUrl||('https://kaspi.kz/shop/p/-'+d.kaspiCode+'/'))}" target="_blank" rel="noopener">${esc(d.kaspiCode)} ↗</a>`:''}`:d.source==='card'?`моя карточка WB → Kaspi (${esc(d.article||'')})`:'введено вручную';
+  const chars=(d.characteristics||[]).map((c,i)=>`<div class="gc-flip-char"><input class="gc-in" data-flip-char="${i}" data-k="name" value="${esc(c.name)}" placeholder="Название"><input class="gc-in" data-flip-char="${i}" data-k="value" value="${esc(c.value)}" placeholder="Значение"><button class="gc-btn sm danger" data-act="flip-char-rm" data-idx="${i}" title="Удалить">×</button></div>`).join('');
+  const sheet=d.copyright&&((S.settings&&S.settings.copyrightImage)||'/cards-copyright.jpg?v=2');
+  const tiles=(d.images||[]).map((u,i)=>`<div class="gc-ph" draggable="true" data-fidx="${i}"><img src="${esc(u)}" alt="" loading="lazy"><span class="n">${i+1}</span>${i===0?'<span class="cover" style="top:auto;bottom:6px">ОБЛОЖКА</span>':''}<button class="x" data-act="flip-photo-rm" data-idx="${i}" title="Удалить">×</button>${isBlobUrl(u)?'':'<span class="gc-flip-badge" title="Будет скачано, сконвертировано в JPG и загружено в Vercel Blob перед предпросмотром">не в Blob</span>'}</div>`).join('');
+  const sheetTile=sheet?`<div class="gc-ph lock" title="Лист «Авторское право» — последнее фото. Выключается галочкой ниже."><img src="${esc(sheet)}" alt=""><span class="lockbadge">🔒 Авторское право</span></div>`:'';
+  const dup=d.duplicates;
+  const dupHtml=!dup?'<div class="gc-flip-pre">Ещё не проверено.</div>':`
+    ${dup.mine.length?`<div class="gc-note err" style="margin-top:6px"><b>Уже есть у вас на Flip — новую карточку не создавайте:</b><ul style="margin:6px 0 0 18px;padding:0">${dup.mine.map(m=>`<li>${esc(m.title||'товар')} — ${esc(m.how)} (${esc(m.from)})${m.url?` <a class="gc-link" href="${esc(m.url)}" target="_blank" rel="noopener">открыть на Flip ↗</a>`:''}</li>`).join('')}</ul></div>`:''}
+    ${dup.catalog.length?`<div class="gc-note warn" style="margin-top:6px"><b>Похоже, товар уже есть в каталоге Flip</b> (поиск на витрине flip.kz по ${esc([...new Set(dup.catalog.map(c=>c.query))].join(', '))} — проверьте, то ли это издание):<div style="display:grid;gap:6px;margin-top:6px">${dup.catalog.map(c=>`<div class="gc-row" style="flex-wrap:nowrap">${c.image?`<img src="${esc(c.image)}" style="width:36px;height:48px;object-fit:cover;border-radius:6px" alt="">`:''}<a class="gc-link" href="${esc(c.url)}" target="_blank" rel="noopener">${esc(c.title||('Товар '+c.produceId))} ↗</a></div>`).join('')}</div><div style="margin-top:6px">Привязать своё предложение к существующей карточке можно будет, если API Flip это позволяет — выясним по диагностике методов.</div></div>`:''}
+    ${dup.drafts&&dup.drafts.length?`<div class="gc-note warn" style="margin-top:6px">Тот же артикул/штрихкод в других черновиках: ${dup.drafts.map(x=>`<a class="gc-link" href="#" data-act="flip-edit" data-id="${esc(x.id)}">${esc(x.title||x.article)}</a>`).join(', ')}</div>`:''}
+    ${!dup.mine.length&&!dup.catalog.length&&!(dup.drafts||[]).length?'<div class="gc-note ok" style="margin-top:6px">Совпадений не найдено.</div>':''}
+    ${dup.errors&&dup.errors.length?`<div class="gc-flip-pre" style="margin-top:6px">Не проверено: ${esc(dup.errors.join('; '))}</div>`:''}
+    <div class="gc-flip-pre" style="margin-top:4px">Проверено ${esc(fmt(dup.checkedAt))}. «У вас на Flip» ищется по заказам и продажам из API — товар без продаж там не виден.</div>`;
+  const pv=F.preview;
+  const pvHtml=pv?`<div class="gc-card" id="gfPreview"><div class="gc-h">Предпросмотр для Flip</div>
+    ${pv.errors.length?`<div class="gc-note err"><b>Исправьте:</b><ul style="margin:6px 0 0 18px;padding:0">${pv.errors.map(e=>`<li>${esc(e.message)}</li>`).join('')}</ul></div>`:'<div class="gc-note ok">Карточка заполнена.</div>'}
+    ${pv.warnings.length?`<div class="gc-note warn" style="margin-top:6px"><ul style="margin:0 0 0 18px;padding:0">${pv.warnings.map(e=>`<li>${esc(e.message)}</li>`).join('')}</ul></div>`:''}
+    <div class="gc-pv" style="margin-top:10px"><div>${pv.payload.images[0]?`<img class="gc-pv-cover" src="${esc(pv.payload.images[0])}" alt="">`:'<div class="gc-pv-cover"></div>'}<div class="gc-pv-th">${pv.payload.images.slice(1).map(u=>`<img src="${esc(u)}" alt="" loading="lazy">`).join('')}</div><div class="gc-flip-pre" style="margin-top:6px">${pv.payload.images.length} фото${d.copyright?', последнее — «Авторское право»':''}</div></div>
+      <div><div class="gc-flip-pre">${esc(pv.payload.category||'Категория Flip')} · ${esc(pv.payload.article||'')}</div><h2 style="margin:6px 0 4px;font-size:22px;line-height:1.25">${esc(pv.payload.title)}</h2><div style="color:var(--muted);margin-bottom:10px">${esc(pv.payload.brand||'')}</div><div style="font-size:26px;font-weight:900;margin-bottom:14px">${esc(money(pv.payload.price))}</div>
+      <div class="gc-kv" style="margin-bottom:12px">${pv.payload.barcode?`<div>Штрихкод</div><div>${esc(pv.payload.barcode)}</div>`:''}${pv.payload.isbn?`<div>ISBN</div><div>${esc(pv.payload.isbn)}</div>`:''}${pv.payload.characteristics.map(c=>`<div>${esc(c.name)}</div><div>${esc(c.value)}</div>`).join('')}</div>
+      <div class="gc-desc">${esc(pv.payload.description)}</div></div></div>
+    <details style="margin-top:10px"><summary style="cursor:pointer;font-weight:800">Данные для Flip (JSON)</summary><pre class="gc-json" style="margin-top:8px">${esc(JSON.stringify(pv.payload,null,2))}</pre><div class="gc-flip-pre">Формат запроса к Flip будет подтверждён после диагностики методов.</div></details>
+    <div class="gc-row" style="margin-top:10px"><button class="gc-btn green" data-act="flip-submit" disabled title="${esc(pv.submit&&pv.submit.reason||'')}">🚀 Отправить на Flip</button><span class="gc-flip-pre" style="flex:1">${esc(pv.submit&&pv.submit.reason||'')}</span></div></div>`:'';
+  return `<div class="gc-row" style="margin-bottom:4px"><button class="gc-btn" data-act="flip-back">← К черновикам</button><b style="margin-right:auto;font-size:16px">${esc(d.title||'Черновик Flip')}</b>${flipPill(d.status)}<button class="gc-btn danger" data-act="flip-delete" data-id="${esc(d.id)}">🗑 Удалить</button></div>
+    ${d.status==='error'&&d.error?`<div class="gc-note err"><b>Flip вернул ошибку:</b> ${esc(d.error)}</div>`:''}
+    ${notes.map(t=>`<div class="gc-note warn">${esc(t)}</div>`).join('')}
+    <div class="gc-flip-editor"><div class="gc-flip-stack">
+      <div class="gc-card gc-flip-fields">
+        <div class="gc-flip-pre">Источник: ${src}${kc.title?` · категория Kaspi: ${esc([...(kc.path||[]).filter(x=>x!==kc.title),kc.title].join(' / '))}`:''}</div>
+        <div class="gc-f"><label>Название <span style="font-weight:500">(${esc((d.title||'').length)})</span></label><input class="gc-in${d.title?'':' gc-miss'}" data-flip="title" value="${esc(d.title)}"></div>
+        <div class="gc-f"><label>Описание</label><textarea class="gc-ta${d.description?'':' gc-miss'}" data-flip="description" style="min-height:150px">${esc(d.description)}</textarea></div>
+        <div class="gc-attrs"><div class="gc-f"><label>Бренд / издательство</label><input class="gc-in" data-flip="brand" value="${esc(d.brand)}"></div>
+          <div class="gc-f"><label>Категория Flip *</label><input class="gc-in${d.category?'':' gc-miss'}" data-flip="category" list="gfCats" value="${esc(d.category)}" placeholder="Например: Художественная литература"><datalist id="gfCats">${cats.map(c=>`<option value="${esc(c.title)}"></option>`).join('')}</datalist><div class="hint">${d.category&&CAT_BY[d.categoryBy]?esc(CAT_BY[d.categoryBy]):'Выбор запомнится и подставится для этой категории Kaspi.'}</div></div></div>
+        <div class="gc-attrs"><div class="gc-f"><label>Мой артикул *</label><div class="gc-row" style="flex-wrap:nowrap"><input class="gc-in${d.article?'':' gc-miss'}" data-flip="article" value="${esc(d.article)}" placeholder="KITAPENT00001"><button class="gc-btn sm" data-act="flip-price" title="Цена артикула из «Прайс KASPI» (N) + наценка Flip" ${F.busy?'disabled':''}>${F.busy==='price'?'<span class="gc-spin"></span>':'₸'} Цена из прайса</button></div></div>
+          <div class="gc-f"><label>Цена Flip, ₸ *</label><input class="gc-in${Number(d.price)>0?'':' gc-miss'}" type="number" min="1" step="1" data-flip="price" value="${esc(d.price==null?'':d.price)}"><div class="hint">${d.basePrice?`«Прайс KASPI» (N): ${esc(money(d.basePrice))}, наценка ${esc(d.markupPercent||0)} %`:'Цена в «Прайс KASPI» не найдена'}${d.priceBy==='manual'?' · изменена вручную':''}</div></div></div>
+        <div class="gc-attrs"><div class="gc-f"><label>Штрихкод</label><input class="gc-in" data-flip="barcode" value="${esc(d.barcode)}" inputmode="numeric"></div><div class="gc-f"><label>ISBN</label><input class="gc-in" data-flip="isbn" value="${esc(d.isbn)}"></div></div>
+      </div>
+      <div class="gc-card"><div class="gc-row" style="margin-bottom:8px"><div class="gc-h" style="margin:0;margin-right:auto">Характеристики Flip (${(d.characteristics||[]).length})</div><button class="gc-btn sm" data-act="flip-char-add">＋ Добавить</button></div>${chars||'<div class="gc-flip-pre">Нет характеристик.</div>'}</div>
+      <div class="gc-card"><div class="gc-row" style="margin-bottom:8px"><div class="gc-h" style="margin:0">Фото (${(d.images||[]).length}${sheet?' + лист':''})</div><span class="gc-flip-pre">Перетащите, чтобы поменять порядок. Первое — обложка. Перед предпросмотром фото конвертируются в JPG и загружаются в Vercel Blob.</span></div>
+        <div class="gc-photos" id="gfPhotos">${tiles}${sheetTile}</div>
+        <div class="gc-row" style="margin-top:8px;flex-wrap:nowrap"><input class="gc-in" id="gfPhotoUrl" placeholder="https://… ссылка на фото"><button class="gc-btn sm" data-act="flip-photo-add">＋ Фото по ссылке</button></div>
+        <label class="gc-row" style="justify-content:flex-start;margin-top:8px"><input type="checkbox" data-flip="copyright" ${d.copyright?'checked':''}> Лист «Авторское право» последним фото</label></div>
+      <div class="gc-card"><div class="gc-row" style="margin-bottom:6px"><div class="gc-h" style="margin:0;margin-right:auto">Есть ли товар на Flip</div><button class="gc-btn sm" data-act="flip-dups" ${F.busy?'disabled':''}>${F.busy==='dups'?'<span class="gc-spin"></span> Проверяем…':'Проверить дубли'}</button></div>
+        <div class="gc-flip-pre">По штрихкоду/ISBN и артикулу: у вас на Flip и в каталоге Flip.</div>${dupHtml}</div>
+      ${pvHtml}
+    </div>
+    <div class="gc-card gc-flip-preview"><b>Как увидит покупатель</b><div style="margin-top:12px">${d.images&&d.images[0]?`<img src="${esc(d.images[0])}" alt="">`:''}</div><h3 style="margin:10px 0 4px">${esc(d.title||'Название товара')}</h3><div class="gc-flip-pre">${esc(d.brand||'Бренд')} · ${esc(d.category||'Категория Flip')}</div><div style="font-size:22px;font-weight:900;margin:8px 0">${esc(money(d.price))}</div><p class="gc-flip-pre">Артикул: ${esc(d.article||'—')}<br>Штрихкод: ${esc(d.barcode||'—')} · ISBN: ${esc(d.isbn||'—')}</p><div class="gc-desc" style="max-height:260px;overflow:auto;font-size:13px">${esc(d.description||'Описание товара')}</div></div></div>`;
+}
+
+function flipBar(){
+  const d=S.flip.draft,b=S.flip.busy;
+  return `<div class="gc-bar-in"><button class="gc-btn" data-act="flip-back">← К черновикам</button><span class="sp"></span>
+    <button class="gc-btn" data-act="flip-save" ${b?'disabled':''}>${b==='save'?'<span class="gc-spin"></span>':'💾'} Сохранить</button>
+    <button class="gc-btn green" data-act="flip-preview" ${b?'disabled':''}>${b==='preview'?`<span class="gc-spin"></span> ${esc(S.flip.step||'')}`:'👁 Предпросмотр'}</button>
+    <button class="gc-btn" data-act="flip-submit" disabled title="${esc((S.flip.data&&S.flip.data.flipApi&&S.flip.data.flipApi.reason)||'')}">🚀 Отправить на Flip</button></div>`;
+}
+
+const flipEditable=d=>({title:d.title,description:d.description,brand:d.brand,category:d.category,characteristics:d.characteristics,images:d.images,article:d.article,isbn:d.isbn,barcode:d.barcode,price:d.price,copyright:d.copyright});
+function flipDirty(){const d=S.flip.draft;return Boolean(d)&&JSON.stringify(flipEditable(d))!==S.flip.draftOrig}
+function setFlipDraft(d){S.flip.draft=d?JSON.parse(JSON.stringify(d)):null;S.flip.draftOrig=d?JSON.stringify(flipEditable(d)):'';}
+
+async function openFlipDraft(id){
+  const F=S.flip;F.preview=null;F.busy='';
+  try{const r=await api('flip-get',{params:{id},timeout:20000});setFlipDraft(r.draft);if(!S.settings)await loadSettings();render();loadFlipCats()}catch(e){notice(e.message,'err')}
+}
+
+async function saveFlip(quiet=false){
+  const d=S.flip.draft;if(!d)return false;S.flip.busy='save';renderBar();
+  try{const r=await api('flip-save-draft',{body:{id:d.id,patch:flipEditable(d)},label:'Сохранение черновика Flip'});setFlipDraft(r.draft);if(!quiet)notice('Черновик сохранён','ok');S.flip.cats=null;loadFlipCats();return true}
+  catch(e){notice(e.message,'err');return false}
+  finally{S.flip.busy='';renderBody();renderBar()}
+}
+
+async function flipPreview(){
+  const F=S.flip;if(!F.draft)return;
+  if(flipDirty()&&!(await saveFlip(true)))return;
+  F.busy='preview';F.preview=null;
+  try{
+    for(let i=0;i<15;i++){
+      const left=F.draft.images.filter(u=>!isBlobUrl(u)).length;if(!left)break;
+      F.step=`Фото → Blob: осталось ${left}`;renderBar();
+      const r=await api('flip-photos',{body:{id:F.draft.id},timeout:45000,label:'Подготовка фото'});setFlipDraft(r.draft);renderBody();
+      if(r.errors&&r.errors.length)notice(`Фото не подготовлено: ${r.errors[0].error}`,'warn');
+      if(!r.converted)break;
+    }
+    F.step='Проверка';renderBar();
+    F.preview=await api('flip-preview',{body:{id:F.draft.id},timeout:30000,label:'Предпросмотр'});
+  }catch(e){notice(e.message,'err')}
+  finally{F.busy='';F.step='';renderBody();renderBar();const el=$('#gfPreview');if(el)el.scrollIntoView({behavior:'smooth',block:'start'})}
+}
+
+async function flipFromKaspi(){
+  const F=S.flip,ta=$('#gfUrls');F.urls=ta?ta.value:F.urls||'';
+  const urls=[...new Set(String(F.urls).split('\n').map(s=>s.trim()).filter(Boolean))];
+  if(!urls.length){notice('Вставьте ссылку или код товара Kaspi','warn');return}
+  if(urls.length>10){notice('За раз — до 10 ссылок','warn');return}
+  F.busy='kaspi';F.batch=urls.map(url=>({url,state:'wait'}));renderBody();
+  const ok=[];
+  for(const x of F.batch){
+    x.state='run';renderBody();
+    try{const r=await api('flip-from-kaspi',{body:{url:x.url},timeout:58000,label:'Карточка Kaspi'});x.state='ok';x.id=r.draft.id;x.msg=r.existing?'Черновик уже был — открыт существующий':`${r.draft.title} · характеристик ${r.draft.characteristics.length} · фото ${r.draft.images.length}`;ok.push(r.draft)}
+    catch(e){x.state='err';x.msg=e.message;x.manual=['kaspi_unavailable','kaspi_parse','step_timeout'].includes(e.code)||/сервер не ответил/.test(e.message)}
+    renderBody();
+  }
+  F.busy='';F.urls=F.batch.filter(x=>x.state==='err').map(x=>x.url).join('\n');
+  await loadFlipData();
+  if(ok.length===1&&F.batch.length===1){F.batch=null;openFlipDraft(ok[0].id)}else renderBody();
+}
+
+function flipManualModal(url='',error=''){
+  const m=document.createElement('div');m.className='gc-modal';m.innerHTML=`<div class="gc-modal-box">
+    <div class="gc-row"><b style="font-size:18px;margin-right:auto">Черновик Flip вручную</b><button class="gc-btn sm" data-close>✕</button></div>
+    ${error?`<div class="gc-note err">${esc(error)}</div>`:'<div class="gc-note info">Скопируйте данные со страницы товара Kaspi. Артикул и цена подставятся из «Прайс KASPI», если найдутся.</div>'}
+    <div class="gc-f"><label>Ссылка или код Kaspi</label><input class="gc-in" id="gmfUrl" value="${esc(url)}"></div>
+    <div class="gc-f"><label>Название *</label><input class="gc-in" id="gmfTitle"></div>
+    <div class="gc-grid"><div class="gc-f"><label>Бренд / издательство</label><input class="gc-in" id="gmfBrand"></div><div class="gc-f"><label>Категория Kaspi</label><input class="gc-in" id="gmfCat" placeholder="Художественная литература"></div>
+      <div class="gc-f"><label>Мой артикул</label><input class="gc-in" id="gmfArticle" placeholder="KITAPENT…"></div><div class="gc-f"><label>ISBN / штрихкод</label><input class="gc-in" id="gmfIsbn"></div></div>
+    <div class="gc-f"><label>Описание</label><textarea class="gc-ta" id="gmfDesc" style="min-height:110px"></textarea></div>
+    <div class="gc-f"><label>Характеристики (по одной в строке: «Название: значение»)</label><textarea class="gc-ta" id="gmfChars" style="min-height:90px"></textarea></div>
+    <div class="gc-f"><label>Ссылки на фото (по одной в строке)</label><textarea class="gc-ta" id="gmfImgs" style="min-height:70px" placeholder="https://resources.cdn-kaspi.kz/img/m/p/…jpg"></textarea></div>
+    <div id="gmfMsg"></div>
+    <div class="gc-row" style="justify-content:flex-end"><button class="gc-btn" data-close>Отмена</button><button class="gc-btn green" id="gmfGo">Создать черновик</button></div></div>`;
+  document.body.appendChild(m);
+  $('#gmfGo',m).onclick=async()=>{
+    const btn=$('#gmfGo',m);btn.disabled=true;btn.innerHTML='<span class="gc-spin"></span> Создаём…';
+    const v=id=>$(id,m).value;const code=v('#gmfIsbn').replace(/\D/g,'');
+    try{const r=await api('flip-manual',{label:'Черновик вручную',timeout:45000,body:{sourceUrl:v('#gmfUrl').trim(),title:v('#gmfTitle'),brand:v('#gmfBrand'),kaspiCategory:v('#gmfCat'),article:v('#gmfArticle'),
+      isbn:/^97[89]/.test(code)?v('#gmfIsbn').trim():'',barcode:/^97[89]/.test(code)?'':v('#gmfIsbn').trim(),description:v('#gmfDesc'),characteristics:v('#gmfChars'),images:v('#gmfImgs').split('\n').map(s=>s.trim()).filter(Boolean)}});
+      m.remove();await loadFlipData();openFlipDraft(r.draft.id)}
+    catch(e){btn.disabled=false;btn.textContent='Создать черновик';$('#gmfMsg',m).innerHTML=`<div class="gc-note err">${esc(e.message)}</div>`}
+  };
+  m.addEventListener('click',e=>{if(e.target===m||e.target.closest('[data-close]'))m.remove()});
+}
+
+async function flipProbe(){
+  const F=S.flip;F.probe={running:true,part:1,parts:2,results:[]};renderBody();
+  try{
+    for(let part=1;part<=F.probe.parts;part++){
+      F.probe.part=part;renderBody();
+      const r=await api('flip-probe-catalog',{params:{part},timeout:60000,label:'Проверка методов Flip'});
+      if(r.ok===false){F.probe.error=r.error;break}
+      F.probe.results.push(...(r.results||[]));F.probe.parts=r.parts||F.probe.parts;
+    }
+  }catch(e){F.probe.error=e.message}
+  F.probe.running=false;renderBody();
+}
+
+function bindFlipDnD(){
+  const box=$('#gfPhotos');if(!box||box.dataset.dnd)return;box.dataset.dnd='1';let from=-1;
+  box.addEventListener('dragstart',e=>{const ph=e.target.closest('.gc-ph[data-fidx]');if(!ph){e.preventDefault();return}from=Number(ph.dataset.fidx);ph.classList.add('drag');try{e.dataTransfer.setData('text/plain',String(from))}catch{}});
+  box.addEventListener('dragover',e=>{const ph=e.target.closest('.gc-ph[data-fidx]');if(!ph||from<0)return;e.preventDefault();box.querySelectorAll('.over').forEach(x=>x.classList.remove('over'));ph.classList.add('over')});
+  box.addEventListener('drop',e=>{const ph=e.target.closest('.gc-ph[data-fidx]');if(!ph||from<0)return;e.preventDefault();const to=Number(ph.dataset.fidx),a=S.flip.draft.images;const [x]=a.splice(from,1);a.splice(to,0,x);from=-1;renderBody()});
+  box.addEventListener('dragend',()=>{from=-1;box.querySelectorAll('.drag,.over').forEach(x=>x.classList.remove('drag','over'))});
+}
+
+async function flipClick(act,t,e){
+  const F=S.flip,id=t.dataset.id;
+  switch(act){
+    case 'flip-section':if(S.section==='flip'&&F.draft&&flipDirty()&&!confirm('Есть несохранённые изменения. Выйти без сохранения?'))return true;S.section=t.dataset.section==='flip'?'flip':'kaspi';setFlipDraft(null);F.preview=null;render();loadList();return true;
+    case 'flip-reload':F.data=null;renderBody();loadFlipData();return true;
+    case 'flip-tab':F.tab=t.dataset.tab;renderBody();return true;
+    case 'flip-from-kaspi':flipFromKaspi();return true;
+    case 'flip-manual':flipManualModal(t.dataset.url||'',t.dataset.url?((F.batch||[]).find(x=>x.url===t.dataset.url)||{}).msg||'':'');return true;
+    case 'flip-select-all':((F.data&&F.data.sources)||[]).filter(x=>!x.draftId).forEach(x=>F.selected.add(x.id));renderBody();return true;
+    case 'flip-create-selected':{const sourceIds=[...F.selected];if(!sourceIds.length)return true;F.busy='cards';renderBody();
+      try{const r=await api('flip-create-drafts',{body:{sourceIds},timeout:58000,label:'Черновики из карточек'});F.selected.clear();
+        notice(`Создано черновиков: ${r.created.length}${r.skipped.length?`, пропущено: ${r.skipped.length} (${r.skipped[0].reason})`:''}`,r.created.length?'ok':'warn');
+        await loadFlipData();if(r.created.length===1){F.busy='';openFlipDraft(r.created[0].id);return true}}
+      catch(err){notice(err.message,'err')}F.busy='';renderBody();return true}
+    case 'flip-edit':e.preventDefault();openFlipDraft(id);return true;
+    case 'flip-back':if(flipDirty()&&!confirm('Есть несохранённые изменения. Выйти без сохранения?'))return true;setFlipDraft(null);F.preview=null;render();loadFlipData();return true;
+    case 'flip-save':saveFlip();return true;
+    case 'flip-preview':flipPreview();return true;
+    case 'flip-submit':notice((F.data&&F.data.flipApi&&F.data.flipApi.reason)||'Отправка на Flip не подключена','warn');return true;
+    case 'flip-delete':if(!confirm('Удалить черновик Flip? На Flip ничего не удаляется.'))return true;try{await api('flip-delete-draft',{body:{id}});setFlipDraft(null);F.preview=null;notice('Черновик удалён','ok');render();loadFlipData()}catch(err){notice(err.message,'err')}return true;
+    case 'flip-price':{const d=F.draft;F.busy='price';renderBody();try{const r=await api('flip-price',{body:{id:d.id,article:d.article},label:'Цена из прайса'});d.article=r.article;d.basePrice=r.basePrice;d.markupPercent=r.markupPercent;d.price=r.price;d.priceBy='sheet';notice(`Цена: ${money(r.price)} (N ${money(r.basePrice)} + ${r.markupPercent} %) — сохраните черновик`,'ok')}catch(err){notice(err.message,'err')}F.busy='';renderBody();renderBar();return true}
+    case 'flip-dups':{if(flipDirty()&&!(await saveFlip(true)))return true;F.busy='dups';renderBody();try{const r=await api('flip-duplicates',{body:{id:F.draft.id},timeout:45000,label:'Проверка дублей'});setFlipDraft(r.draft)}catch(err){notice(err.message,'err')}F.busy='';renderBody();renderBar();return true}
+    case 'flip-char-add':F.draft.characteristics.push({name:'',value:''});renderBody();return true;
+    case 'flip-char-rm':F.draft.characteristics.splice(Number(t.dataset.idx),1);renderBody();return true;
+    case 'flip-photo-rm':F.draft.images.splice(Number(t.dataset.idx),1);renderBody();return true;
+    case 'flip-photo-add':{const input=$('#gfPhotoUrl'),url=String(input&&input.value||'').trim();if(!/^https:\/\//i.test(url)){notice('Нужна ссылка на фото, начинающаяся с https://','warn');return true}F.draft.images.push(url);renderBody();return true}
+    case 'flip-save-settings':{const markupPercent=Number(($('#gfMarkup')||{}).value||0),copyright=Boolean(($('#gfCopyright')||{}).checked);try{await api('flip-save-settings',{body:{markupPercent,copyright}});await loadFlipData();notice('Настройки Flip сохранены','ok')}catch(err){notice(err.message,'err')}return true}
+    case 'flip-probe':flipProbe();return true;
+    case 'flip-probe-copy':{const text=JSON.stringify({checkedAt:new Date().toISOString(),results:(F.probe&&F.probe.results)||[]},null,2);try{await navigator.clipboard.writeText(text);notice('Результат скопирован — пришлите его разработчику','ok')}catch{notice('Не удалось скопировать — выделите текст в блоке «Форма ответов»','warn')}return true}
+  }
+  return false;
+}
+
+function flipInput(t){
+  const d=S.flip.draft;
+  if(t.id==='gfUrls'){S.flip.urls=t.value;return true}
+  if(!d)return false;
+  if(t.dataset.flipChar!=null){const c=d.characteristics[Number(t.dataset.flipChar)];if(c)c[t.dataset.k]=t.value;return true}
+  return false;
+}
+
+function flipChange(t){
+  return false;
+}
+
 
 async function loadList(){
   S.nav=null;
@@ -1040,23 +1256,9 @@ async function onClick(e){
   const t=e.target.closest('[data-act]');if(!t)return;
   const act=t.dataset.act,id=t.dataset.id;
   if(t.tagName==='A'&&act==='open')e.preventDefault();
+  if(act.startsWith('flip-')&&await flipClick(act,t,e))return;
   switch(act){
     case 'close':return close();
-    case 'flip-section':S.section=t.dataset.section==='flip'?'flip':'kaspi';S.flip.draft=null;S.flip.probe=null;render();return loadList();
-    case 'flip-reload':S.flip.data=null;S.flip.draft=null;renderBody();return loadFlipData();
-    case 'flip-probe':{S.flip.probing=true;renderBody();try{S.flip.probe=await api('flip-probe-catalog',{timeout:60000,label:'Проверка каталога Flip'})}catch(err){S.flip.probe={ok:false,error:err.message,results:[]}}S.flip.probing=false;return renderBody()}
-    case 'flip-manual':{const sourceUrl=prompt('Ссылка или код товара Kaspi (можно оставить пустым):');if(sourceUrl===null)return;try{const r=await api('flip-create-drafts',{body:{sourceUrl}});await loadFlipData();S.flip.draft=JSON.parse(JSON.stringify(r.created[0]));S.flip.draftOrig=JSON.stringify(r.created[0]);renderBody()}catch(err){notice(err.message,'err')}return}
-    case 'flip-select-all':{const sources=(S.flip.data&&S.flip.data.sources)||[];S.flip.selected=new Set(sources.map(x=>x.id));return renderBody()}
-    case 'flip-create-selected':{const sourceIds=[...S.flip.selected];if(!sourceIds.length)return;try{const r=await api('flip-create-drafts',{body:{sourceIds}});S.flip.selected.clear();await loadFlipData();if(r.created&&r.created[0]){S.flip.draft=JSON.parse(JSON.stringify(r.created[0]));S.flip.draftOrig=JSON.stringify(r.created[0])}renderBody()}catch(err){notice(err.message,'err')}return}
-    case 'flip-edit':{const d=(S.flip.data&&S.flip.data.drafts||[]).find(x=>x.id===id);if(d){S.flip.draft=JSON.parse(JSON.stringify(d));S.flip.draftOrig=JSON.stringify(d);renderBody()}return}
-    case 'flip-back':if(S.flip.draft&&JSON.stringify(S.flip.draft)!==S.flip.draftOrig&&!confirm('Есть несохранённые изменения. Выйти без сохранения?'))return;S.flip.draft=null;return renderBody();
-    case 'flip-save':{const d=S.flip.draft;if(!d)return;let characteristics=d.characteristics||{};try{if(d.characteristicsRaw!=null)characteristics=JSON.parse(d.characteristicsRaw||'{}')}catch{notice('Характеристики должны быть корректным JSON','err');return}try{const r=await api('flip-save-draft',{body:{id:d.id,patch:{title:d.title,description:d.description,brand:d.brand,category:d.category,characteristics,images:d.images,article:d.article,isbn:d.isbn,barcode:d.barcode,price:d.price,copyright:d.copyright}}});S.flip.draft=JSON.parse(JSON.stringify(r.draft));S.flip.draftOrig=JSON.stringify(r.draft);await loadFlipData();renderBody();notice('Черновик сохранён','ok')}catch(err){notice(err.message,'err')}return}
-    case 'flip-delete':if(!confirm('Удалить этот черновик Flip?'))return;try{await api('flip-delete-draft',{body:{id}});S.flip.draft=null;await loadFlipData()}catch(err){notice(err.message,'err')}return;
-    case 'flip-photo-add':{const input=$('#flipPhotoUrl'),url=String(input&&input.value||'').trim();if(!/^https:\/\//i.test(url)){notice('Укажите ссылку фото, начинающуюся с https://','warn');return}S.flip.draft.images=[...(S.flip.draft.images||[]),url].slice(0,30);return renderBody()}
-    case 'flip-photo-remove':S.flip.draft.images.splice(Number(t.dataset.idx),1);return renderBody();
-    case 'flip-photo-up':{const i=Number(t.dataset.idx),a=S.flip.draft.images;[a[i-1],a[i]]=[a[i],a[i-1]];return renderBody()}
-    case 'flip-photo-down':{const i=Number(t.dataset.idx),a=S.flip.draft.images;[a[i+1],a[i]]=[a[i],a[i+1]];return renderBody()}
-    case 'flip-save-settings':{const markupPercent=Number($('[data-flip-setting="markupPercent"]')?.value||0),copyright=Boolean($('[data-flip-setting="copyright"]')?.checked);try{await api('flip-save-settings',{body:{markupPercent,copyright}});await loadFlipData();notice('Настройки сохранены','ok')}catch(err){notice(err.message,'err')}return}
     case 'reload':S.list=null;renderBody();return loadList();
     case 'add':return addModal();
     case 'tab':S.tab=t.dataset.tab;S.page=1;S.list=null;renderBody();return loadList();
@@ -1098,9 +1300,7 @@ async function onClick(e){
 let searchT=null;
 function onInput(e){
   const t=e.target;
-  if(t.dataset.flip){const d=S.flip.draft;if(!d)return;const k=t.dataset.flip;if(k==='characteristicsJson')d.characteristicsRaw=t.value;else if(k==='price')d.price=t.value===''?null:Number(t.value);else if(k!=='copyright')d[k]=t.value;return}
-  if(t.dataset.flipPhoto!=null){const i=Number(t.dataset.flipPhoto);if(S.flip.draft.images[i]!=null)S.flip.draft.images[i]=t.value;return}
-  if(t.dataset.flipSetting==='markupPercent'&&S.flip.data){S.flip.data.settings.markupPercent=Number(t.value)||0;return}
+  if(S.section==='flip'&&flipInput(t))return;
   if(t.id==='gcSearch'){clearTimeout(searchT);searchT=setTimeout(()=>{S.q=t.value;S.page=1;loadList()},350);return}
   if(t.id==='gcCat'){showCatList(t.value);return}
   if(!S.card)return;
@@ -1122,9 +1322,7 @@ function setAttr(t){
 
 function onChange(e){
   const t=e.target;
-  if(t.dataset.flipSource){if(t.checked)S.flip.selected.add(t.dataset.flipSource);else S.flip.selected.delete(t.dataset.flipSource);return renderBody()}
-  if(t.dataset.flip==='copyright'){if(S.flip.draft)S.flip.draft.copyright=t.checked;return}
-  if(t.dataset.flipSetting==='copyright'&&S.flip.data){S.flip.data.settings.copyright=t.checked;return}
+  if(S.section==='flip'&&flipChange(t))return;
   if(t.id==='gcFile'){const files=[...t.files];t.value='';if(files.length)addFiles(files);return}
   if(t.id==='gcBatchAction'){S.batchAction=t.value;return}
   if(t.dataset.sel!=null){const u=S.card.images[Number(t.dataset.sel)];if(u){if(t.checked)S.sel.add(u);else S.sel.delete(u)}renderBody();return}

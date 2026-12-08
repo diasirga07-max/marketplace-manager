@@ -1,5 +1,5 @@
 /**
- * GRANTS BOOK · ретранслятор цен Kaspi для раздела «Демпинг».
+ * GRANTS BOOK · ретранслятор Kaspi: цены для «Демпинга» и карточки товаров для «Kaspi → Flip».
  *
  * Витрина Kaspi не отвечает на запросы с серверов Vercel (AWS): POST → 405, GET → 429.
  * С серверов Google ответ приходит, поэтому сайт отправляет сюда пачку кодов товаров,
@@ -22,6 +22,15 @@
  * Проверка без сайта: выберите функцию testOneCode вверху редактора и нажмите «Выполнить» —
  * в журнале будет время и ответ Kaspi по коду 166628759.
  *
+ * Режимы (поле action; без него — цены, как раньше):
+ *   {"secret":"…","action":"product","codes":["166628759"],"budgetMs":25000}
+ *       → GET страницы товара https://kaspi.kz/shop/p/-{код}/ (до 5 кодов); body — HTML как есть,
+ *         разбирает его сайт (vercel-site/lib/cards/kaspi-card.js). Проверка: функция testProduct.
+ *   {"secret":"…","action":"image","urls":["https://resources.cdn-kaspi.kz/img/m/p/…jpg"]}
+ *       → фото с CDN Kaspi (до 10 ссылок, только resources.cdn-kaspi.kz, до 8 МБ каждое):
+ *         results: [{url, status, ms, contentType, base64}] — если CDN не пускает серверы Vercel.
+ *   Ответ 429 — пауза 2 с и один повтор, пауза 200 мс между запросами, budgetMs — как у цен.
+ *
  * Ключ задаётся константой в secretMatches (внизу файла) — то же значение, что KASPI_RELAY_SECRET в Vercel.
  */
 
@@ -31,7 +40,11 @@ const RETRY_429_MS = 2000;         // после ответа 429 — пауза
 const DEFAULT_BUDGET_MS = 75000;   // если сайт не прислал budgetMs
 const MAX_BUDGET_MS = 300000;      // Apps Script обрывает выполнение через 6 минут
 const DEFAULT_CITY = '710000000';  // Астана; Алматы — 750000000
-const TEST_CODE = '166628759';     // для testOneCode
+const TEST_CODE = '166628759';     // для testOneCode и testProduct
+const MAX_PRODUCT_CODES = 5;       // режим product: страниц товара за один вызов
+const MAX_IMAGE_URLS = 10;         // режим image: фото за один вызов
+const MAX_IMAGE_BYTES = 8 * 1024 * 1024;
+const IMAGE_URL_RE = /^https:\/\/resources\.cdn-kaspi\.kz\/[^\s"'<>]+$/;
 const USER_AGENT = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
 
 function doPost(e) {
@@ -43,6 +56,11 @@ function doPost(e) {
     return reply({ ok: false, error: 'bad json' });
   }
   if (!secretMatches(input && input.secret)) return reply({ ok: false, error: 'forbidden' });
+
+  const action = String((input && input.action) || '').trim();
+  if (action === 'product') return reply(productMode(input, started));
+  if (action === 'image') return reply(imageMode(input, started));
+  if (action && action !== 'offers') return reply({ ok: false, error: 'unknown action' });
 
   const cityId = /^\d{6,12}$/.test(String(input.cityId || '')) ? String(input.cityId) : DEFAULT_CITY;
   const codes = (Array.isArray(input.codes) ? input.codes : [])
@@ -71,17 +89,24 @@ function doPost(e) {
 
 // Один код: запрос, при 429 — пауза 2 с и один повтор (если успеваем).
 function fetchCode(code, cityId, deadline) {
+  return withRetry(code, () => fetchOnce(code, cityId), deadline, (res) => ({ code, body: res.body }));
+}
+
+// label — что писать в журнал; once() → {status, ms, …}; shape(res) — поля ответа сайту.
+function withRetry(label, once, deadline, shape) {
   const started = Date.now();
-  let res = fetchOnce(code, cityId);
-  console.log(code, res.status, res.ms);
+  let res = once();
+  console.log(label, res.status, res.ms);
   let retried = false;
   if (res.status === 429 && Date.now() + RETRY_429_MS < deadline) {
     Utilities.sleep(RETRY_429_MS);
-    res = fetchOnce(code, cityId);
-    console.log(code, res.status, res.ms, 'повтор после 429');
+    res = once();
+    console.log(label, res.status, res.ms, 'повтор после 429');
     retried = true;
   }
-  const item = { code, status: res.status, ms: Date.now() - started, body: res.body };
+  const item = shape(res);
+  item.status = res.status;
+  item.ms = Date.now() - started;
   if (retried) {
     item.retried = true;
     item.firstStatus = 429;
@@ -91,7 +116,10 @@ function fetchCode(code, cityId, deadline) {
 }
 
 function fetchOnce(code, cityId) {
-  const req = kaspiRequest(code, cityId);
+  return fetchText(kaspiRequest(code, cityId));
+}
+
+function fetchText(req) {
   const started = Date.now();
   try {
     const response = UrlFetchApp.fetch(req.url, req);
@@ -99,6 +127,99 @@ function fetchOnce(code, cityId) {
   } catch (err) {
     return { status: 0, body: '', ms: Date.now() - started, error: String((err && err.message) || err).slice(0, 200) };
   }
+}
+
+// Общий цикл режимов: по одному, пауза между запросами, остаток после дедлайна — skipped.
+function eachUntil(items, deadline, started, run, skip) {
+  const results = [];
+  for (let i = 0; i < items.length; i += 1) {
+    if (i > 0) {
+      if (Date.now() + PAUSE_MS >= deadline) {
+        const left = items.slice(i);
+        console.log(`не успели: ${left.length}`);
+        left.forEach((x) => results.push(skip(x, `не успел за ${Math.round((deadline - started) / 1000)} с`)));
+        break;
+      }
+      Utilities.sleep(PAUSE_MS);
+    }
+    results.push(run(items[i]));
+  }
+  return results;
+}
+
+// ===== режим product: страницы товаров Kaspi для «Kaspi → Flip» =====
+function productMode(input, started) {
+  const codes = cleanCodes(input.codes);
+  if (!codes.length) return { ok: false, error: 'no codes' };
+  if (codes.length > MAX_PRODUCT_CODES) return { ok: false, error: `too many codes (max ${MAX_PRODUCT_CODES})` };
+  const deadline = started + budgetOf(input.budgetMs);
+  const results = eachUntil(codes, deadline, started,
+    (code) => withRetry(code, () => fetchText(productRequest(code)), deadline, (res) => ({ code, body: res.body })),
+    (code, error) => ({ code, status: 0, ms: 0, body: '', skipped: true, error }));
+  return { ok: true, action: 'product', ms: Date.now() - started, results };
+}
+
+function productRequest(code) {
+  return {
+    url: `https://kaspi.kz/shop/p/-${code}/`,
+    method: 'get',
+    headers: {
+      Accept: 'text/html,application/xhtml+xml',
+      'Accept-Language': 'ru-RU,ru;q=0.9',
+      'User-Agent': USER_AGENT,
+    },
+    muteHttpExceptions: true,
+    followRedirects: true,
+  };
+}
+
+// ===== режим image: фото с CDN Kaspi (base64) =====
+function imageMode(input, started) {
+  const urls = (Array.isArray(input.urls) ? input.urls : [])
+    .map((url) => String(url).trim())
+    .filter((url, i, all) => IMAGE_URL_RE.test(url) && all.indexOf(url) === i);
+  if (!urls.length) return { ok: false, error: 'no urls' };
+  if (urls.length > MAX_IMAGE_URLS) return { ok: false, error: `too many urls (max ${MAX_IMAGE_URLS})` };
+  const deadline = started + budgetOf(input.budgetMs);
+  const results = eachUntil(urls, deadline, started,
+    (url) => withRetry(url.split('/').pop(), () => fetchImage(url), deadline, (res) => {
+      const item = { url, contentType: res.contentType || '', base64: '' };
+      if (res.status === 200 && res.bytes) {
+        if (res.bytes.length > MAX_IMAGE_BYTES) item.error = 'too large';
+        else item.base64 = Utilities.base64Encode(res.bytes);
+      }
+      return item;
+    }),
+    (url, error) => ({ url, status: 0, ms: 0, contentType: '', base64: '', skipped: true, error }));
+  return { ok: true, action: 'image', ms: Date.now() - started, results };
+}
+
+function fetchImage(url) {
+  const started = Date.now();
+  try {
+    const response = UrlFetchApp.fetch(url, {
+      method: 'get',
+      headers: { Accept: 'image/*', 'User-Agent': USER_AGENT },
+      muteHttpExceptions: true,
+      followRedirects: true,
+    });
+    const status = response.getResponseCode();
+    const headers = response.getHeaders ? response.getHeaders() : {};
+    return {
+      status,
+      ms: Date.now() - started,
+      contentType: String(headers['Content-Type'] || headers['content-type'] || ''),
+      bytes: status === 200 ? response.getContent() : null,
+    };
+  } catch (err) {
+    return { status: 0, ms: Date.now() - started, error: String((err && err.message) || err).slice(0, 200) };
+  }
+}
+
+function cleanCodes(value) {
+  return (Array.isArray(value) ? value : [])
+    .map((code) => String(code).trim())
+    .filter((code, i, all) => /^\d{3,15}$/.test(code) && all.indexOf(code) === i);
 }
 
 function budgetOf(value) {
@@ -127,6 +248,15 @@ function testOneCode() {
   }
   Logger.log(`Kaspi ${code}: HTTP ${res.status} за ${res.ms} мс; ${summary}`);
   return { code, status: res.status, ms: res.ms };
+}
+
+// Запуск из редактора: выберите testProduct → «Выполнить». Страница товара Kaspi для «Kaspi → Flip».
+function testProduct() {
+  const res = fetchText(productRequest(TEST_CODE));
+  const hasItem = res.body.indexOf('BACKEND.components.item') >= 0;
+  const title = (res.body.match(/<title>([^<]*)/) || [])[1] || '';
+  Logger.log(`Kaspi ${TEST_CODE}: HTTP ${res.status} за ${res.ms} мс; ${res.body.length} символов; данные товара ${hasItem ? 'есть' : 'НЕ найдены'}; ${title.trim().slice(0, 120)}${res.error ? `; ошибка: ${res.error}` : ''}`);
+  return { code: TEST_CODE, status: res.status, ms: res.ms, hasItem };
 }
 
 // Проверка, что веб-приложение развёрнуто и доступно (без секрета ничего не делает).
