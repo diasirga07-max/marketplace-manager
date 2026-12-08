@@ -22,7 +22,10 @@ function unpack(text) {
   return JSON.parse(zlib.gunzipSync(Buffer.from(text, 'base64')).toString('utf8'));
 }
 
-function createSheetStore({ tab, namespace, globalKey, tag, label = tab }) {
+// cacheFirst: a Runtime Cache hit is returned at once (every write goes to Runtime Cache first),
+// the Google Sheet is re-checked in the background at most once a minute per key. Without it every
+// read waits for Google Sheets, which on a big spreadsheet takes seconds (up to 20+ s under load).
+function createSheetStore({ tab, namespace, globalKey, tag, label = tab, cacheFirst = false }) {
   const TAB = tab;
   const STATE = globalThis[globalKey] || (globalThis[globalKey] = {
     memory: new Map(),
@@ -30,7 +33,9 @@ function createSheetStore({ tab, namespace, globalKey, tag, label = tab }) {
     indexAt: 0,
     functionsPromise: null,
     lastError: '',
+    checkedAt: new Map(),
   });
+  if (!STATE.checkedAt) STATE.checkedAt = new Map();
 
   function noteError(context, error) {
     STATE.lastError = `${context}: ${error && error.message ? error.message : String(error)}`;
@@ -82,12 +87,28 @@ function createSheetStore({ tab, namespace, globalKey, tag, label = tab }) {
     return i ? `${key}~${i}` : key;
   }
 
+  async function background(promise) {
+    const fns = await vercelFunctions();
+    if (fns && typeof fns.waitUntil === 'function') { try { fns.waitUntil(promise); return; } catch { /* not in a request */ } }
+    promise.catch(() => {});
+  }
+
   // get(key) → { value, savedAt } | null. `fresh` skips memory (used by cron jobs).
-  async function get(key, { fresh = false } = {}) {
+  async function get(key, { fresh = false, sheetCheck = false } = {}) {
     const mem = STATE.memory.get(key);
-    if (!fresh && mem && Date.now() - mem.readAt < 15_000) return mem.entry;
+    if (!fresh && !sheetCheck && mem && Date.now() - mem.readAt < 15_000) return mem.entry;
     const cached = fresh ? null : await rcGet(`kv:${key}`);
     let entry = cached && cached.savedAt ? cached : null;
+    if (cacheFirst && entry && !fresh && !sheetCheck && sheets.configured()) {
+      STATE.memory.set(key, { entry, readAt: Date.now() });
+      const last = STATE.checkedAt.get(key) || 0;
+      if (Date.now() - last > 60_000) {
+        STATE.checkedAt.set(key, Date.now());
+        background(get(key, { sheetCheck: true }).catch((e) => noteError(`check ${key}`, e)));
+      }
+      return entry;
+    }
+    if (sheetCheck) STATE.checkedAt.set(key, Date.now());
     if (sheets.configured()) {
       try {
         const index = await sheetIndex(fresh);

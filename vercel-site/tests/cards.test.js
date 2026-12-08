@@ -790,6 +790,7 @@ test('WB articles: WB00001 for goods, WBBOOK00001 for books, one shared counter,
   assert.equal(next({ book: false, extra: ['WBBOOK00001', 'KITAPENT00107'] }), 'WB00002');
   assert.equal(next({ book: true, extra: ['WB00007'], sheet: ['WBBOOK00003', 'KITAPENT00001'] }), 'WBBOOK00008', '«Прайс KASPI» and site cards are both checked');
   assert.equal(next({ book: true, extra: ['wbbook00009'] }), 'WBBOOK00010', 'case-insensitive');
+  assert.equal(next({ book: true, extra: [], sheet: ['WB234534575', 'WBBOOK234534576'] }), 'WBBOOK00001', 'nmId-style WB articles are not counted');
 });
 
 test('ISBN: check digit by the 1/3 rule, normalisation, extraction from WB options', () => {

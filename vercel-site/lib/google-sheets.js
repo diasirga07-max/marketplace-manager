@@ -89,6 +89,8 @@ async function request(path, { method = 'GET', body, label = 'Google Sheets' } =
         headers: { Authorization: `Bearer ${token}`, 'content-type': 'application/json' },
         body: body == null ? undefined : JSON.stringify(body),
         cache: 'no-store',
+        // Reads never hang: a slow GET is cut at 10 s and retried. Writes keep no limit (not all are idempotent).
+        signal: method === 'GET' ? AbortSignal.timeout(10_000) : undefined,
       });
       const text = await response.text();
       if (response.ok) return text ? JSON.parse(text) : {};
