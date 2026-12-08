@@ -71,6 +71,15 @@ function createService({ store, wb, kaspi, ai, images, price, design, isbn: isbn
     return { items: filtered.slice((p - 1) * PAGE, p * PAGE).map(summary), counts, page: p, pages, total: filtered.length };
   }
 
+  // Every card of the filter, in the list order — for «‹ / ›» between cards and bulk actions.
+  async function ids({ status = 'all', q = '' } = {}) {
+    const needle = String(q || '').trim().toLowerCase();
+    const items = (await all()).slice().sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0))
+      .filter((c) => (status === 'all' || c.status === status) && (!needle || `${c.title} ${c.sku} ${c.sourceId}`.toLowerCase().includes(needle)))
+      .map((c) => ({ id: c.id, sku: c.sku, title: c.title, status: c.status }));
+    return { items, total: items.length };
+  }
+
   // ---------- creation ----------
   // Every article already used on the site (cards + Flip drafts) — «Прайс KASPI» is read by price.js.
   async function usedSkus() {
@@ -567,6 +576,19 @@ function createService({ store, wb, kaspi, ai, images, price, design, isbn: isbn
     return { description: cr.applyBlock(text, st) };
   }
 
+  // Bulk «Обновить описания ИИ»: rewrites the description of one card from its WB description
+  // (or the current one) and saves it. Called card by card from the browser.
+  async function aiDescriptionSave(req, { id }) {
+    const card = await find(id);
+    const source = (card.wb && card.wb.description) || card.description;
+    if (!String(source || '').trim() && !card.title) throw bad('Нет исходного описания');
+    const { description } = await aiDescription(req, { id, description: source });
+    const st = await getSettings();
+    if (!cr.stripBlock(description, [st.copyrightText, cr.DEFAULT_TEXT, ...st.previousTexts]).trim()) throw bad('ИИ вернул пустое описание');
+    const saved = await save({ id, patch: { description } });
+    return { card: summary(saved.card), status: card.status };
+  }
+
   // The limit is checked against the photo list the user SEES (count from the browser, unsaved
   // deletions included), not against the saved card: deleting a photo frees a place at once.
   function checkRoom(count) {
@@ -995,7 +1017,7 @@ function createService({ store, wb, kaspi, ai, images, price, design, isbn: isbn
   }
 
   return {
-    aiDescription, aiTitle, attributesRu, designPhoto, designText, uploadUrl, autoAttributes, autoCategory, autofill, changeCategory, check, saveSettings, settings, settingsImage, view, createFromWb, createManual, cron, duplicate, find, list,
+    aiDescription, aiDescriptionSave, ids, aiTitle, attributesRu, designPhoto, designText, uploadUrl, autoAttributes, autoCategory, autofill, changeCategory, check, saveSettings, settings, settingsImage, view, createFromWb, createManual, cron, duplicate, find, list,
     nextSku, priceAdd, pricePreview, publish, remove, save, upload, validate, xmlCheck,
     flipData, flipCreateDrafts, flipSaveDraft, flipSaveSettings, flipDeleteDraft,
     __test: { interpret, payload },

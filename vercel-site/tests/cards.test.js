@@ -851,3 +851,27 @@ test('ISBN on a new card: WB first, then search, then generated; non-books get n
   assert.ok(v.errors.some((e) => e.field === 'isbn'));
   assert.equal((await fromWb.service.find(a.id)).isbnSource, 'manual');
 });
+
+// ---------- bulk AI descriptions, navigation ----------
+test('ids: every card of the filter in list order; aiDescriptionSave rewrites and saves', async () => {
+  const { service, deps } = fakes();
+  const a = (await service.createFromWb({}, { url: '1' })).card;
+  const b = (await service.duplicate({ id: a.id })).card;
+  const all = await service.ids({});
+  assert.equal(all.total, 2);
+  assert.deepEqual(all.items.map((x) => x.id).sort(), [a.id, b.id].sort());
+  assert.ok(all.items.every((x) => 'sku' in x && 'title' in x && 'status' in x));
+  assert.equal((await service.ids({ q: b.sku })).total, 1);
+  assert.equal((await service.ids({ status: 'published' })).total, 0);
+
+  let sent = null;
+  deps.ai.rewriteDescription = async (req, input) => { sent = input; return 'Новое описание от ИИ.'; };
+  const r = await service.aiDescriptionSave({}, { id: a.id });
+  assert.equal(r.card.id, a.id);
+  const saved = await service.find(a.id);
+  assert.ok(saved.description.startsWith('Новое описание от ИИ.'), saved.description);
+  assert.ok(String(sent.description).length > 0, 'the WB description is the source');
+
+  deps.ai.rewriteDescription = async () => '';
+  await assert.rejects(service.aiDescriptionSave({}, { id: b.id }), /пустое описание/);
+});
