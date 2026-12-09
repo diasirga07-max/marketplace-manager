@@ -119,6 +119,31 @@ async function request(path, params = {}, { retries = 2, timeoutMs = TIMEOUT_MS,
   throw lastError || new FlipError('Flip: неизвестная ошибка');
 }
 
+// Sequential queue for «Kaspi → Flip» and diagnostics: one Flip request at a time per instance, at least
+// `pauseMs` (FLIP_REQUEST_PAUSE_MS, default 700 ms) between the end of one request and the start of the next.
+// Retries on 429/5xx stay inside request() (2 retries, 1.5 s / 3 s apart).
+const QUEUE = globalThis.__GB_FLIP_QUEUE || (globalThis.__GB_FLIP_QUEUE = { tail: Promise.resolve(), lastAt: 0 });
+
+function defaultPause() {
+  const ms = Number(process.env.FLIP_REQUEST_PAUSE_MS);
+  return Number.isFinite(ms) && ms >= 0 ? Math.min(ms, 10_000) : 700;
+}
+
+function serial(path, params = {}, { pauseMs = defaultPause(), ...options } = {}) {
+  const run = async () => {
+    const wait = QUEUE.lastAt + pauseMs - Date.now();
+    if (QUEUE.lastAt && wait > 0) await sleep(wait);
+    try {
+      return await request(path, params, options);
+    } finally {
+      QUEUE.lastAt = Date.now();
+    }
+  };
+  const result = QUEUE.tail.then(run, run);
+  QUEUE.tail = result.catch(() => {});
+  return result;
+}
+
 // Low-level POST uses the same authentication, timeout, retry and error rules as GET.
 // It remains a transport helper; product creation is deliberately gated on catalog probing.
 async function post(path, payload = {}, options = {}) {
@@ -245,5 +270,6 @@ module.exports = {
   pagination,
   post,
   request,
+  serial,
   sleep,
 };

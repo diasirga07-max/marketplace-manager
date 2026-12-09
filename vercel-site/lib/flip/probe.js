@@ -10,13 +10,28 @@ const { almatyDateIso } = require('../sales-core');
 const periods = require('../analytics/periods');
 
 const SAFE_STRING_KEYS = new Set(['supplierType', 'type', 'status', 'currency', 'kind', 'operationType']);
+// Candidate catalog paths (GET only, no body, no parameters). Publicly documented methods do not exist, so these are
+// guesses to be checked against the real API: categories, characteristics, products/produces (Flip calls a product
+// a «produce», see produceId in /orders), brands. Nothing here changes data on Flip.
 const CATALOG_GETS = [
   '/categories',
   '/attributes',
   '/products',
   '/produces',
   '/brands',
+  '/categories/tree',
+  '/catalog',
+  '/catalog/categories',
+  '/characteristics',
+  '/properties',
+  '/produce',
+  '/goods',
+  '/offers',
+  '/publishers',
+  '/manufacturers',
+  '/dictionaries',
 ];
+const PART_SIZE = 8; // one part fits the 60 s limit of api/cards.js even when every path times out
 
 function shape(value, key = '', depth = 0) {
   if (value === null) return 'null';
@@ -92,11 +107,26 @@ function shapeOnly(value, depth = 0) {
   return typeof value;
 }
 
-async function probeCatalog({ fetchImpl, pauseMs = 750 } = {}) {
-  if (!client.configured()) return { ok: false, configured: false, error: 'FLIP_API_KEY не настроен в Vercel', results: [] };
+function verdict(status, paramError) {
+  if (status === 200) return paramError ? 'метод есть, ошибка параметров' : 'метод есть (JSON)';
+  if (status === 405) return 'путь есть, но не для GET (405)';
+  if (status === 401) return 'ключ не принят (401)';
+  if (status === 403) return 'доступ запрещён (403)';
+  if (status === 404) return 'метода нет (404)';
+  return status ? `HTTP ${status}` : 'не ответил или ответ не JSON';
+}
+
+// part: 1…parts — по PART_SIZE путей за вызов (UI вызывает части по очереди); без part — все пути.
+// Только статус, тип ответа и форма (ключи и типы) — значения не возвращаются.
+async function probeCatalog({ fetchImpl, pauseMs = 750, part } = {}) {
+  const parts = Math.ceil(CATALOG_GETS.length / PART_SIZE);
+  const n = Number(part);
+  const paths = Number.isInteger(n) && n >= 1 && n <= parts ? CATALOG_GETS.slice((n - 1) * PART_SIZE, n * PART_SIZE) : CATALOG_GETS;
+  const meta = { part: Number.isInteger(n) && n >= 1 && n <= parts ? n : null, parts, total: CATALOG_GETS.length };
+  if (!client.configured()) return { ok: false, configured: false, error: 'FLIP_API_KEY не настроен в Vercel', results: [], ...meta };
   const results = [];
-  for (let i = 0; i < CATALOG_GETS.length; i += 1) {
-    const path = CATALOG_GETS[i];
+  for (let i = 0; i < paths.length; i += 1) {
+    const path = paths[i];
     if (i && pauseMs > 0) await client.sleep(pauseMs);
     const started = Date.now();
     try {
@@ -108,19 +138,24 @@ async function probeCatalog({ fetchImpl, pauseMs = 750 } = {}) {
         contentType: response.contentType,
         ms: Date.now() - started,
         found: response.ok && !bodyError,
+        exists: response.status === 200 || response.status === 405,
+        verdict: verdict(response.status, Boolean(bodyError)),
         shape: shapeOnly(response.body),
       });
     } catch (error) {
+      const status = Number(error && error.status) || null;
       results.push({
         method: `GET ${path}`,
-        status: Number(error && error.status) || null,
+        status,
         ms: Date.now() - started,
         found: false,
+        exists: status === 405,
+        verdict: verdict(status, false),
         shape: 'недоступен или ответ не JSON',
       });
     }
   }
-  return { ok: true, configured: true, results };
+  return { ok: true, configured: true, results, ...meta };
 }
 
-module.exports = { probe, probeCatalog, shape, shapeOnly };
+module.exports = { CATALOG_GETS, probe, probeCatalog, shape, shapeOnly };
