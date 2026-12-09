@@ -228,7 +228,7 @@ function createService({ store, wb, kaspi, ai, images, price, design, isbn: isbn
     return {
       copyrightText: settings.copyrightText, copyrightImage: cr.sheetUrl(settings, origin), customImage: Boolean(settings.copyrightImage), defaultText: cr.DEFAULT_TEXT,
       designTemplate: settings.designTemplate, defaultTemplate: DEFAULT_TEMPLATE,
-      imageAi: design && design.cfConfigured() ? 'Cloudflare Workers AI' : '',
+      imageAi: design ? (design.imageAiName ? design.imageAiName() : (design.cfConfigured() ? 'Cloudflare Workers AI' : '')) : '',
     };
   }
 
@@ -685,7 +685,7 @@ function createService({ store, wb, kaspi, ai, images, price, design, isbn: isbn
     } else {
       imagePrompt = kind === 'white' ? design.whitePrompt() : design.customPrompt(prompt);
     }
-    const generated = await timed('Дизайн: картинка (Cloudflare)', () => design.generateImage({ prompt: imagePrompt, image: src }), { budget: 47000 });
+    const generated = await timed('Дизайн: картинка (ИИ)', () => design.generateImage({ prompt: imagePrompt, image: src }), { budget: 52000 });
     const rid = crypto.randomUUID();
     const bgJpeg = await design.toSquareJpeg(generated);
     const bgUrl = await images.putJpeg(`cards/${folder}/design-${rid}-bg.jpg`, bgJpeg);

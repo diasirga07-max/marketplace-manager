@@ -892,3 +892,50 @@ test('articles: a draft left without an article (or with WBBOOK234534576) is rep
   assert.notEqual(bb.sku, opened.card.sku);
   assert.equal((await service.repairSkus()).fixed.length, 0, 'nothing to do the second time');
 });
+
+// ---------- Agnes AI images ----------
+test('Agnes AI: image edit request shape, url result, Cloudflare fallback on a quick error', async () => {
+  const design = require('../lib/cards/design');
+  const sharp = require('sharp');
+  const src = await sharp({ create: { width: 600, height: 800, channels: 3, background: '#c33' } }).jpeg().toBuffer();
+  const out = await sharp({ create: { width: 1024, height: 1024, channels: 3, background: '#3c3' } }).png().toBuffer();
+  const env = { ...process.env };
+  try {
+    process.env.AGNES_API_KEY = 'sk-test';
+    delete process.env.AGNES_IMAGE_MODEL;
+    let sent = null;
+    const fetchOk = async (url, opts) => {
+      if (url.endsWith('/images/generations')) {
+        sent = { url, headers: opts.headers, body: JSON.parse(opts.body) };
+        return { ok: true, status: 200, text: async () => JSON.stringify({ data: [{ url: 'https://cdn.agnes.test/r.png' }] }) };
+      }
+      return { ok: true, arrayBuffer: async () => out };
+    };
+    const buf = await design.generateImage({ prompt: 'p', image: src, fetchImpl: fetchOk });
+    assert.equal(buf.length, out.length);
+    assert.equal(sent.url, 'https://apihub.agnes-ai.com/v1/images/generations');
+    assert.equal(sent.headers.Authorization, 'Bearer sk-test');
+    assert.equal(sent.body.model, 'agnes-image-2.5-flash');
+    assert.equal(sent.body.size, '1K');
+    assert.equal(sent.body.ratio, '1:1');
+    assert.ok(sent.body.extra_body.image[0].startsWith('data:image/jpeg;base64,'));
+    assert.equal(sent.body.extra_body.response_format, 'url');
+    assert.equal(sent.body.image, undefined, 'image stays inside extra_body');
+
+    // quick 402 → Cloudflare draws
+    process.env.CLOUDFLARE_ACCOUNT_ID = 'acc'; process.env.CLOUDFLARE_API_TOKEN = 'tok';
+    const fetchFallback = async (url) => {
+      if (url.includes('agnes')) return { ok: false, status: 402, text: async () => '{"error":{"message":"quota"}}' };
+      return { ok: true, status: 200, text: async () => JSON.stringify({ success: true, result: { image: out.toString('base64') } }) };
+    };
+    const fb = await design.generateImage({ prompt: 'p', image: src, fetchImpl: fetchFallback });
+    assert.equal(fb.length, out.length);
+    assert.match(design.imageAiName(), /^Agnes AI \(agnes-image-2\.5-flash\) · запасной: Cloudflare/);
+
+    // without Cloudflare the Agnes error is shown
+    delete process.env.CLOUDFLARE_ACCOUNT_ID;
+    await assert.rejects(design.generateImage({ prompt: 'p', image: src, fetchImpl: fetchFallback }), /баланс или квота/);
+  } finally {
+    for (const k of ['AGNES_API_KEY', 'AGNES_IMAGE_MODEL', 'CLOUDFLARE_ACCOUNT_ID', 'CLOUDFLARE_API_TOKEN']) { if (k in env) process.env[k] = env[k]; else delete process.env[k]; }
+  }
+});

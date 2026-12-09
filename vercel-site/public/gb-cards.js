@@ -353,7 +353,7 @@ function bulkDescModal(){
       if(stop)break;
       const it=items[i];draw(it);
       try{await api('ai-description-save',{body:{id:it.id},timeout:58000,label:'ИИ описание'});ok++}
-      catch(e){fails.push({...it,msg:e.message});if(!ok&&fails.length>=3){notice('ИИ не отвечает — остановлено. Проверьте лимит Cloudflare AI.','err');break}}
+      catch(e){fails.push({...it,msg:e.message});if(!ok&&fails.length>=3){notice('ИИ не отвечает — остановлено. Проверьте лимит ИИ (Gemini).','err');break}}
     }
     draw(null);running=false;stopBtn.style.display='none';goBtn.disabled=false;
     msg.insertAdjacentHTML('beforeend',`<div class="gc-note ${fails.length?'warn':'ok'}" style="margin-top:8px">Описания обновлены: <b>${ok}</b>${fails.length?` · ошибок: ${fails.length}`:''}${stop?' · остановлено вручную':''}.</div>`);
