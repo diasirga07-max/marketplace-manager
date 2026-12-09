@@ -2,7 +2,8 @@
 
 // «✨ Дизайн по шаблону» / «Белый фон» / «Свой запрос» for one card photo.
 //   1) text AI (the same provider as «Дополнить AI» — Gemini) → JSON plan: image_prompt + kz/ru texts + style;
-//   2) Cloudflare Workers AI image model → background/product image (source photo as input_image_0);
+//   2) image model → background/product image from the source photo:
+//      Agnes AI (AGNES_API_KEY, agnes-image-2.5-flash) first, Cloudflare Workers AI as the fallback;
 //   3) the texts are drawn by CODE (satori → SVG → resvg → PNG), then layered over the image with sharp.
 // The AI image and the texts are stored separately, so editing a text only re-renders the overlay.
 // The Cloudflare token is used only here, on the server, and is never logged or returned.
@@ -51,7 +52,92 @@ async function shrinkForModel(buffer) {
     .jpeg({ quality: 92 }).toBuffer();
 }
 
+// ---------- Agnes AI (OpenAI-compatible, https://apihub.agnes-ai.com/v1) ----------
+// POST /v1/images/generations { model, prompt, size: '1K', ratio: '1:1', extra_body: { image: [dataUri], response_format: 'url' } }
+// → data[].url (or data[].b64_json). Image editing keeps `image` inside `extra_body`, as the official examples do.
+
+const AGNES_BASE = 'https://apihub.agnes-ai.com/v1';
+const AGNES_MODEL_DEFAULT = 'agnes-image-2.5-flash';
+
+function agnesConfig() {
+  return {
+    key: String(process.env.AGNES_API_KEY || '').trim(),
+    model: String(process.env.AGNES_IMAGE_MODEL || '').trim() || AGNES_MODEL_DEFAULT,
+  };
+}
+
+function agnesConfigured() {
+  return Boolean(agnesConfig().key);
+}
+
+async function agnesImage({ prompt, image, fetchImpl = fetch, timeout = 40000 }) {
+  const c = agnesConfig();
+  if (!c.key) throw new DesignError('Agnes AI не подключён: добавьте AGNES_API_KEY в Vercel', 'not_configured', 503);
+  const jpeg = await sharp(image, { failOn: 'none' }).rotate().flatten({ background: '#ffffff' })
+    .resize({ width: 1024, height: 1024, fit: 'inside', withoutEnlargement: true }).jpeg({ quality: 88 }).toBuffer();
+  const body = {
+    model: c.model,
+    prompt,
+    size: '1K',
+    ratio: '1:1',
+    extra_body: { image: [`data:image/jpeg;base64,${jpeg.toString('base64')}`], response_format: 'url' },
+  };
+  let r;
+  try {
+    r = await fetchImpl(`${AGNES_BASE}/images/generations`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${c.key}`, 'content-type': 'application/json' },
+      body: JSON.stringify(body),
+      signal: AbortSignal.timeout(timeout),
+    });
+  } catch (error) {
+    if (error && (error.name === 'TimeoutError' || error.name === 'AbortError')) throw new DesignError(`Agnes AI не ответил за ${Math.round(timeout / 1000)} с`, 'timeout', 504);
+    throw new DesignError('Нет связи с Agnes AI', 'network', 502);
+  }
+  const text = await r.text();
+  let json = null;
+  try { json = JSON.parse(text); } catch { json = null; }
+  const errMsg = (json && json.error && (json.error.message || json.error.code)) || (json && json.message) || (!json ? text.slice(0, 300) : '');
+  if (!r.ok) {
+    if (r.status === 402) throw new DesignError('Agnes AI: закончился баланс или квота', 'ai_quota', 429);
+    if (r.status === 429) throw new DesignError('Agnes AI: слишком много запросов в минуту — повторите чуть позже', 'ai_quota', 429);
+    if (r.status === 401 || r.status === 403) throw new DesignError(`Agnes AI отклонил ключ (${r.status}): проверьте AGNES_API_KEY`, 'agnes_auth', 502);
+    throw new DesignError(`Agnes AI ${r.status}: ${String(errMsg || 'ошибка генерации').slice(0, 300)}`, 'agnes_error', 502);
+  }
+  const item = json && Array.isArray(json.data) ? json.data[0] : null;
+  if (item && item.b64_json) return Buffer.from(String(item.b64_json).replace(/^data:[^,]+,/, ''), 'base64');
+  const url = item && item.url;
+  if (!url) throw new DesignError('Agnes AI вернул ответ без картинки', 'agnes_error', 502);
+  if (/^data:/.test(url)) return Buffer.from(url.replace(/^data:[^,]+,/, ''), 'base64');
+  const img = await fetchImpl(url, { signal: AbortSignal.timeout(15000) }).catch(() => null);
+  if (!img || !img.ok) throw new DesignError('Не удалось скачать картинку Agnes AI', 'agnes_error', 502);
+  return Buffer.from(await img.arrayBuffer());
+}
+
+// Which image AI draws: Agnes AI when its key is set, Cloudflare as the fallback
+// (Agnes error that came back quickly, so the request still fits the 60 s limit).
 async function generateImage({ prompt, image, fetchImpl = fetch }) {
+  if (agnesConfigured()) {
+    const t0 = Date.now();
+    try {
+      const buf = await agnesImage({ prompt, image, fetchImpl });
+      console.log(`[cards] картинка: Agnes AI ${agnesConfig().model} ${Date.now() - t0}ms`);
+      return buf;
+    } catch (error) {
+      const canFallback = cfConfigured() && Date.now() - t0 < 15000 && error.code !== 'timeout';
+      console.warn(`[cards] Agnes AI: ${error.message}${canFallback ? ' — рисует Cloudflare' : ''}`);
+      if (!canFallback) throw error;
+    }
+  }
+  return cloudflareImage({ prompt, image, fetchImpl });
+}
+
+function imageAiName() {
+  if (agnesConfigured()) return `Agnes AI (${agnesConfig().model})${cfConfigured() ? ' · запасной: Cloudflare Workers AI' : ''}`;
+  return cfConfigured() ? 'Cloudflare Workers AI' : '';
+}
+
+async function cloudflareImage({ prompt, image, fetchImpl = fetch }) {
   const c = cfConfig();
   if (!c.account || !c.token) throw new DesignError('ИИ для картинок не подключён: добавьте CLOUDFLARE_ACCOUNT_ID и CLOUDFLARE_API_TOKEN в Vercel', 'not_configured', 503);
   const small = await shrinkForModel(image);
@@ -295,6 +381,6 @@ async function downloadImage(raw, { maxBytes = 12 * 1024 * 1024, fetchImpl = fet
 
 module.exports = {
   DesignError, QUOTA_MESSAGE, SIZE,
-  cfConfigured, compose, customPrompt, downloadImage, generateImage, isQuota, planDesign, templatePrompt, toSquareJpeg, whitePrompt,
-  __test: { assertPublicUrl, layout, normalizePlan, overlayPng, privateIp, shrinkForModel },
+  agnesConfigured, cfConfigured, compose, customPrompt, imageAiName, downloadImage, generateImage, isQuota, planDesign, templatePrompt, toSquareJpeg, whitePrompt,
+  __test: { agnesImage, assertPublicUrl, layout, normalizePlan, overlayPng, privateIp, shrinkForModel },
 };

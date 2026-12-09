@@ -266,7 +266,7 @@
   const cardsAddon=`
   function gbLoadCards(){
     if(window.GB_CARDS_LOADED||document.getElementById('gbCardsRuntime'))return;
-    fetch('/gb-cards.js?v=20261209-3',{cache:'no-store'})
+    fetch('/gb-cards.js?v=20261209-4',{cache:'no-store'})
       .then(r=>{if(!r.ok)throw new Error('cards '+r.status);return r.text()})
       .then(code=>{const s=document.createElement('script');s.id='gbCardsRuntime';s.textContent=code;document.body.appendChild(s)})
       .catch(e=>console.error('Cards load failed',e));
