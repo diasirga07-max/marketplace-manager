@@ -790,6 +790,7 @@ test('WB articles: WB00001 for goods, WBBOOK00001 for books, one shared counter,
   assert.equal(next({ book: false, extra: ['WBBOOK00001', 'KITAPENT00107'] }), 'WB00002');
   assert.equal(next({ book: true, extra: ['WB00007'], sheet: ['WBBOOK00003', 'KITAPENT00001'] }), 'WBBOOK00008', '«Прайс KASPI» and site cards are both checked');
   assert.equal(next({ book: true, extra: ['wbbook00009'] }), 'WBBOOK00010', 'case-insensitive');
+  assert.equal(next({ book: true, extra: [], sheet: ['WB234534575', 'WBBOOK234534576'] }), 'WBBOOK00001', 'nmId-style WB articles are not counted');
 });
 
 test('ISBN: check digit by the 1/3 rule, normalisation, extraction from WB options', () => {
@@ -874,4 +875,20 @@ test('ids: every card of the filter in list order; aiDescriptionSave rewrites an
 
   deps.ai.rewriteDescription = async () => '';
   await assert.rejects(service.aiDescriptionSave({}, { id: b.id }), /пустое описание/);
+});
+
+test('articles: a draft left without an article (or with WBBOOK234534576) is repaired on open and in bulk', async () => {
+  const { service } = fakes();
+  const a = (await service.createFromWb({}, { url: '1' })).card;
+  const b = (await service.duplicate({ id: a.id })).card;
+  await service.save({ id: a.id, patch: { sku: '' } });
+  await service.save({ id: b.id, patch: { sku: 'WBBOOK234534576' } });
+  const opened = await service.view(a.id, 'https://site');
+  assert.match(opened.card.sku, /^WBBOOK\d{5}$/);
+  const r = await service.repairSkus();
+  assert.equal(r.fixed.length, 1);
+  const bb = await service.find(b.id);
+  assert.match(bb.sku, /^WBBOOK\d{5}$/);
+  assert.notEqual(bb.sku, opened.card.sku);
+  assert.equal((await service.repairSkus()).fixed.length, 0, 'nothing to do the second time');
 });

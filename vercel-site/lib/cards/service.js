@@ -374,10 +374,39 @@ function createService({ store, wb, kaspi, ai, images, price, design, isbn: isbn
 
   async function safeNextSku(book = false) {
     try {
-      return await timed('Артикул WB/WBBOOK', () => nextSku({ book }), { budget: 8000, detail: (r) => r });
+      return await timed('Артикул WB/WBBOOK', () => nextSku({ book }), { budget: 12000, detail: (r) => r });
     } catch {
-      return '';
+      return ''; // repaired on the next open / list load (repairSkus)
     }
+  }
+
+  // A draft without an article, or with a broken one (WBBOOK234534576 from an nmId-style price row).
+  function needsSku(c) {
+    if (c.status === 'published' || c.status === 'review') return false;
+    return !String(c.sku || '').trim() || /^WB(?:BOOK)?\d{6,}$/i.test(c.sku);
+  }
+  function isBookCard(c) {
+    return /^WBBOOK/i.test(c.sku || '') || Boolean(c.isbn) || isbnLib.isBookWb(c.wb);
+  }
+
+  // Gives every such draft a new WB / WBBOOK article. Safe to call often: does nothing when all are fine.
+  async function repairSkus({ id } = {}) {
+    const list = await all();
+    const broken = list.filter((c) => needsSku(c) && (!id || c.id === id));
+    if (!broken.length) return { fixed: [] };
+    const drafts = await store.getValue('flip-drafts', []).catch(() => []);
+    const used = [...list.filter((c) => !needsSku(c)).map((c) => c.sku), ...(Array.isArray(drafts) ? drafts.map((d) => d.article) : [])].filter(Boolean);
+    const skus = await price.nextWbSkus(broken.map(isBookCard), used);
+    const byId = new Map(broken.map((c, i) => [c.id, skus[i]]));
+    const fixed = [];
+    await mutate((cards) => {
+      for (const c of cards) {
+        const sku = byId.get(c.id);
+        if (sku && needsSku(c)) { fixed.push({ id: c.id, from: c.sku || '', sku }); c.sku = sku; c.updatedAt = now(); if (c.notes) delete c.notes.sku; }
+      }
+    });
+    if (fixed.length) console.log('[cards] артикулы восстановлены:', fixed.map((f) => `${f.from || '—'}→${f.sku}`).join(', '));
+    return { fixed };
   }
 
   async function createFromWb(req, { url }) {
@@ -555,7 +584,11 @@ function createService({ store, wb, kaspi, ai, images, price, design, isbn: isbn
   }
 
   async function view(id, origin) {
-    const card = await find(id);
+    let card = await find(id);
+    if (needsSku(card)) {
+      await repairSkus({ id }).catch((e) => console.warn('[cards] артикул', e.message));
+      card = await find(id);
+    }
     const st = await getSettings();
     return {
       card: { ...card, description: cr.applyBlock(card.description, st), images: cr.productPhotos(card.images, st) },
@@ -1017,7 +1050,7 @@ function createService({ store, wb, kaspi, ai, images, price, design, isbn: isbn
   }
 
   return {
-    aiDescription, aiDescriptionSave, ids, aiTitle, attributesRu, designPhoto, designText, uploadUrl, autoAttributes, autoCategory, autofill, changeCategory, check, saveSettings, settings, settingsImage, view, createFromWb, createManual, cron, duplicate, find, list,
+    aiDescription, aiDescriptionSave, ids, repairSkus, aiTitle, attributesRu, designPhoto, designText, uploadUrl, autoAttributes, autoCategory, autofill, changeCategory, check, saveSettings, settings, settingsImage, view, createFromWb, createManual, cron, duplicate, find, list,
     nextSku, priceAdd, pricePreview, publish, remove, save, upload, validate, xmlCheck,
     flipData, flipCreateDrafts, flipSaveDraft, flipSaveSettings, flipDeleteDraft,
     __test: { interpret, payload },

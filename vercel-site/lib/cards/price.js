@@ -76,9 +76,22 @@ function preview(card, wholesaleOverride) {
   };
 }
 
-async function skuColumn() {
-  const rows = await sheets.getValues(SHEET, 'A:A');
-  return rows.map((r) => String((r && r[0]) || '').trim());
+// Column A of «Прайс KASPI». Article generation uses a 2-minute copy (a batch of 100 links must not read
+// the big spreadsheet every time; cards made on the site come via `extra`). Writing a row always reads fresh.
+const SKU_CACHE = globalThis.__GB_PRICE_SKUS || (globalThis.__GB_PRICE_SKUS = { at: 0, list: null, pending: null });
+async function skuColumn({ cached = false } = {}) {
+  if (cached && SKU_CACHE.list && Date.now() - SKU_CACHE.at < 120_000) return SKU_CACHE.list;
+  if (!cached) {
+    const rows = await sheets.getValues(SHEET, 'A:A');
+    SKU_CACHE.list = rows.map((r) => String((r && r[0]) || '').trim()); SKU_CACHE.at = Date.now();
+    return SKU_CACHE.list;
+  }
+  if (!SKU_CACHE.pending) {
+    SKU_CACHE.pending = sheets.getValues(SHEET, 'A:A')
+      .then((rows) => { SKU_CACHE.list = rows.map((r) => String((r && r[0]) || '').trim()); SKU_CACHE.at = Date.now(); return SKU_CACHE.list; })
+      .finally(() => { SKU_CACHE.pending = null; });
+  }
+  return SKU_CACHE.pending;
 }
 
 async function nextSku(extra = []) {
@@ -103,7 +116,7 @@ function wbSkuFrom(list, book) {
   const usedNumbers = new Set();
   let max = 0;
   for (const s of all) {
-    const m = s.match(/^WB(?:BOOK)?(\d+)$/);
+    const m = s.match(/^WB(?:BOOK)?(\d{5})$/); // only our 5-digit format: WB123456789 (nmId-based) is not a counter
     if (m) { const n = Number(m[1]); usedNumbers.add(n); max = Math.max(max, n); }
   }
   const prefix = book ? 'WBBOOK' : 'WB';
@@ -113,8 +126,26 @@ function wbSkuFrom(list, book) {
   return make(n);
 }
 
+// «Прайс KASPI» column A for article generation, never longer than 5 s and never failing:
+// on a slow / failed read the last known copy is used (or only the site's own articles).
+async function wbSkuSources() {
+  if (!sheets.configured()) return [];
+  try {
+    return await Promise.race([skuColumn({ cached: true }), new Promise((_, rej) => setTimeout(() => rej(new Error('timeout')), 5000))]);
+  } catch (e) {
+    console.warn('[cards] «Прайс KASPI» для артикула не прочитан:', e.message, SKU_CACHE.list ? '— взята прошлая копия' : '— только артикулы сайта');
+    return SKU_CACHE.list || [];
+  }
+}
+
 async function nextWbSku({ book = false, extra = [] } = {}) {
-  return wbSkuFrom([...(sheets.configured() ? await skuColumn() : []), ...extra], book);
+  return wbSkuFrom([...(await wbSkuSources()), ...extra], book);
+}
+
+// Several articles at once (repair of cards without an article): one read, numbers never repeat.
+async function nextWbSkus(books, extra = []) {
+  const taken = [...(await wbSkuSources()), ...extra];
+  return books.map((book) => { const sku = wbSkuFrom(taken, book); taken.push(sku); return sku; });
 }
 
 async function skuExists(sku) {
@@ -167,4 +198,4 @@ async function xmlHasSku(sku) {
   return { url: XML_URL, status: r.status, found };
 }
 
-module.exports = { appendRow, compute, nextSku, nextWbSku, preview, priceForSku, skuExists, wholesaleFor, xmlHasSku, PREORDER_DAYS, __testNextWbSku: ({ book, extra = [], sheet = [] }) => wbSkuFrom([...sheet, ...extra], book) };
+module.exports = { appendRow, compute, nextSku, nextWbSku, nextWbSkus, preview, priceForSku, skuExists, wholesaleFor, xmlHasSku, PREORDER_DAYS, __testNextWbSku: ({ book, extra = [], sheet = [] }) => wbSkuFrom([...sheet, ...extra], book) };
