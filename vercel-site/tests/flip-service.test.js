@@ -24,6 +24,7 @@ function setup({ records = {}, price = {}, aiPick = '' } = {}) {
   };
   const kaspiCard = {
     parseCode: kaspiCardReal.parseCode,
+    parseHtml: kaspiCardReal.parseHtml,
     productUrl: kaspiCardReal.productUrl,
     isKaspiImage: kaspiCardReal.isKaspiImage,
     maxImageUrl: kaspiCardReal.maxImageUrl,
@@ -179,4 +180,17 @@ test('duplicates: разбор выдачи flip.kz и совпадения с �
   const byIsbn = duplicates.matchMine(index, { isbn: '978-5-392-44861-6' });
   assert.deepEqual(byIsbn.map((m) => m.from).sort(), ['заказы', 'продажи']);
   assert.deepEqual(duplicates.matchMine(index, { article: 'KITAPENT99999', barcode: '123' }), []);
+});
+
+test('fromKaspi с данными страницы от закладки «→ Flip»: Kaspi с сервера не запрашивается', async () => {
+  const { service, calls } = setup({ price: { 166628759: { sku: 'KITAPENT00010', basePrice: 2650 } } });
+  const { draft } = await service.fromKaspi({}, { url: 'https://kaspi.kz/shop/p/kniga-166628759/?c=750000000', html: FIXTURE });
+  assert.equal(calls.kaspi, 0);
+  assert.equal(draft.kaspi.via, 'browser');
+  assert.equal(draft.title, 'Книга Лермонтов М. Ю: Герой нашего времени');
+  assert.equal(draft.characteristics.length, 10);
+  assert.equal(draft.images.length, 4);
+  assert.equal(draft.price, 2920);
+  await assert.rejects(setup().service.fromKaspi({}, { url: 'https://kaspi.kz/shop/p/x-111111111/', html: FIXTURE }), /не совпадают со ссылкой/);
+  await assert.rejects(setup().service.fromKaspi({}, { url: '166628759', html: '<html>капча</html>' }), (e) => e.code === 'kaspi_parse');
 });
