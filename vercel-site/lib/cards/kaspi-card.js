@@ -2,7 +2,9 @@
 
 // «Kaspi → Flip»: карточка товара с витрины Kaspi.
 //
-// Витрина Kaspi не отвечает серверам Vercel (POST → 405, GET → 429), поэтому страница товара берётся через
+// Основной путь — закладка «→ Flip» в браузере пользователя (public/gb-cards.js): она берёт со страницы Kaspi
+// BACKEND.components.item и JSON-LD и присылает их сайту, сервер только разбирает (parseHtml).
+// Серверный путь (по ссылке): витрина Kaspi не отвечает серверам Vercel (POST → 405, GET → 429), поэтому страница берётся через
 // ретранслятор Google Apps Script (kaspi-offers-relay/Code.gs, режим {action:"product"}) — тот же, что у «Демпинга»
 // (KASPI_OFFERS_RELAY_URL, KASPI_RELAY_SECRET). Без ретранслятора — одна прямая попытка; не вышло → ошибка
 // kaspi_unavailable, и UI предлагает заполнить карточку вручную.

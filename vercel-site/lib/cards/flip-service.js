@@ -27,6 +27,7 @@ const STATUS_RU = { draft: 'Черновик', sent: 'Отправлено на 
 const MAX_IMAGES = 30;
 const MAX_BATCH = 30;
 const PHOTOS_PER_STEP = 4;
+const MAX_PAGE_CHARS = 3_000_000; // данные страницы от закладки (лимит тела запроса Vercel — 4,5 МБ)
 const SKU_RE = /^[A-Za-z0-9_-]{1,40}$/;
 const DEFAULT_SETTINGS = Object.freeze({ markupPercent: 0, copyright: true });
 const SUBMIT_BLOCKED = 'Отправка на Flip ещё не подключена: методы создания товаров в API Flip не подтверждены. '
@@ -291,12 +292,18 @@ function createFlipService({ store, kaspiCard, priceBook, images, design, wb, ai
 
   // ---------- создание ----------
   // Ссылка/код Kaspi → черновик. Тот же товар уже есть в черновиках — новый не создаётся.
-  async function fromKaspi(req, { url }) {
+  // html — данные страницы, которые прислала закладка «→ Flip» из браузера (Kaspi не отвечает серверам):
+  // тогда к Kaspi сервер не обращается, страница только разбирается.
+  async function fromKaspi(req, { url, html }) {
     const code = kaspiCard.parseCode(url);
     if (!code) throw bad('Нужна ссылка вида kaspi.kz/shop/p/…-123456789/ или код товара Kaspi');
     const existing = (await drafts()).find((d) => d.kaspiCode === code);
     if (existing) return { draft: existing, existing: true };
-    const k = await timed('Kaspi: страница товара', () => kaspiCard.fetchProduct(code), { budget: 32000, detail: (r) => `${r.via} specs=${r.specs.length} фото=${r.images.length}` });
+    if (html != null && (typeof html !== 'string' || html.length > MAX_PAGE_CHARS)) throw bad('Данные страницы Kaspi слишком большие или повреждены');
+    const k = html
+      ? { ...kaspiCard.parseHtml(html, { code }), via: 'browser' }
+      : await timed('Kaspi: страница товара', () => kaspiCard.fetchProduct(code), { budget: 32000, detail: (r) => `${r.via} specs=${r.specs.length} фото=${r.images.length}` });
+    if (html && k.code && k.code !== code) throw bad(`Данные страницы (товар ${k.code}) не совпадают со ссылкой (${code}) — откройте товар заново и нажмите «→ Flip»`);
     const settings = await getSettings();
     const d = baseDraft({
       source: 'kaspi',

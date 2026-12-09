@@ -272,6 +272,53 @@ function flipPill(s){const x=FST[s]||[s,'muted'];return `<span class="gc-pill ${
 function flipSectionTabs(){return `<div class="gc-tabs"><button class="gc-tab ${S.section==='kaspi'?'on':''}" data-act="flip-section" data-section="kaspi">WB → Kaspi</button><button class="gc-tab ${S.section==='flip'?'on':''}" data-act="flip-section" data-section="flip">Kaspi → Flip</button></div>`}
 const isBlobUrl=u=>/^https:\/\/[^/]+\.blob\.vercel-storage\.com\//i.test(String(u||''));
 
+// Закладка «→ Flip»: запускается на странице товара kaspi.kz в браузере пользователя (Kaspi не отвечает серверам).
+// Берёт BACKEND.components.item и JSON-LD, открывает /cards?flip-import=1 и передаёт данные через postMessage
+// (только на origin сайта). Ключей и кода доступа не содержит.
+function flipBookmarklet(){
+  const site=location.origin;
+  const src=`(function(){var S=${JSON.stringify(site)};
+if(!/(^|\\.)kaspi\\.kz$/.test(location.hostname)||!/\\/shop\\/p\\//.test(location.pathname)){alert('Откройте страницу товара на kaspi.kz и нажмите «→ Flip» ещё раз');return}
+var B=typeof BACKEND!='undefined'?BACKEND:window.BACKEND,it=B&&B.components&&B.components.item,E='</scr'+'ipt>',h='<title>'+document.title.replace(/</g,'')+'</title>';
+document.querySelectorAll('script[type="application/ld+json"]').forEach(function(s){h+='<script type="application/ld+json">'+s.textContent.replace(/<\\/script/gi,'<\\\\/script')+E});
+if(it)h+='<script>BACKEND.components.item = '+JSON.stringify(it).replace(/<\\/script/gi,'<\\\\/script')+';'+E;
+else document.querySelectorAll('script:not([src])').forEach(function(s){if(s.textContent.indexOf('BACKEND.components.item')>=0)h+='<script>'+s.textContent+E});
+if(h.indexOf('BACKEND.components.item')<0&&h.indexOf('ld+json')<0){alert('На этой странице нет данных товара Kaspi — обновите страницу и попробуйте ещё раз');return}
+var w=window.open(S+'/cards?flip-import=1','gbFlipImport');if(!w){alert('Браузер заблокировал окно — разрешите всплывающие окна для kaspi.kz');return}
+var m={type:'gb-flip-import',url:location.href.split('#')[0],html:h},n=0,t=setInterval(function(){try{w.postMessage(m,S)}catch(e){}if(++n>120)clearInterval(t)},500);
+window.addEventListener('message',function(e){if(e.origin===S&&e.data==='gb-flip-received')clearInterval(t)});})();`;
+  return 'javascript:'+encodeURIComponent(src.replace(/\n/g,''));
+}
+
+function bookmarkletHtml(){
+  return `<div class="gc-card"><div class="gc-row"><b style="margin-right:auto">Закладка «→ Flip» — копирование с Kaspi из браузера</b></div>
+    <div class="gc-flip-pre" style="margin:6px 0 10px">Kaspi не отвечает серверам, а вашему браузеру отвечает. Закладка берёт данные прямо с открытой страницы товара: название, описание, бренд, категорию, все характеристики и фото в максимальном размере.</div>
+    <div class="gc-row" style="justify-content:flex-start;flex-wrap:nowrap"><a class="gc-btn green" href="${esc(flipBookmarklet())}" data-act="flip-bm" title="Перетащите на панель закладок" draggable="true">📚 → Flip</a><span class="gc-flip-pre">← перетащите эту кнопку на панель закладок (Ctrl/⌘ + Shift + B — показать панель)</span></div>
+    <ol class="gc-flip-pre" style="margin:10px 0 0 18px;padding:0;line-height:1.6"><li>Откройте товар на kaspi.kz.</li><li>Нажмите закладку «📚 → Flip».</li><li>Откроется эта вкладка с готовым черновиком Flip.</li></ol></div>`;
+}
+
+// /cards?flip-import=1: ждём данные от закладки (postMessage с kaspi.kz) и создаём черновик.
+function flipImportListen(){
+  const q=new URLSearchParams(location.search);if(q.get('flip-import')!=='1')return false;
+  q.delete('flip-import');try{history.replaceState(history.state,'','/cards'+(q.toString()?'?'+q:''))}catch{}
+  S.section='flip';S.flip.importing=true;
+  let done=false;
+  const stop=setTimeout(()=>{if(!done){S.flip.importing=false;notice('Данные с Kaspi не пришли — нажмите закладку «→ Flip» на странице товара ещё раз','warn');renderBody()}},60000);
+  window.addEventListener('message',async e=>{
+    if(!/^https:\/\/([a-z0-9-]+\.)*kaspi\.kz$/i.test(e.origin)||!e.data||e.data.type!=='gb-flip-import')return;
+    try{e.source&&e.source.postMessage('gb-flip-received',e.origin)}catch{}
+    if(done)return;done=true;clearTimeout(stop);
+    const url=String(e.data.url||''),html=String(e.data.html||'');
+    S.flip.batch=[{url,state:'run',msg:'Данные со страницы Kaspi получены — создаём черновик…'}];renderBody();
+    try{
+      const r=await api('flip-from-kaspi',{body:{url,html},timeout:45000,label:'Черновик из Kaspi'});
+      S.flip.batch=null;S.flip.importing=false;await loadFlipData();
+      notice(r.existing?'Черновик для этого товара уже был — открыт он':'Черновик Flip создан из страницы Kaspi','ok');openFlipDraft(r.draft.id);
+    }catch(err){S.flip.importing=false;S.flip.batch=[{url,state:'err',msg:err.message,manual:true}];renderBody()}
+  });
+  return true;
+}
+
 async function loadFlipData(){
   const F=S.flip;F.loading=true;F.error='';
   try{F.data=await api('flip-data',{timeout:30000,label:'Черновики Flip'})}catch(e){F.error=e.message}
@@ -290,15 +337,16 @@ function flipHtml(){
   const shown=drafts.filter(d=>F.tab==='all'||d.status===F.tab);
   const draftRows=shown.map(d=>`<div class="gc-flip-row" style="grid-template-columns:54px 1fr auto"><img class="gc-flip-thumb" src="${esc(d.preview||'')}" alt="" loading="lazy"><span><a class="gc-link" href="#" data-act="flip-edit" data-id="${esc(d.id)}"><b>${esc(d.title||'Без названия')}</b></a><span class="gc-flip-pre">${esc(d.article||'артикул не указан')} · ${esc(money(d.price))} · ${esc({kaspi:'Kaspi',card:'WB → Kaspi',manual:'вручную'}[d.source]||'')}${d.duplicates?` · <span style="color:${d.duplicates?'#b54708':'inherit'}">найдено на Flip: ${d.duplicates}</span>`:''}</span>${d.status==='error'&&d.error?`<span class="gc-flip-pre" style="color:var(--red)">${esc(d.error.slice(0,160))}</span>`:''}</span><span style="display:grid;gap:4px;justify-items:end">${flipPill(d.status)}<button class="gc-btn sm" data-act="flip-edit" data-id="${esc(d.id)}">Открыть</button></span></div>`).join('');
   const tabs=`<div class="gc-tabs" style="margin:8px 0">${FTABS.map(([k,t])=>`<button class="gc-tab ${F.tab===k?'on':''}" data-act="flip-tab" data-tab="${k}">${t}<small>${counts[k]!=null?counts[k]:''}</small></button>`).join('')}</div>`;
-  const run=F.batch?`<div class="gc-card" style="padding:10px 12px;display:grid;gap:6px;margin-top:10px">${F.batch.map(x=>`<div style="display:flex;gap:8px;font-size:13px"><span style="width:18px">${x.state==='ok'?'✅':x.state==='err'?'❌':x.state==='run'?'<span class="gc-spin"></span>':'⏳'}</span><div><b>${esc(x.url)}</b>${x.msg?`<div style="color:${x.state==='err'?'var(--red)':'var(--muted)'}">${esc(x.msg)}</div>`:''}${x.state==='err'&&x.manual?`<button class="gc-btn sm" style="margin-top:4px" data-act="flip-manual" data-url="${esc(x.url)}">Заполнить вручную</button>`:''}${x.id?` <button class="gc-btn sm" data-act="flip-edit" data-id="${esc(x.id)}">Открыть</button>`:''}</div></div>`).join('')}</div>`:'';
+  const run=F.batch?`<div class="gc-card" style="padding:10px 12px;display:grid;gap:6px;margin-top:10px">${F.batch.map(x=>`<div style="display:flex;gap:8px;font-size:13px"><span style="width:18px">${x.state==='ok'?'✅':x.state==='err'?'❌':x.state==='run'?'<span class="gc-spin"></span>':'⏳'}</span><div><b>${esc(x.url)}</b>${x.msg?`<div style="color:${x.state==='err'?'var(--red)':'var(--muted)'}">${esc(x.msg)}</div>`:''}${x.state==='err'&&x.manual?`<div style="color:var(--muted);margin-top:4px">Откройте этот товар на Kaspi и нажмите закладку «📚 → Flip» — она возьмёт данные из вашего браузера.</div><button class="gc-btn sm" style="margin-top:4px" data-act="flip-manual" data-url="${esc(x.url)}">Заполнить вручную</button>`:''}${x.id?` <button class="gc-btn sm" data-act="flip-edit" data-id="${esc(x.id)}">Открыть</button>`:''}</div></div>`).join('')}</div>`:'';
   return flipSectionTabs()+`<div class="gc-card gc-note warn"><b>Отправка на Flip пока не подключена</b> — методы создания товаров в API Flip не подтверждены (публичной документации нет). Черновики, цены, проверка дублей и предпросмотр работают. Ваши существующие карточки и остатки на Flip этот раздел не меняет.</div>
     ${F.error?`<div class="gc-card gc-note err">${esc(F.error)} <button class="gc-btn sm" data-act="flip-reload">Повторить</button></div>`:''}
     <div class="gc-flip-grid">
       <div class="gc-flip-stack">
-        <div class="gc-card"><b>С Kaspi по ссылке</b>
+        ${bookmarkletHtml()}
+        <div class="gc-card"><b>С Kaspi по ссылке (через сервер)</b>
           <div class="gc-f" style="margin-top:8px"><textarea class="gc-ta" id="gfUrls" style="min-height:76px" placeholder="https://kaspi.kz/shop/p/…-166628759/ или код товара — до 10, каждая с новой строки">${esc(F.urls||'')}</textarea>
-          <div class="hint">Название, описание, бренд, категория, все характеристики и фото в максимальном размере. Страница берётся через ретранслятор Apps Script.</div></div>
-          ${relayOk?'':`<div class="gc-note warn" style="margin-top:8px">Ретранслятор Kaspi: ${esc(D.relay||'—')}. Без него Kaspi обычно не отвечает серверу — используйте «Заполнить вручную».</div>`}
+          <div class="hint">Сервер запрашивает страницу через ретранслятор. Kaspi часто не отвечает серверам — тогда используйте закладку «→ Flip» выше.</div></div>
+          ${relayOk?'':`<div class="gc-note warn" style="margin-top:8px">Ретранслятор Kaspi: ${esc(D.relay||'—')}. Без него Kaspi не отвечает серверу — используйте закладку «→ Flip» или «Заполнить вручную».</div>`}
           <div class="gc-row" style="justify-content:flex-end;margin-top:8px"><button class="gc-btn" data-act="flip-manual">Заполнить вручную</button><button class="gc-btn green" data-act="flip-from-kaspi" ${F.busy==='kaspi'?'disabled':''}>${F.busy==='kaspi'?'<span class="gc-spin"></span> Копируем…':'Скопировать с Kaspi'}</button></div>${run}</div>
         <div class="gc-card"><div class="gc-row"><b style="margin-right:auto">Мои карточки WB → Kaspi · Опубликован</b><button class="gc-btn sm" data-act="flip-select-all" ${free.length?'':'disabled'}>Выбрать все</button></div><div class="gc-flip-pre" style="margin:6px 0 10px">Данные берутся с карточки, без запроса к Kaspi. Отметьте несколько — черновики создадутся пачкой.</div>${F.loading&&!F.data?'<div class="gc-empty"><span class="gc-spin"></span> Загружаем…</div>':sourceRows||'<div class="gc-empty">Опубликованных карточек пока нет.</div>'}<div class="gc-row" style="justify-content:flex-end;margin-top:10px"><button class="gc-btn green" data-act="flip-create-selected" ${F.selected.size&&F.busy!=='cards'?'':'disabled'}>${F.busy==='cards'?'<span class="gc-spin"></span> Создаём…':`Создать черновики (${F.selected.size})`}</button></div></div>
       </div>
@@ -505,6 +553,7 @@ async function flipClick(act,t,e){
     case 'flip-photo-rm':F.draft.images.splice(Number(t.dataset.idx),1);renderBody();return true;
     case 'flip-photo-add':{const input=$('#gfPhotoUrl'),url=String(input&&input.value||'').trim();if(!/^https:\/\//i.test(url)){notice('Нужна ссылка на фото, начинающаяся с https://','warn');return true}F.draft.images.push(url);renderBody();return true}
     case 'flip-save-settings':{const markupPercent=Number(($('#gfMarkup')||{}).value||0),copyright=Boolean(($('#gfCopyright')||{}).checked);try{await api('flip-save-settings',{body:{markupPercent,copyright}});await loadFlipData();notice('Настройки Flip сохранены','ok')}catch(err){notice(err.message,'err')}return true}
+    case 'flip-bm':e.preventDefault();notice('Перетащите кнопку «📚 → Flip» на панель закладок, а нажимайте её на странице товара kaspi.kz','info');return true;
     case 'flip-probe':flipProbe();return true;
     case 'flip-probe-copy':{const text=JSON.stringify({checkedAt:new Date().toISOString(),results:(F.probe&&F.probe.results)||[]},null,2);try{await navigator.clipboard.writeText(text);notice('Результат скопирован — пришлите его разработчику','ok')}catch{notice('Не удалось скопировать — выделите текст в блоке «Форма ответов»','warn')}return true}
   }
@@ -1380,7 +1429,7 @@ renderBody=function(){_renderBody();if(S.view==='card'&&S.step===2)bindDnD()};
 if(STANDALONE){
   // /cards: own light page (public/cards.html) — the dashboard and its sales refresh are not loaded.
   addStyle();
-  const go=()=>open(fromUrl()||{});
+  const go=()=>{flipImportListen();open(fromUrl()||{})};
   if(document.body)go();else document.addEventListener('DOMContentLoaded',go);
 }else{
   // Dashboard: only the menu button, which opens /cards.
