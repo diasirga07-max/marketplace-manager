@@ -126,8 +126,26 @@ function wbSkuFrom(list, book) {
   return make(n);
 }
 
+// «Прайс KASPI» column A for article generation, never longer than 5 s and never failing:
+// on a slow / failed read the last known copy is used (or only the site's own articles).
+async function wbSkuSources() {
+  if (!sheets.configured()) return [];
+  try {
+    return await Promise.race([skuColumn({ cached: true }), new Promise((_, rej) => setTimeout(() => rej(new Error('timeout')), 5000))]);
+  } catch (e) {
+    console.warn('[cards] «Прайс KASPI» для артикула не прочитан:', e.message, SKU_CACHE.list ? '— взята прошлая копия' : '— только артикулы сайта');
+    return SKU_CACHE.list || [];
+  }
+}
+
 async function nextWbSku({ book = false, extra = [] } = {}) {
-  return wbSkuFrom([...(sheets.configured() ? await skuColumn({ cached: true }) : []), ...extra], book);
+  return wbSkuFrom([...(await wbSkuSources()), ...extra], book);
+}
+
+// Several articles at once (repair of cards without an article): one read, numbers never repeat.
+async function nextWbSkus(books, extra = []) {
+  const taken = [...(await wbSkuSources()), ...extra];
+  return books.map((book) => { const sku = wbSkuFrom(taken, book); taken.push(sku); return sku; });
 }
 
 async function skuExists(sku) {
@@ -180,4 +198,4 @@ async function xmlHasSku(sku) {
   return { url: XML_URL, status: r.status, found };
 }
 
-module.exports = { appendRow, compute, nextSku, nextWbSku, preview, priceForSku, skuExists, wholesaleFor, xmlHasSku, PREORDER_DAYS, __testNextWbSku: ({ book, extra = [], sheet = [] }) => wbSkuFrom([...sheet, ...extra], book) };
+module.exports = { appendRow, compute, nextSku, nextWbSku, nextWbSkus, preview, priceForSku, skuExists, wholesaleFor, xmlHasSku, PREORDER_DAYS, __testNextWbSku: ({ book, extra = [], sheet = [] }) => wbSkuFrom([...sheet, ...extra], book) };

@@ -876,3 +876,19 @@ test('ids: every card of the filter in list order; aiDescriptionSave rewrites an
   deps.ai.rewriteDescription = async () => '';
   await assert.rejects(service.aiDescriptionSave({}, { id: b.id }), /пустое описание/);
 });
+
+test('articles: a draft left without an article (or with WBBOOK234534576) is repaired on open and in bulk', async () => {
+  const { service } = fakes();
+  const a = (await service.createFromWb({}, { url: '1' })).card;
+  const b = (await service.duplicate({ id: a.id })).card;
+  await service.save({ id: a.id, patch: { sku: '' } });
+  await service.save({ id: b.id, patch: { sku: 'WBBOOK234534576' } });
+  const opened = await service.view(a.id, 'https://site');
+  assert.match(opened.card.sku, /^WBBOOK\d{5}$/);
+  const r = await service.repairSkus();
+  assert.equal(r.fixed.length, 1);
+  const bb = await service.find(b.id);
+  assert.match(bb.sku, /^WBBOOK\d{5}$/);
+  assert.notEqual(bb.sku, opened.card.sku);
+  assert.equal((await service.repairSkus()).fixed.length, 0, 'nothing to do the second time');
+});

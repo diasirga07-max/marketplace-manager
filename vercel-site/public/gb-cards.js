@@ -241,9 +241,16 @@ function flipDraftHtml(d){
 async function loadList(){
   S.nav=null;
   if(S.section==='flip')return loadFlipData();
+  setTimeout(fixSkus,1500);
   S.loading=true;S.error='';
   try{S.list=await api('list',{params:{status:S.tab,page:S.page,q:S.q}})}catch(e){S.error=e.message}
   finally{S.loading=false;if(S.view==='list')renderBody()}
+}
+// Drafts left without an article (or with a broken WBBOOK234534576) get one — in the background, a few times per visit.
+let skuFixAt=0;
+async function fixSkus(){
+  if(S.section==='flip'||Date.now()-skuFixAt<60000)return;skuFixAt=Date.now();
+  try{const r=await api('fix-skus',{body:{},timeout:30000});if(r.fixed&&r.fixed.length){notice(`Артикул создан у карточек: ${r.fixed.length}`,'ok');if(S.view==='list')loadList()}}catch{}
 }
 
 // ---------- bulk AI descriptions ----------
