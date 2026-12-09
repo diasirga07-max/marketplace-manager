@@ -1,0 +1,13 @@
+{
+  "name": "GRANTS BOOK Control Center",
+  "short_name": "GRANTS BOOK",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#F5F5F7",
+  "theme_color": "#F5F5F7",
+  "icons": [
+    { "src": "/gb-icon-180.png", "sizes": "180x180", "type": "image/png" },
+    { "src": "/gb-icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any maskable" }
+  ]
+}

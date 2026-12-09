@@ -8,7 +8,7 @@ window.GB_CARDS_LOADED=true;
 const API='/api/cards';
 const STANDALONE=Boolean(window.GB_CARDS_STANDALONE);
 const TABS=[['all','Все'],['draft','Черновик'],['review','На проверке Kaspi'],['published','Опубликован'],['error','Ошибка']];
-const ST={draft:['Черновик','muted'],review:['На проверке Kaspi','warn'],published:['Опубликован','ok'],error:['Ошибка','err']};
+const ST={draft:['Черновик','muted'],pending:['На проверке Kaspi','warn'],review:['На проверке Kaspi','warn'],published:['Опубликован','ok'],error:['Ошибка','err']};
 const S={settings:null,sel:new Set(),pending:[],working:new Set(),results:[],batch:null,photoMenu:'',designStyle:null,open:false,view:'list',section:'kaspi',flip:{data:null,error:'',loading:false,selected:new Set(),draft:null,probe:null},tab:'all',page:1,q:'',list:null,loading:false,error:'',id:'',step:1,card:null,orig:'',cats:null,attrs:null,attrsFor:'',busy:'',errors:null,payload:null,overflow:'',menu:''};
 
 const $=(s,r=document)=>r.querySelector(s);
@@ -105,6 +105,76 @@ html[data-gb-theme=dark] #gbCards,html[data-gb-theme=dark] #gcBar,html[data-gb-t
 .gc-desc{white-space:pre-wrap;font-size:14px;line-height:1.5}
 .gc-opts{display:grid;grid-template-columns:minmax(140px,40%) 1fr;gap:4px 12px;font-size:13px}.gc-opts div:nth-child(odd){color:var(--muted)}
 .gc-flip-grid{display:grid;grid-template-columns:minmax(300px,1fr) minmax(300px,1fr);gap:14px;align-items:start}.gc-flip-stack{display:grid;gap:12px}.gc-flip-row{display:grid;grid-template-columns:24px 54px 1fr auto;gap:10px;align-items:center;padding:9px 0;border-bottom:1px solid var(--line)}.gc-flip-row:last-child{border-bottom:0}.gc-flip-thumb{width:48px;height:60px;border-radius:7px;object-fit:cover;background:var(--soft)}.gc-flip-editor{display:grid;grid-template-columns:minmax(280px,1.2fr) minmax(250px,.8fr);gap:14px;align-items:start}.gc-flip-fields{display:grid;gap:10px}.gc-flip-photos{display:grid;gap:6px}.gc-flip-photo{display:grid;grid-template-columns:26px 1fr auto;gap:6px;align-items:center}.gc-flip-preview{position:sticky;top:72px}.gc-flip-preview img{max-width:100%;max-height:300px;object-fit:contain;border-radius:12px;background:var(--soft)}.gc-flip-pre{font-size:12px;color:var(--muted)}@media(max-width:820px){.gc-flip-grid,.gc-flip-editor{grid-template-columns:1fr}.gc-flip-preview{position:static}}
+
+.gc-list{min-width:680px}
+/* ───── phone (iPhone mini 375 px and up to 600 px) ───── */
+@media(max-width:600px){
+  .gbc-page #gbCards{inset:52px 0 0}
+  #gbCards{-webkit-overflow-scrolling:touch}
+  .gc-in,.gc-ta,.gc-sel,#gbCards input,#gbCards select,#gbCards textarea,.gc-modal input,.gc-modal select,.gc-modal textarea{font-size:16px!important} /* iOS: no zoom on focus */
+  .gc-btn{min-height:40px;padding:8px 11px}
+  .gc-btn.sm{min-height:32px}
+  .gc-head{padding:10px 12px;gap:8px}
+  .gc-title{font-size:19px!important;gap:6px}
+  .gc-head .gc-search{order:2;flex:1 1 100%;max-width:none!important}
+  .gc-tools{order:3;display:flex;gap:6px;overflow-x:auto;flex:1 1 100%;margin:0 -12px;padding:0 12px 2px;scrollbar-width:none}
+  .gc-tools::-webkit-scrollbar{display:none}
+  .gc-tools .gc-btn{flex:0 0 auto;white-space:nowrap;font-size:13px}
+  .gc-addfab{position:fixed;left:12px;right:12px;bottom:calc(12px + env(safe-area-inset-bottom));z-index:6;justify-content:center;min-height:50px;font-size:16px;border-radius:14px;box-shadow:0 10px 24px rgba(18,183,106,.35)}
+  .gc-body{padding:12px 10px calc(96px + env(safe-area-inset-bottom));gap:10px}
+  .gc-card{padding:12px;border-radius:14px}
+  .gc-tabs{margin:0 -10px;padding:0 10px 2px;scrollbar-width:none}.gc-tabs::-webkit-scrollbar{display:none}
+  .gc-tab{padding:7px 12px}
+  /* list as cards */
+  .gc-list-card{padding:2px 10px!important;overflow:visible!important}
+  .gc-list{min-width:0!important;display:block}
+  .gc-list thead{display:none}
+  .gc-list tbody{display:block}
+  .gc-list tr{display:grid;grid-template-columns:52px minmax(0,1fr) 40px;grid-template-areas:"t n m" "t s m";column-gap:10px;row-gap:4px;padding:10px 0;border-bottom:1px solid var(--line);align-items:center}
+  .gc-list tr:last-child{border-bottom:0}
+  .gc-list tr:hover td{background:none}
+  .gc-list td{display:block;padding:0;border:0}
+  .gc-list .gc-c-thumb{grid-area:t;align-self:start}
+  .gc-list .gc-thumb{width:52px;height:68px}
+  .gc-list .gc-c-name{grid-area:n;min-width:0}
+  .gc-list .gc-c-name b{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;font-size:14px;line-height:1.3}
+  .gc-list .gc-c-src{display:none}
+  .gc-list .gc-c-st{grid-area:s;display:flex;gap:6px;align-items:center;flex-wrap:wrap}
+  .gc-list .gc-c-upd{display:none}
+  .gc-list .gc-c-menu{grid-area:m;align-self:center}
+  .gc-list .gc-c-menu>.gc-btn{width:38px;height:38px;justify-content:center;padding:0}
+  .gc-pager{justify-content:center;padding:6px 0 4px}
+  .gc-pager .gc-btn{min-width:44px;justify-content:center}
+  /* card header: one compact row + title + steps */
+  .gc-head:has(.gc-h-back){display:grid;grid-template-columns:auto 1fr auto;grid-template-areas:"b n x" "t t t" "s s s";gap:8px;padding:8px 12px}
+  .gc-h-back{grid-area:b}.gc-h-nav{grid-area:n;justify-self:center}.gc-h-close{grid-area:x}
+  .gc-h-back .gc-lbl{display:none}
+  .gc-h-nav .gc-btn{width:44px;justify-content:center;font-size:18px;padding:0}
+  .gc-h-title{grid-area:t;margin:0!important;font-size:16px!important;min-width:0}
+  .gc-h-name{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .gc-head .gc-steps{grid-area:s;flex-wrap:nowrap;gap:6px;justify-content:space-between}
+  .gc-head .gc-sep{flex:1;width:auto;min-width:8px}
+  .gc-head .gc-step{font-size:12.5px;padding:4px 0}
+  .gc-head .gc-step:not(.on) .gc-step-l{display:none}
+  /* bottom bar */
+  #gcBar{padding-bottom:env(safe-area-inset-bottom)}
+  .gc-bar-in{gap:6px!important;padding:8px 10px!important;flex-wrap:nowrap!important}
+  .gc-bar-in .gc-btn{white-space:nowrap;min-height:44px;font-size:14px}
+  .gc-bar-in .gc-lbl-wide,.gc-bar-in .gc-why{display:none}
+  .gc-bar-in .sp{display:none}
+  .gc-bar-in .gc-btn{flex:1 1 auto;justify-content:center}
+  .gc-bar-in .gc-btn.green{flex:1.4 1 auto}
+  /* photos: 3 in a row */
+  .gc-photos{grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}
+  /* modals: bottom sheet */
+  .gc-modal{place-items:end stretch;padding:0}
+  .gc-modal-box{width:100%!important;max-height:92vh;border-radius:18px 18px 0 0;padding:16px 14px calc(16px + env(safe-area-inset-bottom))}
+  .gc-modal-box .gc-row{flex-wrap:wrap}
+  .gc-modal-box .gc-row[style*="flex-end"]>.gc-btn{flex:1 1 auto;justify-content:center;min-height:46px}
+  #gcToast{left:10px!important;right:10px!important;bottom:calc(76px + env(safe-area-inset-bottom))!important}
+  .gc-attrs,.gc-grid,.gc-pv,.gc-flip-grid{grid-template-columns:1fr!important}
+  .gc-opts{grid-template-columns:1fr;gap:0 0}.gc-opts div:nth-child(odd){margin-top:6px}
+}
 `;document.head.appendChild(st);
 }
 
@@ -133,16 +203,16 @@ function renderHead(){
   if(S.view==='list'){
     const flip=S.section==='flip';
     h.innerHTML=`<div class="gc-title">${flip?'📚 Kaspi → Flip':'📋 Копирование карточек с МП'}</div>
-      ${flip?`<button class="gc-btn" data-act="flip-reload">↻ Обновить</button><button class="gc-btn green" data-act="flip-manual">＋ Черновик вручную</button>`:`<input class="gc-in" id="gcSearch" placeholder="Поиск: название, SKU, артикул WB" style="max-width:280px" value="${esc(S.q)}"><button class="gc-btn" data-act="reload">↻ Обновить</button><button class="gc-btn" data-act="settings" title="Настройки раздела">⚙ Настройки</button><button class="gc-btn" data-act="bulk-desc" title="Переписать описания всех карточек через ИИ">✨ Описания ИИ</button><button class="gc-btn green" data-act="add">＋ Добавить карточки</button>`}
+      ${flip?`<button class="gc-btn" data-act="flip-reload">↻ Обновить</button><button class="gc-btn green" data-act="flip-manual">＋ Черновик вручную</button>`:`<input class="gc-in gc-search" id="gcSearch" placeholder="Поиск: название, SKU, артикул WB" style="max-width:280px" value="${esc(S.q)}"><div class="gc-tools"><button class="gc-btn" data-act="reload">↻ Обновить</button><button class="gc-btn" data-act="settings" title="Настройки раздела">⚙ Настройки</button><button class="gc-btn" data-act="bulk-desc" title="Переписать описания всех карточек через ИИ">✨ Описания ИИ</button></div><button class="gc-btn green gc-addfab" data-act="add">＋ Добавить карточки</button>`}
       ${STANDALONE?'':'<button class="gc-btn" data-act="close">✕ Закрыть</button>'}`;
   }else{
     const c=S.card||{};
     const nv=navPos();
-    h.innerHTML=`<button class="gc-btn" data-act="back-list">← К списку</button>
-      ${nv?`<div class="gc-row" style="gap:4px;flex-wrap:nowrap"><button class="gc-btn" data-act="nav" data-dir="-1" ${nv.i<=0||S.busy?'disabled':''} title="Предыдущая карточка (Alt + ←)">‹</button><span style="font-size:13px;color:var(--muted);white-space:nowrap">${nv.i+1} / ${nv.n}</span><button class="gc-btn" data-act="nav" data-dir="1" ${nv.i>=nv.n-1||S.busy?'disabled':''} title="Следующая карточка (Alt + →)">›</button></div>`:''}
-      <div class="gc-title" style="font-size:18px">${esc(c.title||'Карточка')} ${c.status?pill(c.status):''}</div>
-      <div class="gc-steps">${[1,2,3].map((n,i)=>`${i?'<span class="gc-sep"></span>':''}<button class="gc-step ${S.step===n?'on':S.step>n?'done':''}" data-act="step" data-step="${n}"><b>${n}</b>${['Источник','Данные карточки','Предпросмотр'][i]}</button>`).join('')}</div>
-      <button class="gc-btn" data-act="close">✕</button>`;
+    h.innerHTML=`<button class="gc-btn gc-h-back" data-act="back-list">← <span class="gc-lbl">К списку</span></button>
+      ${nv?`<div class="gc-row gc-h-nav" style="gap:4px;flex-wrap:nowrap"><button class="gc-btn" data-act="nav" data-dir="-1" ${nv.i<=0||S.busy?'disabled':''} title="Предыдущая карточка (Alt + ←)">‹</button><span style="font-size:13px;color:var(--muted);white-space:nowrap">${nv.i+1} / ${nv.n}</span><button class="gc-btn" data-act="nav" data-dir="1" ${nv.i>=nv.n-1||S.busy?'disabled':''} title="Следующая карточка (Alt + →)">›</button></div>`:''}
+      <div class="gc-title gc-h-title" style="font-size:18px"><span class="gc-h-name">${esc(c.title||'Карточка')}</span> ${c.status?pill(c.status):''}</div>
+      <div class="gc-steps">${[1,2,3].map((n,i)=>`${i?'<span class="gc-sep"></span>':''}<button class="gc-step ${S.step===n?'on':S.step>n?'done':''}" data-act="step" data-step="${n}"><b>${n}</b><span class="gc-step-l">${['Источник','Данные карточки','Предпросмотр'][i]}</span></button>`).join('')}</div>
+      <button class="gc-btn gc-h-close" data-act="close">✕</button>`;
   }
 }
 
@@ -160,13 +230,13 @@ function renderBar(){
   if(!S.open||S.view!=='card'||!S.card){bar.style.display='none';return}
   bar.style.display='flex';
   const ready=canNext();
-  const save=`<button class="gc-btn" data-act="save" ${S.busy?'disabled':''}>${S.busy==='save'?'<span class="gc-spin"></span>':'💾'} Сохранить черновик</button>`;
-  const back=`<button class="gc-btn" data-act="prev" ${S.step===1?'disabled':''}>← Назад</button>`;
+  const save=`<button class="gc-btn" data-act="save" ${S.busy?'disabled':''}>${S.busy==='save'?'<span class="gc-spin"></span>':'💾'} <span class="gc-lbl">Сохранить</span><span class="gc-lbl-wide"> черновик</span></button>`;
+  const back=`<button class="gc-btn" data-act="prev" ${S.step===1?'disabled':''}>← <span class="gc-lbl">Назад</span></button>`;
   let next='';
   if(S.step<3)next=`<button class="gc-btn green" data-act="next" ${S.step===2&&!ready.ok?`disabled title="${esc(ready.why)}"`:''}>Далее →</button>`;
   else if(S.card.status==='draft'||S.card.status==='error'){const over=S.card.images.length-MAX_PHOTOS;if(over>0)next=`<span style="font-size:12px;color:var(--red)">Удалите лишние фото: ${over}</span> `;next+=`<button class="gc-btn green" data-act="publish" ${S.busy||!ready.ok||over>0?'disabled':''}>${S.busy==='publish'?'<span class="gc-spin"></span>':'🚀'} Опубликовать в Kaspi</button>`;}
   else if(S.card.status==='review')next=`<button class="gc-btn" data-act="check" ${S.busy?'disabled':''}>${S.busy==='check'?'<span class="gc-spin"></span>':'↻'} Проверить статус</button>`;
-  bar.innerHTML=`<div class="gc-bar-in">${back}${S.step===2&&!ready.ok?`<span style="font-size:12px;color:var(--red)">${esc(ready.why)}</span>`:''}<span class="sp"></span>${save}${next}</div>`;
+  bar.innerHTML=`<div class="gc-bar-in">${back}${S.step===2&&!ready.ok?`<span class="gc-why" style="font-size:12px;color:var(--red)">${esc(ready.why)}</span>`:''}<span class="sp"></span>${save}${next}</div>`;
 }
 
 // ---------- list ----------
@@ -178,18 +248,18 @@ function listHtml(){
   if(!L)return sections+tabs+'<div class="gc-card gc-empty"><span class="gc-spin"></span> Загрузка…</div>';
   if(!L.items.length)return sections+tabs+`<div class="gc-card gc-empty">${S.tab==='all'&&!S.q?'Карточек пока нет. Нажмите «Добавить карточку» и вставьте ссылку на товар Wildberries.':'Нет карточек в этом фильтре.'}</div>`;
   const rows=L.items.map(c=>`<tr>
-    <td>${c.preview?`<img class="gc-thumb" src="${esc(c.preview)}" loading="lazy" alt="">`:'<div class="gc-thumb"></div>'}</td>
-    <td><a class="gc-link" href="/cards/${esc(c.id)}?step=2" data-act="open" data-id="${esc(c.id)}"><b>${esc(c.title||'Без названия')}</b></a><div style="font-size:12px;color:var(--muted)">${esc(c.sku||'')}${c.priceRowAddedAt?' · в прайсе':''}</div>${c.status==='error'&&c.kaspiError?`<div style="font-size:12px;color:var(--red)">${esc(c.kaspiError.slice(0,140))}</div>`:''}</td>
-    <td><span class="gc-pill wb">WB</span> ${c.sourceUrl?`<a class="gc-link" href="${esc(c.sourceUrl)}" target="_blank" rel="noopener" title="Открыть на Wildberries">${esc(c.sourceId)} ↗</a>`:esc(c.sourceId||'—')}</td>
-    <td>${pill(c.status)}</td>
-    <td style="white-space:nowrap">${esc(fmt(c.updatedAt))}</td>
-    <td class="gc-menu"><button class="gc-btn sm" data-act="menu" data-id="${esc(c.id)}">⋮</button>${S.menu===c.id?`<div class="gc-menu-list">
+    <td class="gc-c-thumb">${c.preview?`<img class="gc-thumb" src="${esc(c.preview)}" loading="lazy" alt="">`:'<div class="gc-thumb"></div>'}</td>
+    <td class="gc-c-name"><a class="gc-link" href="/cards/${esc(c.id)}?step=2" data-act="open" data-id="${esc(c.id)}"><b>${esc(c.title||'Без названия')}</b></a><div style="font-size:12px;color:var(--muted)">${esc(c.sku||'')}${c.priceRowAddedAt?' · в прайсе':''}</div>${c.status==='error'&&c.kaspiError?`<div style="font-size:12px;color:var(--red)">${esc(c.kaspiError.slice(0,140))}</div>`:''}</td>
+    <td class="gc-c-src"><span class="gc-pill wb">WB</span> ${c.sourceUrl?`<a class="gc-link" href="${esc(c.sourceUrl)}" target="_blank" rel="noopener" title="Открыть на Wildberries">${esc(c.sourceId)} ↗</a>`:esc(c.sourceId||'—')}</td>
+    <td class="gc-c-st">${pill(c.status)}</td>
+    <td class="gc-c-upd" style="white-space:nowrap">${esc(fmt(c.updatedAt))}</td>
+    <td class="gc-menu gc-c-menu"><button class="gc-btn sm" data-act="menu" data-id="${esc(c.id)}">⋮</button>${S.menu===c.id?`<div class="gc-menu-list">
       <button data-act="open" data-id="${esc(c.id)}">✏️ Редактировать</button>
       <button data-act="check-row" data-id="${esc(c.id)}">↻ Проверить статус</button>
       <button data-act="dup" data-id="${esc(c.id)}">⧉ Дублировать</button>
       <button data-act="del" data-id="${esc(c.id)}" style="color:var(--red)">🗑 Удалить</button></div>`:''}</td></tr>`).join('');
   const pager=L.pages>1?`<div class="gc-pager">Стр. ${L.page} из ${L.pages} <button class="gc-btn sm" data-act="page" data-page="${L.page-1}" ${L.page<=1?'disabled':''}>←</button><button class="gc-btn sm" data-act="page" data-page="${L.page+1}" ${L.page>=L.pages?'disabled':''}>→</button></div>`:'';
-  return sections+tabs+`<div class="gc-card" style="padding:6px 10px;overflow-x:auto"><table class="gc-table" style="min-width:680px"><thead><tr><th style="width:56px">Превью</th><th>Название</th><th>Источник</th><th>Статус</th><th>Обновлён</th><th style="width:50px"></th></tr></thead><tbody>${rows}</tbody></table>${pager}</div>`;
+  return sections+tabs+`<div class="gc-card gc-list-card" style="padding:6px 10px;overflow-x:auto"><table class="gc-table gc-list"><thead><tr><th style="width:56px">Превью</th><th>Название</th><th>Источник</th><th>Статус</th><th>Обновлён</th><th style="width:50px"></th></tr></thead><tbody>${rows}</tbody></table>${pager}</div>`;
 }
 
 function flipSectionTabs(){return `<div class="gc-tabs"><button class="gc-tab ${S.section==='kaspi'?'on':''}" data-act="flip-section" data-section="kaspi">WB → Kaspi</button><button class="gc-tab ${S.section==='flip'?'on':''}" data-act="flip-section" data-section="flip">Kaspi → Flip</button></div>`}

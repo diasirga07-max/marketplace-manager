@@ -382,7 +382,7 @@ function createService({ store, wb, kaspi, ai, images, price, design, isbn: isbn
 
   // A draft without an article, or with a broken one (WBBOOK234534576 from an nmId-style price row).
   function needsSku(c) {
-    if (c.status === 'published' || c.status === 'pending') return false;
+    if (c.status === 'published' || c.status === 'review') return false;
     return !String(c.sku || '').trim() || /^WB(?:BOOK)?\d{6,}$/i.test(c.sku);
   }
   function isBookCard(c) {

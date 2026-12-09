@@ -4,6 +4,8 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Копирование карточек · GRANTS BOOK</title>
+<meta name="apple-mobile-web-app-capable" content="yes"><meta name="mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-title" content="GB Карточки"><meta name="theme-color" content="#ffffff">
+<link rel="apple-touch-icon" href="/gb-icon-180.png"><link rel="manifest" href="/manifest.webmanifest">
 <script>(function(){var r=document.documentElement;try{var m=localStorage.getItem('gb_theme_mode');m=m==='light'||m==='dark'?m:'system';var d=m==='dark'||(m==='system'&&window.matchMedia&&matchMedia('(prefers-color-scheme: dark)').matches);r.setAttribute('data-gb-theme',d?'dark':'light')}catch(e){r.setAttribute('data-gb-theme','light')}})();</script>
 <link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800;900&display=swap">
@@ -15,12 +17,13 @@ html[data-gb-theme=dark] .gbc-top{background:#1c1c1e;border-color:#2c2c2e}
 .gbc-logo{width:34px;height:34px;border-radius:10px;display:grid;place-items:center;color:#fff;font-weight:800;font-size:13px;background:linear-gradient(145deg,#FF5A4F,#E21B2D 55%,#B5121F)}
 .gbc-top b{font-size:15px}.gbc-top a{margin-left:auto;color:inherit;text-decoration:none;font-weight:700;font-size:13px;border:1px solid #e4e7ec;border-radius:10px;padding:7px 12px}
 html[data-gb-theme=dark] .gbc-top a{border-color:#2c2c2e}
+@media(max-width:600px){.gbc-top{height:52px;padding:0 12px;gap:10px}.gbc-logo{width:30px;height:30px;font-size:12px;border-radius:9px}.gbc-top a{padding:8px 11px}.gbc-top a .l{display:none}}
 </style>
 <script src="/gb-api-guard.js?v=20261129-1"></script>
 </head>
-<body>
-<header class="gbc-top"><div class="gbc-logo">GB</div><b>GRANTS BOOK</b><a href="/">← Control Center</a></header>
+<body class="gbc-page">
+<header class="gbc-top"><div class="gbc-logo">GB</div><b>GRANTS BOOK</b><a href="/">← <span class="l">Control Center</span></a></header>
 <script>window.GB_CARDS_STANDALONE=true;</script>
-<script src="/gb-cards.js?v=20261209-2"></script>
+<script src="/gb-cards.js?v=20261209-3"></script>
 </body>
 </html>

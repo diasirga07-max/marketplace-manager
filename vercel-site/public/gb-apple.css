@@ -638,6 +638,29 @@ html.gbx header.top .nav .gbx-navsep{display:none}
 }
 html.gbx .gbx-scrim{display:none}
 @media (max-width:760px){html.gbx .gbx-scrim{display:block}}
+/* phone details: iOS does not zoom into 16 px fields; wide tables scroll sideways by finger */
+@media (max-width:760px){
+  html.gbx :is(input,select,textarea){font-size:16px!important}
+  html.gbx :is(main .table,.nwotablebox,.whtablebox,.gaTableBox,.gd-tw,.gf-tw){overflow-x:auto!important;-webkit-overflow-scrolling:touch;overscroll-behavior-x:contain}
+  html.gbx main table th,html.gbx main table td,html.gbx :is(.gaTable,.nwotable,.whtable,.gd-table,.gf-table,.gq-table) :is(th,td){padding:8px 9px}
+  html.gbx :is(button,.btn){touch-action:manipulation}
+  html.gbx main.main{padding-bottom:calc(80px + env(safe-area-inset-bottom))}
+}
+/* iPhone mini / SE (≤ 400 px) */
+@media (max-width:400px){
+  html.gbx main.main{padding:14px 10px calc(80px + env(safe-area-inset-bottom))}
+  html.gbx main h1{font-size:22px}
+  html.gbx main .lead{font-size:13px;margin-bottom:12px}
+  html.gbx main .cards{gap:8px}
+  html.gbx main .card{padding:12px 12px 10px;border-radius:16px}
+  html.gbx main .big{font-size:19px}
+  html.gbx main .box{padding:12px;border-radius:16px}
+  html.gbx main table{font-size:13px}
+  html.gbx :is(.pdt,.gaTitle,.nwotitle,.wht,.chtitle,.gc-title,.gcal-title,.gq-title,.gd-title,.gf-title,.gbpe-title){font-size:18px!important}
+  html.gbx :is(.pdh,.gaHead,.nwoh,.whh,.chhead,.gc-head,.gcal-head,.gq-head,.gd-head,.gf-head,.gbpe-top,.gbpe-toolbar){padding-left:10px!important;padding-right:10px!important}
+  html.gbx :is(.pdbody,.gaBody,.nwobody,.whbody,.gc-body,.gq-body,.gd-body,.gf-body){padding:12px 10px 50px}
+  html.gbx :is(.pdkv,.nwokv,.whkv){font-size:19px}
+}
 html.gbx header.top .nav .gbx-drawer-theme{display:none}
 
 /* ───────────────────────── 15. Print ───────────────────────── */
