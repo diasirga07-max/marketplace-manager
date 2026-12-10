@@ -7,6 +7,8 @@ const { timed } = require('./steps');
 const mapping = require('./mapping');
 const cr = require('./copyright');
 const DEFAULT_TEMPLATE = require('./design-template');
+// The earlier template with kz/ru captions — replaced by the book photo prompt (2026-12-11).
+const LEGACY_TEMPLATE = /^\s*Ты\s*—\s*профессиональный дизайнер карточек товаров/;
 const isbnDefault = require('./isbn');
 
 const STATUSES = ['draft', 'review', 'published', 'error'];
@@ -220,7 +222,7 @@ function createService({ store, wb, kaspi, ai, images, price, design, isbn: isbn
       copyrightText: String((v && v.copyrightText) || cr.DEFAULT_TEXT),
       copyrightImage: String((v && v.copyrightImage) || ''),
       previousTexts: Array.isArray(v && v.previousTexts) ? v.previousTexts : [],
-      designTemplate: String((v && v.designTemplate) || DEFAULT_TEMPLATE),
+      designTemplate: (v && v.designTemplate && !LEGACY_TEMPLATE.test(v.designTemplate)) ? String(v.designTemplate) : DEFAULT_TEMPLATE,
     };
   }
 
@@ -680,8 +682,9 @@ function createService({ store, wb, kaspi, ai, images, price, design, isbn: isbn
     let plan = null;
     let imagePrompt;
     if (kind === 'template') {
-      plan = await timed('Дизайн: план текста (Agnes AI)', () => design.planDesign(ai, req, { template: st.designTemplate, card, index, total, style: style || card.designStyle || null }), { budget: 28000 });
-      imagePrompt = design.templatePrompt(plan);
+      // Book photo without captions: the AI only writes the background idea for this book.
+      const bgPlan = await timed('Дизайн: фон под книгу (Agnes AI)', () => design.planBackground(ai, req, { template: st.designTemplate, card }), { budget: 28000 });
+      imagePrompt = design.bookPrompt(bgPlan);
     } else {
       imagePrompt = kind === 'white' ? design.whitePrompt() : design.customPrompt(prompt);
     }
