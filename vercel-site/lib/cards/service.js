@@ -8,7 +8,7 @@ const mapping = require('./mapping');
 const cr = require('./copyright');
 const DEFAULT_TEMPLATE = require('./design-template');
 // The earlier template with kz/ru captions — replaced by the book photo prompt (2026-12-11).
-const LEGACY_TEMPLATE = /^\s*Ты\s*—\s*профессиональный дизайнер карточек товаров/;
+const LEGACY_TEMPLATE = /^\s*(Ты\s*—\s*профессиональный дизайнер карточек товаров|Создай премиальную продающую фотографию книги для Kaspi)/;
 const isbnDefault = require('./isbn');
 
 const STATUSES = ['draft', 'review', 'published', 'error'];
@@ -685,9 +685,10 @@ function createService({ store, wb, kaspi, ai, images, price, design, isbn: isbn
     let plan = null;
     let imagePrompt;
     if (kind === 'template') {
-      // Book photo without captions: the AI only writes the background idea for this book.
-      const bgPlan = await timed('Дизайн: фон под книгу (Agnes AI)', () => design.planBackground(ai, req, { template: st.designTemplate, card }), { budget: 28000 });
-      imagePrompt = design.bookPrompt(bgPlan);
+      // Book card: Agnes writes the background idea + short kz/ru captions; Agnes draws the book on the
+      // background with free bands top and bottom; the captions are drawn by code (exact spelling).
+      plan = await timed('Дизайн: фон и надписи (Agnes AI)', () => design.planDesign(ai, req, { template: st.designTemplate, card, index, total, style: style || card.designStyle || null }), { budget: 28000 });
+      imagePrompt = design.bookCardPrompt(plan);
     } else {
       imagePrompt = kind === 'white' ? design.whitePrompt() : design.customPrompt(prompt);
     }
