@@ -36,10 +36,32 @@ function stripBlock(description, texts) {
   return d.replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
 }
 
+// Kaspi descriptions: at most 250 words in total (description + the copyright block).
+const MAX_WORDS = 250;
+
+function countWords(text) {
+  return (String(text || '').match(/[^\s]+/g) || []).length;
+}
+
+// Cuts a text to `max` words, preferably at the end of a sentence; keeps paragraphs.
+function limitWords(text, max = MAX_WORDS) {
+  const s = String(text || '').trim();
+  if (countWords(s) <= max) return s;
+  const re = /[^\s]+/g;
+  let m; let n = 0; let end = 0;
+  while ((m = re.exec(s)) && n < max) { n += 1; end = m.index + m[0].length; }
+  let cut = s.slice(0, end);
+  const lastStop = Math.max(cut.lastIndexOf('. '), cut.lastIndexOf('! '), cut.lastIndexOf('? '), cut.lastIndexOf('.\n'), cut.lastIndexOf('!\n'), cut.lastIndexOf('?\n'));
+  if (lastStop > cut.length * 0.6) cut = cut.slice(0, lastStop + 1);
+  else if (/[.!?…]$/.test(cut)) cut = cut.trim();
+  else cut = `${cut.replace(/[,;:—–-]+$/, '').trim()}…`;
+  return cut.trim();
+}
+
 function applyBlock(description, settings) {
   const text = String((settings && settings.copyrightText) || DEFAULT_TEXT).trim();
   const known = [text, DEFAULT_TEXT, ...((settings && settings.previousTexts) || [])];
-  const body = stripBlock(description, known);
+  const body = limitWords(stripBlock(description, known), Math.max(20, MAX_WORDS - countWords(text)));
   return body ? `${body}\n\n${text}` : text;
 }
 
@@ -54,4 +76,5 @@ function productPhotos(images, settings) {
   return (Array.isArray(images) ? images : []).filter((u) => u && u !== sheet && !String(u).includes('/cards-copyright.jpg'));
 }
 
-module.exports = { DEFAULT_IMAGE_PATH, DEFAULT_TEXT, MAX_PHOTOS, applyBlock, productPhotos, sheetUrl, stripBlock };
+module.exports = {
+  MAX_WORDS, countWords, limitWords, DEFAULT_IMAGE_PATH, DEFAULT_TEXT, MAX_PHOTOS, applyBlock, productPhotos, sheetUrl, stripBlock };

@@ -841,6 +841,9 @@ function step1Html(){
     ${w.options&&w.options.length?`<div class="gc-card"><div class="gc-h">Характеристики WB</div><div class="gc-opts">${w.options.map(o=>`<div>${esc(o.name)}</div><div>${esc(o.value)}</div>`).join('')}</div></div>`:''}`;
 }
 
+// Kaspi: description at most 250 words (with the copyright block); the server cuts the extra on save.
+function wordCount(t){return (String(t||'').match(/[^\s]+/g)||[]).length}
+function descWords(t){const n=wordCount(t);return `(${n}/250 слов${n>250?' — лишнее обрежется при сохранении':''})`}
 function isbnBadge(src){return src==='wb'?'<span class="gc-src wb" title="Из характеристик Wildberries">WB</span>':src==='search'?'<span class="gc-src ai" style="background:#175cd3" title="Найден поиском по названию">ПОИСК</span>':src==='generated'?'<span class="gc-src ai" style="background:#b54708" title="Сгенерирован автоматически">СГЕНЕРИРОВАН</span>':''}
 function isbnHint(src){return src==='wb'?'Взят из характеристик WB.':src==='search'?'На WB не было — найден поиском по названию и автору.':src==='generated'?'Не найден — сгенерирован (978-601-…, контрольная цифра посчитана). Проверьте.':'13 цифр, контрольная цифра проверяется перед публикацией.'}
 function isbnOk(v){const d=String(v||'').replace(/[^\dX]/gi,'');if(!d)return true;if(!/^97[89]\d{10}$/.test(d))return false;let s=0;for(let i=0;i<12;i++)s+=Number(d[i])*(i%2?3:1);const r=10-s%10;return (r===10?0:r)===Number(d[12])}
@@ -863,7 +866,7 @@ function step2Html(){
     ${c.isbn||/^WBBOOK/i.test(c.sku||'')?`<div class="gc-f"><label>ISBN ${isbnBadge(c.isbnSource)}</label><input class="gc-in${cls('isbn')}" data-f="isbn" value="${esc(c.isbn||'')}" inputmode="numeric" placeholder="978601…"><div class="hint">${esc(isbnHint(c.isbnSource))}</div></div>`:''}
     <div class="gc-f" style="grid-column:1/-1"><label>Название товара <span style="font-weight:500">(${esc((c.title||'').length)}/200)</span></label><div class="gc-row" style="flex-wrap:nowrap"><input class="gc-in${cls('title')}" data-f="title" value="${esc(c.title)}"><button class="gc-btn violet" data-act="ai-title" ${S.busy?'disabled':''}>${S.busy==='ai-title'?'<span class="gc-spin"></span>':'✨'} Дополнить AI</button></div></div>
     <div class="gc-f"><label>Бренд</label><input class="gc-in" data-f="brand" value="${esc(c.brand)}"><div class="hint">Если не указан — будет передан как NoName.</div></div>
-    <div class="gc-f" style="grid-column:1/-1"><div class="gc-row"><label style="margin-right:auto;font-size:12px;font-weight:700;color:var(--muted)">Описание</label><button class="gc-btn violet sm" data-act="ai-desc" ${S.busy?'disabled':''}>${S.busy==='ai-desc'?'<span class="gc-spin"></span>':'✨'} Дополнить AI</button></div><textarea class="gc-ta" data-f="description">${esc(c.description)}</textarea></div>
+    <div class="gc-f" style="grid-column:1/-1"><div class="gc-row"><label style="margin-right:auto;font-size:12px;font-weight:700;color:var(--muted)">Описание <span id="gcDescWords" style="font-weight:600">${descWords(c.description)}</span></label><button class="gc-btn violet sm" data-act="ai-desc" ${S.busy?'disabled':''}>${S.busy==='ai-desc'?'<span class="gc-spin"></span>':'✨'} Дополнить AI</button></div><textarea class="gc-ta" data-f="description">${esc(c.description)}</textarea></div>
   </div></div>
 ${photosHtml(c,cls)}
   <div class="gc-card"><div class="gc-row" style="margin-bottom:10px"><div class="gc-h" style="margin:0;margin-right:auto">Категория Kaspi и атрибуты</div>${c.categoryCode?`<button class="gc-btn violet sm" data-act="autofill" ${S.busy?'disabled':''} title="Сначала перенос с WB, затем AI заполняет только пустые поля">${S.busy==='autofill'?'<span class="gc-spin"></span>':'✨'} Заполнить пустые (WB → AI)</button>`:''}</div>
@@ -1354,6 +1357,7 @@ function onInput(e){
   if(t.id==='gcCat'){showCatList(t.value);return}
   if(!S.card)return;
   if(t.dataset.f){const f=t.dataset.f;S.card[f]=f==='price'?(t.value===''?null:Number(t.value)):f==='sku'?t.value.toUpperCase():f==='isbn'?t.value.toUpperCase().replace(/[^\dX]/g,'').slice(0,13):t.value;
+    if(f==='description'){const w=document.getElementById('gcDescWords');if(w){w.textContent=descWords(t.value);w.style.color=wordCount(t.value)>250?'var(--red)':''}}
     if(f==='isbn'){const a=(S.attrs||[]).find(x=>/isbn/i.test(x.code)||/isbn/i.test(x.title||''));if(a){const at=S.card.attributes||(S.card.attributes={});if(S.card.isbn)at[a.code]=a.multiValued?[S.card.isbn]:S.card.isbn;else delete at[a.code];markManual(a.code)}}
     t.classList.toggle('gc-miss',(f==='price'&&!(Number(t.value)>0))||((f==='title'||f==='sku')&&!t.value.trim())||(f==='isbn'&&!isbnOk(t.value)));renderBar();return}
   if(t.dataset.attr&&t.tagName==='INPUT'){setAttr(t);t.classList.toggle('gc-miss',t.closest('.gc-f').querySelector('label').textContent.includes('*')&&!t.value.trim());renderBar()}

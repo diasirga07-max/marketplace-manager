@@ -484,7 +484,7 @@ function createService({ store, wb, kaspi, ai, images, price, design, isbn: isbn
     if ('title' in out) out.title = String(out.title || '').slice(0, 300);
     if ('brand' in out) out.brand = String(out.brand || '').trim();
     if ('price' in out) out.price = out.price === '' || out.price == null ? null : Math.round(Number(out.price)) || null;
-    if ('description' in out) out.description = String(out.description || '');
+    if ('description' in out) out.description = cr.limitWords(String(out.description || ''), cr.MAX_WORDS);
     if ('images' in out) out.images = (Array.isArray(out.images) ? out.images : []).map(String).filter(Boolean).slice(0, MAX_DRAFT_IMAGES);
     if ('isbn' in out) out.isbn = String(out.isbn || '').toUpperCase().replace(/[^\dX]/g, '').slice(0, 13);
     if ('attributes' in out) out.attributes = out.attributes && typeof out.attributes === 'object' ? out.attributes : {};
@@ -729,10 +729,44 @@ function createService({ store, wb, kaspi, ai, images, price, design, isbn: isbn
 
   // ---------- validation & payload ----------
   // sheet: URL of the copyright sheet — always the last image.
-  function payload(card, imageUrls, sheet, settingsValue) {
+  // Values in the form Kaspi accepts: right type (number / boolean / string / list), one value for a
+  // single-valued field, every text at most 255 characters («превышает допустимую длину 256 символов»).
+  const MAX_ATTR_LEN = 255;
+  function cutText(v) {
+    const t = String(v == null ? '' : v).replace(/\s+/g, ' ').trim();
+    if (t.length <= MAX_ATTR_LEN) return t;
+    const cut = t.slice(0, MAX_ATTR_LEN - 1);
+    const sp = cut.lastIndexOf(' ');
+    return `${(sp > 180 ? cut.slice(0, sp) : cut).replace(/[,;:—–-]+$/, '').trim()}…`;
+  }
+  function fitAttribute(value, meta) {
+    const type = String((meta && meta.type) || 'string').toLowerCase();
+    const list = (Array.isArray(value) ? value : [value]).filter((x) => x != null && String(x).trim() !== '');
+    if (!list.length) return undefined;
+    if (['number', 'integer', 'double', 'float', 'long'].includes(type)) {
+      const nums = list.map((x) => (typeof x === 'number' ? x : Number(String(x).replace(',', '.').match(/-?\d+(?:\.\d+)?/)?.[0]))).filter((x) => Number.isFinite(x))
+        .map((x) => (type === 'integer' || type === 'long' ? Math.round(x) : x));
+      if (!nums.length) return undefined;
+      return meta && meta.multiValued ? nums : nums[0];
+    }
+    if (type === 'boolean') {
+      const b = list[0];
+      if (typeof b === 'boolean') return b;
+      return /^(true|да|yes|1|есть|иә)$/i.test(String(b).trim());
+    }
+    const texts = list.map(cutText).filter(Boolean);
+    if (!texts.length) return undefined;
+    if (meta && meta.multiValued) return texts;
+    if (meta && meta.dictionary) return texts[0];
+    return texts.length > 1 ? cutText(texts.join(', ')) : texts[0];
+  }
+
+  function payload(card, imageUrls, sheet, settingsValue, attrMeta = []) {
+    const meta = new Map((attrMeta || []).map((a) => [a.code, a]));
     const attrs = Object.entries(card.attributes || {})
       .filter(([, v]) => v != null && v !== '' && !(Array.isArray(v) && !v.length))
-      .map(([code, value]) => ({ code, value }));
+      .map(([code, value]) => ({ code, value: fitAttribute(value, meta.get(code)) }))
+      .filter((a) => a.value !== undefined);
     return [{
       sku: card.sku,
       title: card.title,
@@ -784,7 +818,7 @@ function createService({ store, wb, kaspi, ai, images, price, design, isbn: isbn
           const Ajv = require('ajv');
           const ajvi = new Ajv({ allErrors: true, strict: false, validateFormats: false });
           const check = ajvi.compile(schema);
-          if (!check(payload(card, null, sheet, st))) {
+          if (!check(payload(card, null, sheet, st, attrs))) {
             (check.errors || []).forEach((e) => errors.push({ field: `schema:${e.instancePath || e.schemaPath}`, message: `Схема Kaspi: ${e.instancePath || '/'} ${e.message}` }));
           }
         }
@@ -792,7 +826,7 @@ function createService({ store, wb, kaspi, ai, images, price, design, isbn: isbn
         console.warn('cards schema', error.message);
       }
     }
-    return { ok: !errors.length, errors, payload: payload(card, null, sheet, st) };
+    return { ok: !errors.length, errors, payload: payload(card, null, sheet, st, attrs), attrs };
   }
 
   // ---------- publish & status ----------
@@ -815,7 +849,7 @@ function createService({ store, wb, kaspi, ai, images, price, design, isbn: isbn
       }));
       return out;
     }, { budget: 25000, detail: (r) => `${r.length} шт., по 5 параллельно` });
-    const body = payload(card, urls, cr.sheetUrl(st, origin), st);
+    const body = payload(card, urls, cr.sheetUrl(st, origin), st, v.attrs || []);
     let res;
     try {
       res = await timed('Kaspi импорт', () => kaspi.importProducts(body), { budget: 25000, detail: (r) => JSON.stringify(r).slice(0, 200) });

@@ -960,3 +960,44 @@ test('Agnes AI: image edit request shape, url result, Cloudflare fallback on a q
     for (const k of ['AGNES_API_KEY', 'AGNES_IMAGE_MODEL', 'CLOUDFLARE_ACCOUNT_ID', 'CLOUDFLARE_API_TOKEN']) { if (k in env) process.env[k] = env[k]; else delete process.env[k]; }
   }
 });
+
+// ---------- Kaspi limits: description words, attribute types and length ----------
+test('description: at most 250 words with the copyright block, cut at a sentence', () => {
+  const sentence = 'Это очень интересная книга для детей и взрослых читателей. ';
+  const long = sentence.repeat(60); // 540 words
+  const out = cr.applyBlock(long, {});
+  assert.ok(cr.countWords(out) <= 250, String(cr.countWords(out)));
+  const body = cr.stripBlock(out, [cr.DEFAULT_TEXT]);
+  assert.match(body, /читателей\.$/, 'ends at a full sentence');
+  assert.equal(cr.limitWords('Коротко.', 250), 'Коротко.');
+});
+
+test('payload: attribute values fitted to Kaspi type, single/multi value and 255 characters', async () => {
+  const { service, deps } = fakes();
+  const { card } = await service.createFromWb({}, { url: '1' });
+  const long = 'Слово '.repeat(80).trim(); // 479 chars
+  await service.save({ id: card.id, patch: { images: card.images.slice(0, 9), price: 6000, categoryCode: 'Master - Encyclopedias', attributes: {
+    'Books*Author': ['Кармен Мола', 'Второй автор'],
+    'Books*Number of pages': '320 стр.',
+    'Books*Annotation': long,
+    'Books*Genre': ['a', 'b'],
+    'Books*Illustrated': 'да',
+  } } });
+  const meta = [
+    { code: 'Books*Author', type: 'string', multiValued: false },
+    { code: 'Books*Number of pages', type: 'integer', multiValued: false },
+    { code: 'Books*Annotation', type: 'string', multiValued: false },
+    { code: 'Books*Genre', type: 'enum', multiValued: true, dictionary: true, values: [{ code: 'a' }, { code: 'b' }] },
+    { code: 'Books*Illustrated', type: 'boolean', multiValued: false },
+  ];
+  deps.kaspi.attributesInfo = async () => ({ attributes: meta, partial: false, stats: {} });
+  deps.kaspi.configured = () => true;
+  deps.kaspi.schema = async () => null;
+  const v = await service.validate({}, { id: card.id, origin: 'https://site' });
+  const attrs = Object.fromEntries(v.payload[0].attributes.map((a) => [a.code, a.value]));
+  assert.equal(attrs['Books*Author'], 'Кармен Мола, Второй автор', 'single-valued string: one text');
+  assert.equal(attrs['Books*Number of pages'], 320, 'number type: number');
+  assert.ok(attrs['Books*Annotation'].length <= 255, String(attrs['Books*Annotation'].length));
+  assert.deepEqual(attrs['Books*Genre'], ['a', 'b']);
+  assert.equal(attrs['Books*Illustrated'], true);
+});
