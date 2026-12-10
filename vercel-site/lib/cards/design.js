@@ -1,9 +1,9 @@
 'use strict';
 
 // «✨ Дизайн по шаблону» / «Белый фон» / «Свой запрос» for one card photo.
-//   1) text AI (the same provider as «Дополнить AI» — Gemini) → JSON plan: image_prompt + kz/ru texts + style;
+//   1) text AI → JSON plan: image_prompt + kz/ru texts + style (Agnes AI agnes-3.0-flash; Gemini only without AGNES_API_KEY);
 //   2) image model → background/product image from the source photo:
-//      Agnes AI (AGNES_API_KEY, agnes-image-2.5-flash) first, Cloudflare Workers AI as the fallback;
+//      Agnes AI (AGNES_API_KEY, agnes-image-2.5-flash); Cloudflare Workers AI only without AGNES_API_KEY;
 //   3) the texts are drawn by CODE (satori → SVG → resvg → PNG), then layered over the image with sharp.
 // The AI image and the texts are stored separately, so editing a text only re-renders the overlay.
 // The Cloudflare token is used only here, on the server, and is never logged or returned.
@@ -114,8 +114,9 @@ async function agnesImage({ prompt, image, fetchImpl = fetch, timeout = 40000 })
   return Buffer.from(await img.arrayBuffer());
 }
 
-// Which image AI draws: Agnes AI when its key is set, Cloudflare as the fallback
-// (Agnes error that came back quickly, so the request still fits the 60 s limit).
+// Photo design uses only Agnes AI when its key is set: the text plan (agnes-3.0-flash) and the
+// picture (agnes-image-2.5-flash). No Gemini, no Cloudflare fallback. Cloudflare draws only when
+// AGNES_API_KEY is not set at all.
 async function generateImage({ prompt, image, fetchImpl = fetch }) {
   if (agnesConfigured()) {
     const t0 = Date.now();
@@ -124,17 +125,50 @@ async function generateImage({ prompt, image, fetchImpl = fetch }) {
       console.log(`[cards] картинка: Agnes AI ${agnesConfig().model} ${Date.now() - t0}ms`);
       return buf;
     } catch (error) {
-      const canFallback = cfConfigured() && Date.now() - t0 < 15000 && error.code !== 'timeout';
-      console.warn(`[cards] Agnes AI: ${error.message}${canFallback ? ' — рисует Cloudflare' : ''}`);
-      if (!canFallback) throw error;
+      console.warn(`[cards] Agnes AI картинка: ${error.message}`);
+      throw error;
     }
   }
   return cloudflareImage({ prompt, image, fetchImpl });
 }
 
 function imageAiName() {
-  if (agnesConfigured()) return `Agnes AI (${agnesConfig().model})${cfConfigured() ? ' · запасной: Cloudflare Workers AI' : ''}`;
+  if (agnesConfigured()) return `Agnes AI (текст: ${agnesTextModel()}, картинка: ${agnesConfig().model})`;
   return cfConfigured() ? 'Cloudflare Workers AI' : '';
+}
+
+const AGNES_TEXT_DEFAULT = 'agnes-3.0-flash';
+function agnesTextModel() {
+  return String(process.env.AGNES_TEXT_MODEL || '').trim() || AGNES_TEXT_DEFAULT;
+}
+
+// Agnes chat (OpenAI-compatible /v1/chat/completions) for the design plan.
+async function agnesChat(system, user, { maxTokens = 1500, timeout = 25000, fetchImpl = fetch } = {}) {
+  const c = agnesConfig();
+  let r;
+  try {
+    r = await fetchImpl(`${AGNES_BASE}/chat/completions`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${c.key}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ model: agnesTextModel(), messages: [{ role: 'system', content: system }, { role: 'user', content: user }], max_tokens: maxTokens, temperature: 0.6 }),
+      signal: AbortSignal.timeout(timeout),
+    });
+  } catch (error) {
+    if (error && (error.name === 'TimeoutError' || error.name === 'AbortError')) throw new DesignError(`Agnes AI (текст) не ответил за ${Math.round(timeout / 1000)} с — нажмите «Повторить»`, 'timeout', 504);
+    throw new DesignError('Нет связи с Agnes AI', 'network', 502);
+  }
+  const text = await r.text();
+  let json = null;
+  try { json = JSON.parse(text); } catch { json = null; }
+  if (!r.ok) {
+    const msg = (json && json.error && (json.error.message || json.error.code)) || (json && json.message) || text.slice(0, 200);
+    if (r.status === 402 || r.status === 429) throw new DesignError(`Agnes AI (текст): ${r.status === 402 ? 'закончился баланс или квота' : 'слишком много запросов — повторите чуть позже'}`, 'ai_quota', 429);
+    if (r.status === 401 || r.status === 403) throw new DesignError(`Agnes AI отклонил ключ (${r.status}): проверьте AGNES_API_KEY`, 'agnes_auth', 502);
+    throw new DesignError(`Agnes AI (текст) ${r.status}: ${String(msg).slice(0, 200)}`, 'agnes_error', 502);
+  }
+  const content = json && json.choices && json.choices[0] && json.choices[0].message && json.choices[0].message.content;
+  if (!content) throw new DesignError('Agnes AI (текст) вернул пустой ответ — нажмите «Повторить»', 'plan_error', 502);
+  return Array.isArray(content) ? content.map((x) => x.text || '').join('') : String(content);
 }
 
 async function cloudflareImage({ prompt, image, fetchImpl = fetch }) {
@@ -226,7 +260,7 @@ function normalizePlan(raw, fallbackStyle) {
   };
 }
 
-async function planDesign(ai, req, { template, card, index, total, style }) {
+async function planDesign(ai, req, { template, card, index, total, style, fetchImpl = fetch }) {
   const data = {
     title: card.title,
     brand: card.brand,
@@ -243,7 +277,9 @@ async function planDesign(ai, req, { template, card, index, total, style }) {
 - style — общий стиль товара (фон, палитра, шрифт): одинаковый для всех фото одной карточки${style ? '; используй уже выбранный стиль из запроса' : ''}.
 - Используй только факты из данных карточки. Ничего не выдумывай: если факта нет — не пиши его.`;
   const user = `Данные карточки:\n${JSON.stringify(data)}\n\nФото №${index} из ${total}.${style ? `\nВыбранный стиль этой карточки (сохрани его): ${JSON.stringify(style)}` : ''}`;
-  const answer = await ai.chat(req, system, user, { maxTokens: 1500, json: true, timeout: 25000 });
+  const answer = agnesConfigured()
+    ? await agnesChat(system, user, { maxTokens: 1500, timeout: 25000, fetchImpl })
+    : await ai.chat(req, system, user, { maxTokens: 1500, json: true, timeout: 25000 });
   const plan = normalizePlan(ai.extractJson(answer), style);
   if (!plan.image_prompt) throw new DesignError('AI не вернул image_prompt — нажмите «Повторить»', 'plan_error', 502);
   if (!plan.texts.kz_title && !plan.texts.ru_title) throw new DesignError('AI не вернул тексты для карточки — нажмите «Повторить»', 'plan_error', 502);

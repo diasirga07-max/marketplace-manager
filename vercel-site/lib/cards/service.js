@@ -680,7 +680,7 @@ function createService({ store, wb, kaspi, ai, images, price, design, isbn: isbn
     let plan = null;
     let imagePrompt;
     if (kind === 'template') {
-      plan = await timed('Дизайн: план текста (AI)', () => design.planDesign(ai, req, { template: st.designTemplate, card, index, total, style: style || card.designStyle || null }), { budget: 28000 });
+      plan = await timed('Дизайн: план текста (Agnes AI)', () => design.planDesign(ai, req, { template: st.designTemplate, card, index, total, style: style || card.designStyle || null }), { budget: 28000 });
       imagePrompt = design.templatePrompt(plan);
     } else {
       imagePrompt = kind === 'white' ? design.whitePrompt() : design.customPrompt(prompt);
