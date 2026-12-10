@@ -240,6 +240,24 @@ const BOOK_RULES = [
   'Do not add any text, letters, numbers, captions or typography outside the book itself.',
 ].join(' ');
 
+// Book card with captions (user's prompt 2026-12-11 (2)): the book stays the main subject, the premium
+// background is themed, and there are clean bands at the top (Kazakh) and bottom (Russian) for the
+// captions, which are drawn by code so that they never cover the book and have no spelling errors.
+const BOOK_CARD_RULES = [
+  'Create a beautiful, modern, premium product card photo of this book for the Kaspi marketplace, based on the uploaded original image. Square 1:1, photorealistic, highly detailed.',
+  'Strictly preserve the original book: it is forbidden to change the cover design. Keep the original lettering, fonts, illustrations, the title and the author name exactly; do not change the colour, shape, thickness, size or proportions of the book; do not redraw the cover and do not regenerate any text.',
+  'Background: an individual premium background matching the theme of the book, with beautiful decorations, noble textures, volumetric compositions and modern design elements; it must look expensive, aesthetic and professional. Do not choose the background only by the cover colour: use harmonious contrasting colours. Realistic shadows, soft lighting, professional studio photo look.',
+  'Composition: the book is the main subject, large, with natural perspective, occupying about 60-65% of the image height in the middle; balance the book, the background and the decorative elements; do not overload the image.',
+  'Leave a clean, calm band of background of about 18% of the height at the top and about 18% at the bottom for captions; nothing important there and the book must not reach into these bands.',
+  'Remove any watermarks, marketplace interfaces, price tags and stickers that are not printed on the book itself. One book photo, never a collage.',
+  'Do not add any text, letters, numbers or typography outside the book itself.',
+].join(' ');
+
+function bookCardPrompt(plan) {
+  const idea = String((plan && plan.image_prompt) || '').trim();
+  return `${BOOK_CARD_RULES}${idea ? ` Background idea for this book: ${idea}` : ''}`;
+}
+
 function bookPrompt(plan) {
   const idea = String((plan && plan.background) || '').trim();
   return `${BOOK_RULES}${idea ? ` Background idea for this book: ${idea}` : ''}`;
@@ -456,6 +474,6 @@ async function downloadImage(raw, { maxBytes = 12 * 1024 * 1024, fetchImpl = fet
 
 module.exports = {
   DesignError, QUOTA_MESSAGE, SIZE,
-  agnesConfigured, bookPrompt, cfConfigured, compose, planBackground, customPrompt, imageAiName, downloadImage, generateImage, isQuota, planDesign, templatePrompt, toSquareJpeg, whitePrompt,
+  agnesConfigured, bookCardPrompt, bookPrompt, cfConfigured, compose, planBackground, customPrompt, imageAiName, downloadImage, generateImage, isQuota, planDesign, templatePrompt, toSquareJpeg, whitePrompt,
   __test: { agnesImage, assertPublicUrl, layout, normalizePlan, overlayPng, privateIp, shrinkForModel },
 };

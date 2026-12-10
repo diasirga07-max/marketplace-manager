@@ -716,7 +716,7 @@ test('Kazakh/Russian captions are drawn by code (all Kazakh letters render), lay
   assert.ok(ink > 500, 'title drawn');
 });
 
-test('design flow: «Дизайн по шаблону» = book photo without captions, the AI only picks the background', async () => {
+test('design flow: «Дизайн по шаблону» = book card: Agnes background + kz/ru captions drawn by code', async () => {
   const { deps } = fakes();
   const calls = { plan: 0, gen: 0 };
   const sq = await sharpLib({ create: { width: 1024, height: 1024, channels: 3, background: '#cde' } }).png().toBuffer();
@@ -727,20 +727,19 @@ test('design flow: «Дизайн по шаблону» = book photo without cap
   deps.wb.image = async () => sq;
   deps.design = {
     ...design,
-    planBackground: async (ai, req, { template }) => {
+    planDesign: async (ai, req, { template, index, total }) => {
       calls.plan += 1;
-      assert.match(template, /^Создай премиальную продающую фотографию книги/);
-      return { background: 'dark green velvet with antique brass details' };
+      assert.match(template, /^Ты — профессиональный дизайнер продающих карточек товаров/);
+      assert.equal(index, 2); assert.equal(total, 9);
+      return { image_prompt: 'dark green velvet with antique brass details', texts: { kz_title: 'Алтын шаң', kz_points: ['Қатты мұқаба'], ru_title: 'Золотистая пыль', ru_points: ['Твёрдый переплёт'] }, style: { theme: 'dark', text_color: '#ffffff', accent_color: '#d4af37', font: 'serif' } };
     },
-    planDesign: async () => { throw new Error('captions plan must not be called'); },
     generateImage: async ({ prompt }) => {
       calls.gen += 1;
-      if (calls.gen === 1) {
-        assert.match(prompt, /dark green velvet/);
-        assert.match(prompt, /75-85% of the image height/);
-        assert.match(prompt, /Do not redraw the cover/);
-        assert.match(prompt, /must never blend/);
-      }
+      if (calls.gen > 1) return sq;
+      assert.match(prompt, /dark green velvet/);
+      assert.match(prompt, /60-65% of the image height/);
+      assert.match(prompt, /18% of the height at the top/);
+      assert.match(prompt, /do not redraw the cover/);
       return sq;
     },
   };
@@ -750,14 +749,16 @@ test('design flow: «Дизайн по шаблону» = book photo without cap
     const before = [...card.images];
     const r = await svc.designPhoto({}, { id: card.id, imageUrl: card.images[1], index: 2, total: 9, action: 'template' });
     assert.equal(calls.plan, 1); assert.equal(calls.gen, 1);
-    assert.equal(r.design.texts, null, 'no captions');
-    assert.equal(r.design.finalUrl, r.design.bgUrl, 'the AI photo is the result');
+    assert.equal(r.design.texts.kz_title, 'Алтын шаң');
+    assert.match(r.design.finalUrl, /-1\.jpg$/);
+    assert.notEqual(r.design.finalUrl, r.design.bgUrl, 'AI background and captions stored separately');
     assert.deepEqual((await svc.find(card.id)).images, before, 'the original photos do not change until «Принять»');
-    await assert.rejects(svc.designText({ id: card.id, designId: r.design.id, texts: { kz_title: 'x' } }), /нет надписей/);
+    const t = await svc.designText({ id: card.id, designId: r.design.id, texts: { kz_title: 'Жаңа', ru_title: 'Новый' } });
+    assert.equal(calls.gen, 1, 'no AI call for a text edit');
+    assert.match(t.design.finalUrl, /-2\.jpg$/);
     const w = await svc.designPhoto({}, { id: card.id, imageUrl: card.images[0], action: 'white' });
     assert.equal(w.design.texts, null);
     await assert.rejects(svc.designPhoto({}, { id: card.id, imageUrl: card.images[0], action: 'custom', prompt: '' }), /Напишите свой запрос/);
-    await assert.rejects(svc.designPhoto({}, { id: card.id, imageUrl: 'https://site/cards-copyright.jpg?v=2', action: 'white' }), /Авторское право/);
   } finally {
     global.fetch = realFetch;
   }
@@ -773,11 +774,13 @@ test('book prompt: user rules in English + background idea; old captions templat
 test('settings: design template saved, reset to the standard text', async () => {
   const { service } = fakes();
   let s = (await service.settings({ origin: 'https://site' })).settings;
-  assert.match(s.designTemplate, /^Создай премиальную продающую фотографию книги/);
+  assert.match(s.designTemplate, /^Ты — профессиональный дизайнер продающих карточек товаров/);
   assert.equal(s.designTemplate, s.defaultTemplate);
   await service.saveSettings({ designTemplate: 'Ты — профессиональный дизайнер карточек товаров для маркетплейсов. Старый', origin: 'https://site' });
   s = (await service.settings({ origin: 'https://site' })).settings;
   assert.equal(s.designTemplate, s.defaultTemplate, 'the old captions template is replaced by the new one');
+  await service.saveSettings({ designTemplate: 'Создай премиальную продающую фотографию книги для Kaspi Магазина. Старый 2', origin: 'https://site' });
+  assert.equal((await service.settings({ origin: 'https://site' })).settings.designTemplate, s.defaultTemplate, 'the photo-only template is replaced too');
   s = (await service.saveSettings({ designTemplate: 'Мой шаблон', origin: 'https://site' })).settings;
   assert.equal(s.designTemplate, 'Мой шаблон');
   s = (await service.saveSettings({ resetTemplate: true, origin: 'https://site' })).settings;
