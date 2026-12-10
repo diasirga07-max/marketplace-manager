@@ -922,19 +922,30 @@ test('Agnes AI: image edit request shape, url result, Cloudflare fallback on a q
     assert.equal(sent.body.extra_body.response_format, 'url');
     assert.equal(sent.body.image, undefined, 'image stays inside extra_body');
 
-    // quick 402 → Cloudflare draws
+    // Agnes error → shown as is, Cloudflare is NOT used even when configured
     process.env.CLOUDFLARE_ACCOUNT_ID = 'acc'; process.env.CLOUDFLARE_API_TOKEN = 'tok';
+    let cfCalled = false;
     const fetchFallback = async (url) => {
       if (url.includes('agnes')) return { ok: false, status: 402, text: async () => '{"error":{"message":"quota"}}' };
+      cfCalled = true;
       return { ok: true, status: 200, text: async () => JSON.stringify({ success: true, result: { image: out.toString('base64') } }) };
     };
-    const fb = await design.generateImage({ prompt: 'p', image: src, fetchImpl: fetchFallback });
-    assert.equal(fb.length, out.length);
-    assert.match(design.imageAiName(), /^Agnes AI \(agnes-image-2\.5-flash\) · запасной: Cloudflare/);
-
-    // without Cloudflare the Agnes error is shown
-    delete process.env.CLOUDFLARE_ACCOUNT_ID;
     await assert.rejects(design.generateImage({ prompt: 'p', image: src, fetchImpl: fetchFallback }), /баланс или квота/);
+    assert.equal(cfCalled, false, 'no Cloudflare fallback');
+    assert.equal(design.imageAiName(), 'Agnes AI (текст: agnes-3.0-flash, картинка: agnes-image-2.5-flash)');
+
+    // the design plan goes to Agnes chat, not Gemini
+    let chatSent = null;
+    const geminiAi = { chat: async () => { throw new Error('Gemini must not be called'); }, extractJson: require('../lib/cards/ai').extractJson };
+    const plan = await design.planDesign(geminiAi, {}, {
+      template: 'T', card: { title: 'Книга', brand: 'B', description: 'D', wb: { options: [] } }, index: 1, total: 1, style: null,
+      fetchImpl: async (url, opts) => { chatSent = { url, body: JSON.parse(opts.body) }; return { ok: true, status: 200, text: async () => JSON.stringify({ choices: [{ message: { content: '```json\n{"image_prompt":"a cozy library","kz_title":"Кітап","kz_points":["Қатты мұқаба"],"ru_title":"Книга","ru_points":["Твёрдая обложка"],"style":{"theme":"light","text_color":"#111111","accent_color":"#2e7d32","font":"sans"}}\n```' } }] }) }; },
+    });
+    assert.equal(chatSent.url, 'https://apihub.agnes-ai.com/v1/chat/completions');
+    assert.equal(chatSent.body.model, 'agnes-3.0-flash');
+    assert.equal(chatSent.body.messages[0].role, 'system');
+    assert.equal(plan.image_prompt, 'a cozy library');
+    assert.equal(plan.texts.kz_title, 'Кітап');
   } finally {
     for (const k of ['AGNES_API_KEY', 'AGNES_IMAGE_MODEL', 'CLOUDFLARE_ACCOUNT_ID', 'CLOUDFLARE_API_TOKEN']) { if (k in env) process.env[k] = env[k]; else delete process.env[k]; }
   }
