@@ -117,11 +117,11 @@ async function agnesImage({ prompt, image, fetchImpl = fetch, timeout = 40000 })
 // Photo design uses only Agnes AI when its key is set: the text plan (agnes-3.0-flash) and the
 // picture (agnes-image-2.5-flash). No Gemini, no Cloudflare fallback. Cloudflare draws only when
 // AGNES_API_KEY is not set at all.
-async function generateImage({ prompt, image, fetchImpl = fetch }) {
+async function generateImage({ prompt, image, fetchImpl = fetch, timeout = 40000 }) {
   if (agnesConfigured()) {
     const t0 = Date.now();
     try {
-      const buf = await agnesImage({ prompt, image, fetchImpl });
+      const buf = await agnesImage({ prompt, image, fetchImpl, timeout: Math.max(5000, Math.min(40000, timeout)) });
       console.log(`[cards] картинка: Agnes AI ${agnesConfig().model} ${Date.now() - t0}ms`);
       return buf;
     } catch (error) {

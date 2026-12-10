@@ -216,8 +216,10 @@ function createService({ store, wb, kaspi, ai, images, price, design, isbn: isbn
   }
 
   // ---------- section settings (copyright text & sheet) ----------
-  async function getSettings() {
-    const v = await store.getValue('settings', {});
+  // Reads wait for the Google Sheet at most 5 s (the last known settings / defaults are used
+  // meanwhile); saving settings reads without that limit, so it never overwrites them with defaults.
+  async function getSettings({ strict = false } = {}) {
+    const v = await store.getValue('settings', {}, strict ? undefined : { deadline: 5000 });
     return {
       copyrightText: String((v && v.copyrightText) || cr.DEFAULT_TEXT),
       copyrightImage: String((v && v.copyrightImage) || ''),
@@ -239,7 +241,7 @@ function createService({ store, wb, kaspi, ai, images, price, design, isbn: isbn
   }
 
   async function saveSettings({ copyrightText, resetImage, designTemplate, resetTemplate, origin }) {
-    const cur = await getSettings();
+    const cur = await getSettings({ strict: true });
     const text = String(copyrightText == null ? cur.copyrightText : copyrightText).replace(/\r/g, '').trim() || cr.DEFAULT_TEXT;
     const next = {
       copyrightText: text,
@@ -256,7 +258,7 @@ function createService({ store, wb, kaspi, ai, images, price, design, isbn: isbn
     if (!buf.length) throw bad('Пустой файл');
     if (buf.length > 4 * 1024 * 1024) throw bad('Файл больше 4 МБ');
     const url = await timed('Лист «Авторское право» → Blob', () => images.upload(buf, { folder: 'settings' }));
-    const cur = await getSettings();
+    const cur = await getSettings({ strict: true });
     const next = { ...cur, copyrightImage: url };
     await store.set('settings', next);
     return { settings: settingsView(next, origin) };
@@ -673,6 +675,7 @@ function createService({ store, wb, kaspi, ai, images, price, design, isbn: isbn
   // One photo per request (the browser queues several). Nothing on the card changes until
   // the user presses «Принять» — the result is stored separately in card.designs.
   async function designPhoto(req, { id, imageUrl, index = 1, total = 1, action = 'template', prompt = '', style = null }) {
+    const started = Date.now(); // the function has 60 s: the picture gets what is left
     const card = await find(id);
     const st = await getSettings();
     const folder = card.sourceId || card.id;
@@ -688,7 +691,9 @@ function createService({ store, wb, kaspi, ai, images, price, design, isbn: isbn
     } else {
       imagePrompt = kind === 'white' ? design.whitePrompt() : design.customPrompt(prompt);
     }
-    const generated = await timed('Дизайн: картинка (ИИ)', () => design.generateImage({ prompt: imagePrompt, image: src }), { budget: 52000 });
+    const left = 54000 - (Date.now() - started);
+    if (left < 12000) throw bad('Подготовка заняла слишком долго (медленно ответила Google Таблица) — нажмите «Повторить»');
+    const generated = await timed('Дизайн: картинка (ИИ)', () => design.generateImage({ prompt: imagePrompt, image: src, timeout: left - 4000 }), { budget: left });
     const rid = crypto.randomUUID();
     const bgJpeg = await design.toSquareJpeg(generated);
     const bgUrl = await images.putJpeg(`cards/${folder}/design-${rid}-bg.jpg`, bgJpeg);

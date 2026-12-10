@@ -94,7 +94,9 @@ function createSheetStore({ tab, namespace, globalKey, tag, label = tab, cacheFi
   }
 
   // get(key) → { value, savedAt } | null. `fresh` skips memory (used by cron jobs).
-  async function get(key, { fresh = false, sheetCheck = false } = {}) {
+  // deadline (ms): wait for Google Sheets no longer than this; then answer with the last known value
+  // (Runtime Cache / memory) or nothing, while the read finishes in the background and warms the cache.
+  async function get(key, { fresh = false, sheetCheck = false, deadline = 0 } = {}) {
     const mem = STATE.memory.get(key);
     if (!fresh && !sheetCheck && mem && Date.now() - mem.readAt < 15_000) return mem.entry;
     const cached = fresh ? null : await rcGet(`kv:${key}`);
@@ -110,7 +112,7 @@ function createSheetStore({ tab, namespace, globalKey, tag, label = tab, cacheFi
     }
     if (sheetCheck) STATE.checkedAt.set(key, Date.now());
     if (sheets.configured()) {
-      try {
+      const fromSheet = async () => {
         const index = await sheetIndex(fresh);
         const meta = index.get(key);
         if (meta && meta.parts > 0 && (!entry || meta.savedAt > entry.savedAt)) {
@@ -124,10 +126,26 @@ function createSheetStore({ tab, namespace, globalKey, tag, label = tab, cacheFi
               const take = Math.min(MAX_PARTS, meta.parts - i * MAX_PARTS);
               text += row.slice(3, 3 + take).join('');
             });
-            entry = { savedAt: meta.savedAt, value: unpack(text) };
-            rcSet(`kv:${key}`, entry, 7 * 86_400);
+            const read = { savedAt: meta.savedAt, value: unpack(text) };
+            rcSet(`kv:${key}`, read, 7 * 86_400);
+            STATE.memory.set(key, { entry: read, readAt: Date.now() });
+            return read;
           }
         }
+        return null;
+      };
+      try {
+        const work = fromSheet();
+        let read;
+        if (deadline > 0 && !fresh) {
+          let timer;
+          read = await Promise.race([work, new Promise((_, rej) => { timer = setTimeout(() => rej(new Error(`Google Таблица не ответила за ${deadline} мс`)), deadline); })])
+            .finally(() => clearTimeout(timer));
+          background(work.catch(() => null));
+        } else {
+          read = await work;
+        }
+        if (read) entry = read;
       } catch (error) {
         noteError(`read ${key}`, error);
         if (fresh) throw error; // cron jobs must not act on a state they could not read
