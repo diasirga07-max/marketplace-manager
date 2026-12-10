@@ -7,6 +7,8 @@ const { timed } = require('./steps');
 const mapping = require('./mapping');
 const cr = require('./copyright');
 const DEFAULT_TEMPLATE = require('./design-template');
+// The earlier template with kz/ru captions — replaced by the book photo prompt (2026-12-11).
+const LEGACY_TEMPLATE = /^\s*Ты\s*—\s*профессиональный дизайнер карточек товаров/;
 const isbnDefault = require('./isbn');
 
 const STATUSES = ['draft', 'review', 'published', 'error'];
@@ -214,13 +216,15 @@ function createService({ store, wb, kaspi, ai, images, price, design, isbn: isbn
   }
 
   // ---------- section settings (copyright text & sheet) ----------
-  async function getSettings() {
-    const v = await store.getValue('settings', {});
+  // Reads wait for the Google Sheet at most 5 s (the last known settings / defaults are used
+  // meanwhile); saving settings reads without that limit, so it never overwrites them with defaults.
+  async function getSettings({ strict = false } = {}) {
+    const v = await store.getValue('settings', {}, strict ? undefined : { deadline: 5000 });
     return {
       copyrightText: String((v && v.copyrightText) || cr.DEFAULT_TEXT),
       copyrightImage: String((v && v.copyrightImage) || ''),
       previousTexts: Array.isArray(v && v.previousTexts) ? v.previousTexts : [],
-      designTemplate: String((v && v.designTemplate) || DEFAULT_TEMPLATE),
+      designTemplate: (v && v.designTemplate && !LEGACY_TEMPLATE.test(v.designTemplate)) ? String(v.designTemplate) : DEFAULT_TEMPLATE,
     };
   }
 
@@ -237,7 +241,7 @@ function createService({ store, wb, kaspi, ai, images, price, design, isbn: isbn
   }
 
   async function saveSettings({ copyrightText, resetImage, designTemplate, resetTemplate, origin }) {
-    const cur = await getSettings();
+    const cur = await getSettings({ strict: true });
     const text = String(copyrightText == null ? cur.copyrightText : copyrightText).replace(/\r/g, '').trim() || cr.DEFAULT_TEXT;
     const next = {
       copyrightText: text,
@@ -254,7 +258,7 @@ function createService({ store, wb, kaspi, ai, images, price, design, isbn: isbn
     if (!buf.length) throw bad('Пустой файл');
     if (buf.length > 4 * 1024 * 1024) throw bad('Файл больше 4 МБ');
     const url = await timed('Лист «Авторское право» → Blob', () => images.upload(buf, { folder: 'settings' }));
-    const cur = await getSettings();
+    const cur = await getSettings({ strict: true });
     const next = { ...cur, copyrightImage: url };
     await store.set('settings', next);
     return { settings: settingsView(next, origin) };
@@ -482,7 +486,7 @@ function createService({ store, wb, kaspi, ai, images, price, design, isbn: isbn
     if ('title' in out) out.title = String(out.title || '').slice(0, 300);
     if ('brand' in out) out.brand = String(out.brand || '').trim();
     if ('price' in out) out.price = out.price === '' || out.price == null ? null : Math.round(Number(out.price)) || null;
-    if ('description' in out) out.description = String(out.description || '');
+    if ('description' in out) out.description = cr.limitWords(String(out.description || ''), cr.MAX_WORDS);
     if ('images' in out) out.images = (Array.isArray(out.images) ? out.images : []).map(String).filter(Boolean).slice(0, MAX_DRAFT_IMAGES);
     if ('isbn' in out) out.isbn = String(out.isbn || '').toUpperCase().replace(/[^\dX]/g, '').slice(0, 13);
     if ('attributes' in out) out.attributes = out.attributes && typeof out.attributes === 'object' ? out.attributes : {};
@@ -671,6 +675,7 @@ function createService({ store, wb, kaspi, ai, images, price, design, isbn: isbn
   // One photo per request (the browser queues several). Nothing on the card changes until
   // the user presses «Принять» — the result is stored separately in card.designs.
   async function designPhoto(req, { id, imageUrl, index = 1, total = 1, action = 'template', prompt = '', style = null }) {
+    const started = Date.now(); // the function has 60 s: the picture gets what is left
     const card = await find(id);
     const st = await getSettings();
     const folder = card.sourceId || card.id;
@@ -680,12 +685,15 @@ function createService({ store, wb, kaspi, ai, images, price, design, isbn: isbn
     let plan = null;
     let imagePrompt;
     if (kind === 'template') {
-      plan = await timed('Дизайн: план текста (Agnes AI)', () => design.planDesign(ai, req, { template: st.designTemplate, card, index, total, style: style || card.designStyle || null }), { budget: 28000 });
-      imagePrompt = design.templatePrompt(plan);
+      // Book photo without captions: the AI only writes the background idea for this book.
+      const bgPlan = await timed('Дизайн: фон под книгу (Agnes AI)', () => design.planBackground(ai, req, { template: st.designTemplate, card }), { budget: 28000 });
+      imagePrompt = design.bookPrompt(bgPlan);
     } else {
       imagePrompt = kind === 'white' ? design.whitePrompt() : design.customPrompt(prompt);
     }
-    const generated = await timed('Дизайн: картинка (ИИ)', () => design.generateImage({ prompt: imagePrompt, image: src }), { budget: 52000 });
+    const left = 54000 - (Date.now() - started);
+    if (left < 12000) throw bad('Подготовка заняла слишком долго (медленно ответила Google Таблица) — нажмите «Повторить»');
+    const generated = await timed('Дизайн: картинка (ИИ)', () => design.generateImage({ prompt: imagePrompt, image: src, timeout: left - 4000 }), { budget: left });
     const rid = crypto.randomUUID();
     const bgJpeg = await design.toSquareJpeg(generated);
     const bgUrl = await images.putJpeg(`cards/${folder}/design-${rid}-bg.jpg`, bgJpeg);
@@ -726,10 +734,44 @@ function createService({ store, wb, kaspi, ai, images, price, design, isbn: isbn
 
   // ---------- validation & payload ----------
   // sheet: URL of the copyright sheet — always the last image.
-  function payload(card, imageUrls, sheet, settingsValue) {
+  // Values in the form Kaspi accepts: right type (number / boolean / string / list), one value for a
+  // single-valued field, every text at most 255 characters («превышает допустимую длину 256 символов»).
+  const MAX_ATTR_LEN = 255;
+  function cutText(v) {
+    const t = String(v == null ? '' : v).replace(/\s+/g, ' ').trim();
+    if (t.length <= MAX_ATTR_LEN) return t;
+    const cut = t.slice(0, MAX_ATTR_LEN - 1);
+    const sp = cut.lastIndexOf(' ');
+    return `${(sp > 180 ? cut.slice(0, sp) : cut).replace(/[,;:—–-]+$/, '').trim()}…`;
+  }
+  function fitAttribute(value, meta) {
+    const type = String((meta && meta.type) || 'string').toLowerCase();
+    const list = (Array.isArray(value) ? value : [value]).filter((x) => x != null && String(x).trim() !== '');
+    if (!list.length) return undefined;
+    if (['number', 'integer', 'double', 'float', 'long'].includes(type)) {
+      const nums = list.map((x) => (typeof x === 'number' ? x : Number(String(x).replace(',', '.').match(/-?\d+(?:\.\d+)?/)?.[0]))).filter((x) => Number.isFinite(x))
+        .map((x) => (type === 'integer' || type === 'long' ? Math.round(x) : x));
+      if (!nums.length) return undefined;
+      return meta && meta.multiValued ? nums : nums[0];
+    }
+    if (type === 'boolean') {
+      const b = list[0];
+      if (typeof b === 'boolean') return b;
+      return /^(true|да|yes|1|есть|иә)$/i.test(String(b).trim());
+    }
+    const texts = list.map(cutText).filter(Boolean);
+    if (!texts.length) return undefined;
+    if (meta && meta.multiValued) return texts;
+    if (meta && meta.dictionary) return texts[0];
+    return texts.length > 1 ? cutText(texts.join(', ')) : texts[0];
+  }
+
+  function payload(card, imageUrls, sheet, settingsValue, attrMeta = []) {
+    const meta = new Map((attrMeta || []).map((a) => [a.code, a]));
     const attrs = Object.entries(card.attributes || {})
       .filter(([, v]) => v != null && v !== '' && !(Array.isArray(v) && !v.length))
-      .map(([code, value]) => ({ code, value }));
+      .map(([code, value]) => ({ code, value: fitAttribute(value, meta.get(code)) }))
+      .filter((a) => a.value !== undefined);
     return [{
       sku: card.sku,
       title: card.title,
@@ -781,7 +823,7 @@ function createService({ store, wb, kaspi, ai, images, price, design, isbn: isbn
           const Ajv = require('ajv');
           const ajvi = new Ajv({ allErrors: true, strict: false, validateFormats: false });
           const check = ajvi.compile(schema);
-          if (!check(payload(card, null, sheet, st))) {
+          if (!check(payload(card, null, sheet, st, attrs))) {
             (check.errors || []).forEach((e) => errors.push({ field: `schema:${e.instancePath || e.schemaPath}`, message: `Схема Kaspi: ${e.instancePath || '/'} ${e.message}` }));
           }
         }
@@ -789,7 +831,7 @@ function createService({ store, wb, kaspi, ai, images, price, design, isbn: isbn
         console.warn('cards schema', error.message);
       }
     }
-    return { ok: !errors.length, errors, payload: payload(card, null, sheet, st) };
+    return { ok: !errors.length, errors, payload: payload(card, null, sheet, st, attrs), attrs };
   }
 
   // ---------- publish & status ----------
@@ -812,7 +854,7 @@ function createService({ store, wb, kaspi, ai, images, price, design, isbn: isbn
       }));
       return out;
     }, { budget: 25000, detail: (r) => `${r.length} шт., по 5 параллельно` });
-    const body = payload(card, urls, cr.sheetUrl(st, origin), st);
+    const body = payload(card, urls, cr.sheetUrl(st, origin), st, v.attrs || []);
     let res;
     try {
       res = await timed('Kaspi импорт', () => kaspi.importProducts(body), { budget: 25000, detail: (r) => JSON.stringify(r).slice(0, 200) });

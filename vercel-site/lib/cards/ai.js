@@ -318,7 +318,7 @@ async function rewriteTitle(req, { title, brand, wb }) {
 async function rewriteDescription(req, { title, description, wb }) {
   try {
     const out = await chat(req,
-      'Ты пишешь уникальные описания товаров для Kaspi.kz. Перепиши описание своими словами по-русски: 600–1500 символов, абзацы, без упоминаний Wildberries/WB, '
+      'Ты пишешь уникальные описания товаров для Kaspi.kz. Перепиши описание своими словами по-русски: 120–200 слов (строго не больше 220 слов), 2–4 абзаца, без упоминаний Wildberries/WB, '
       + 'без цен в рублях, без ссылок, без эмодзи, без выдуманных фактов. Ответь только текстом описания.',
       `Название: ${title}\nИсходное описание:\n${String(description || '').slice(0, 4000)}\n\nХарактеристики:\n${optionsText(wb && wb.options).slice(0, 1500)}`,
       { maxTokens: 1500 });

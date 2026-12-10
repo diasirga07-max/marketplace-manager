@@ -117,11 +117,11 @@ async function agnesImage({ prompt, image, fetchImpl = fetch, timeout = 40000 })
 // Photo design uses only Agnes AI when its key is set: the text plan (agnes-3.0-flash) and the
 // picture (agnes-image-2.5-flash). No Gemini, no Cloudflare fallback. Cloudflare draws only when
 // AGNES_API_KEY is not set at all.
-async function generateImage({ prompt, image, fetchImpl = fetch }) {
+async function generateImage({ prompt, image, fetchImpl = fetch, timeout = 40000 }) {
   if (agnesConfigured()) {
     const t0 = Date.now();
     try {
-      const buf = await agnesImage({ prompt, image, fetchImpl });
+      const buf = await agnesImage({ prompt, image, fetchImpl, timeout: Math.max(5000, Math.min(40000, timeout)) });
       console.log(`[cards] картинка: Agnes AI ${agnesConfig().model} ${Date.now() - t0}ms`);
       return buf;
     } catch (error) {
@@ -226,6 +226,45 @@ function whitePrompt() {
 
 function customPrompt(userPrompt) {
   return `${String(userPrompt || '').trim()}. ${KEEP} ${NO_TEXT}`;
+}
+
+// ---------- book photo (no captions) ----------
+// The user's prompt (2026-12-11), in English for the image model; `idea` is the background the text AI
+// picked for this book's theme.
+const BOOK_RULES = [
+  'Create a premium, selling product photo of this book for the Kaspi marketplace, based on the uploaded original image.',
+  'Strictly preserve the book: it is forbidden to change the original cover design. Do not change any text, fonts, the title, the author name, illustrations or the publisher logo. Keep the original colours, size, thickness, shape and proportions of the book. Do not redraw the cover and do not regenerate any text.',
+  'Background: beautiful, modern, aesthetic and expensive-looking, chosen individually to match the theme of the book. Use studio set decoration, noble textures, soft gradients and natural lighting. The background colour must clearly contrast with the cover colours and must never blend with them. The background must emphasise the beauty of the book, not distract from it.',
+  'Composition: the book is large and centred; it occupies about 75-85% of the image height. Soft realistic shadow.',
+  'Remove any marketplace interface, foreign logos, watermarks, price tags, stickers and frames that are not printed on the book itself.',
+  'Do not add any text, letters, numbers, captions or typography outside the book itself.',
+].join(' ');
+
+function bookPrompt(plan) {
+  const idea = String((plan && plan.background) || '').trim();
+  return `${BOOK_RULES}${idea ? ` Background idea for this book: ${idea}` : ''}`;
+}
+
+// The text AI (Agnes) reads the template + the book data and returns only the background idea.
+async function planBackground(ai, req, { template, card, fetchImpl = fetch }) {
+  const data = {
+    title: card.title,
+    brand: card.brand,
+    description: String(card.description || '').slice(0, 2000),
+    characteristics: ((card.wb && card.wb.options) || []).slice(0, 25),
+  };
+  const system = `${template}
+
+ФОРМАТ ОТВЕТА. Ты не рисуешь картинку сам и не пишешь никаких надписей. Верни только JSON-объект {"background": "..."}:
+- background — на английском, 1–3 предложения: какой фон и декор подходят теме этой книги (материалы, текстуры, свет, цвета, контрастные к обложке). Без людей и без текста.`;
+  const user = `Данные книги:\n${JSON.stringify(data)}`;
+  const answer = agnesConfigured()
+    ? await agnesChat(system, user, { maxTokens: 400, timeout: 25000, fetchImpl })
+    : await ai.chat(req, system, user, { maxTokens: 400, json: true, timeout: 25000 });
+  let raw = null;
+  try { raw = (ai && ai.extractJson ? ai.extractJson(answer) : JSON.parse(answer)); } catch { raw = null; }
+  const background = cleanText((raw && raw.background) || '', 600);
+  return { background };
 }
 
 // ---------- text plan (Gemini) ----------
@@ -417,6 +456,6 @@ async function downloadImage(raw, { maxBytes = 12 * 1024 * 1024, fetchImpl = fet
 
 module.exports = {
   DesignError, QUOTA_MESSAGE, SIZE,
-  agnesConfigured, cfConfigured, compose, customPrompt, imageAiName, downloadImage, generateImage, isQuota, planDesign, templatePrompt, toSquareJpeg, whitePrompt,
+  agnesConfigured, bookPrompt, cfConfigured, compose, planBackground, customPrompt, imageAiName, downloadImage, generateImage, isQuota, planDesign, templatePrompt, toSquareJpeg, whitePrompt,
   __test: { agnesImage, assertPublicUrl, layout, normalizePlan, overlayPng, privateIp, shrinkForModel },
 };
