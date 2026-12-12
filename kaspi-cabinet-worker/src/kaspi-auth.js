@@ -1,0 +1,221 @@
+'use strict';
+
+// Вход в кабинет продавца Kaspi и повторное использование сессии.
+//
+// ensure():
+//   1. Открывает кабинет с сохранённой сессией (storageState).
+//   2. Если кабинет открылся — обновляет файл сессии и больше ничего не делает.
+//   3. Если сессия истекла — вводит KASPI_LOGIN / KASPI_PASSWORD и нажимает «Войти».
+//   4. Если Kaspi просит код — ждёт, пока человек введёт его на сайте (login-gate).
+//   5. Если Kaspi показывает капчу — останавливается и ничего на ней не нажимает.
+//   6. После капчи, неверного пароля или серии неудачных попыток сам больше не входит,
+//      пока на сайте не нажмут «Повторить вход».
+//
+// Пароль передаётся только в driver.fill() поля пароля и нигде больше не хранится.
+
+const S = require('./selectors');
+const { redact } = require('./log');
+
+class LoginStop extends Error {
+  constructor(status, message) {
+    super(message);
+    this.status = status;
+  }
+}
+
+const isLoginUrl = (url) => /idmc\.|\/login|\/auth|\/signin|\/sign-in/i.test(String(url || ''));
+
+async function isLoggedIn(driver, cfg) {
+  const url = driver.url();
+  if (!url || isLoginUrl(url)) return false;
+  let here;
+  let cabinet;
+  try {
+    here = new URL(url);
+    cabinet = new URL(cfg.cabinetUrl);
+  } catch {
+    return false;
+  }
+  const base = cabinet.pathname.replace(/\/+$/, '');
+  if (here.host !== cabinet.host || !here.pathname.startsWith(base)) return false;
+  if (await driver.find('passwordInput')) return false;
+  return true;
+}
+
+async function waitFor(driver, kind, timeoutMs, step = 500) {
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    const found = await driver.find(kind);
+    if (found || Date.now() >= deadline) return found;
+    await driver.wait(step);
+  }
+}
+
+// Что Kaspi показал после нажатия кнопки.
+// phase: 'login' (ввели только логин), 'password' (ввели пароль), 'code' (ввели код).
+async function waitOutcome(driver, cfg, { phase, timeoutMs = cfg.outcomeTimeoutMs || 45_000, step = 700 }) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    await driver.wait(step);
+    if (await driver.find('captcha')) return 'captcha';
+    if (await isLoggedIn(driver, cfg)) return 'ok';
+    const text = await driver.bodyText();
+    const code = await driver.find('codeInput');
+    const password = await driver.find('passwordInput');
+    if (phase === 'code') {
+      if (code && S.codeRejectedText.test(text)) return 'code_rejected';
+      continue;
+    }
+    if (code && !password) return 'code';
+    if (phase === 'login' && password) return 'password';
+    if (S.badCredentialsText.test(text) && (password || (await driver.find('loginInput')))) return 'bad_credentials';
+  }
+  if (phase === 'code' && (await driver.find('codeInput'))) return 'code_rejected';
+  return 'timeout';
+}
+
+const STOP_CAPTCHA = 'Kaspi просит пройти капчу. Воркер капчу не проходит: войдите вручную командой «npm run login:manual -- --push», затем нажмите «Повторить вход».';
+const STOP_BAD_CREDENTIALS = 'Kaspi не принял логин или пароль. Проверьте KASPI_LOGIN и KASPI_PASSWORD, затем нажмите «Повторить вход».';
+
+async function login({ driver, cfg, gate, creds }) {
+  if (await driver.find('captcha')) throw new LoginStop('captcha_needed', STOP_CAPTCHA);
+
+  const isEmail = creds.login.includes('@');
+  await driver.clickText(isEmail ? S.emailTab : S.phoneTab, { roles: ['tab', 'button'] }).catch(() => false);
+
+  const loginField = await waitFor(driver, 'loginInput', cfg.fieldTimeoutMs || 20_000);
+  if (!loginField) throw new Error('На странице входа Kaspi не найдено поле логина (src/selectors.js)');
+  await driver.fill(loginField, creds.login, { masked: !isEmail });
+
+  let outcome;
+  let passwordField = await driver.find('passwordInput');
+  if (!passwordField) {
+    // Вход в два шага: сначала логин и «Продолжить», потом пароль.
+    await driver.submit();
+    outcome = await waitOutcome(driver, cfg, { phase: 'login' });
+    if (outcome === 'password') passwordField = await driver.find('passwordInput');
+  }
+  if (passwordField) {
+    await driver.fill(passwordField, creds.password);
+    await driver.submit();
+    outcome = await waitOutcome(driver, cfg, { phase: 'password' });
+  }
+
+  let attempt = 0;
+  for (;;) {
+    if (outcome === 'ok') return;
+    if (outcome === 'captcha') throw new LoginStop('captcha_needed', STOP_CAPTCHA);
+    if (outcome === 'bad_credentials') throw new LoginStop('login_failed', STOP_BAD_CREDENTIALS);
+    if (outcome === 'code' || outcome === 'code_rejected') {
+      attempt += 1;
+      if (attempt > 3) throw new LoginStop('login_failed', 'Код подтверждения не подошёл 3 раза. Нажмите «Повторить вход», чтобы начать заново.');
+      const code = await gate.waitForCode({
+        timeoutMs: cfg.codeWaitMinutes * 60_000,
+        attempt,
+        message: attempt > 1 ? 'Код не подошёл. Введите новый код от Kaspi.' : 'Kaspi прислал код подтверждения (SMS или почта). Введите его здесь.',
+      });
+      const codeField = await driver.find('codeInput');
+      if (!codeField) throw new Error('Поле для кода пропало со страницы Kaspi');
+      await driver.fill(codeField, code);
+      await driver.submit();
+      outcome = await waitOutcome(driver, cfg, { phase: 'code' });
+      continue;
+    }
+    throw new Error('Kaspi не ответил после нажатия «Войти»: ни кабинета, ни кода, ни ошибки');
+  }
+}
+
+// browser: Playwright Browser. makeDriver(page) → driver. credentials() → { login, password }.
+function createCabinetSession({ browser, gate, store, cfg, credentials, makeDriver, now = () => Date.now() }) {
+  let context = null;
+  let page = null;
+  let driver = null;
+  let attempts = [];
+
+  async function open() {
+    if (context) return;
+    const saved = await store.load();
+    context = await browser.newContext({ locale: 'ru-RU', ...(saved ? { storageState: saved } : {}) });
+    page = await context.newPage();
+    driver = makeDriver(page);
+  }
+
+  async function saveSession() {
+    const { savedAt } = await store.save(await context.storageState());
+    gate.set('ok', { sessionSavedAt: savedAt });
+  }
+
+  async function ensure() {
+    if (gate.blocked()) return { ok: false, status: gate.snapshot().status };
+    await open();
+    const before = gate.snapshot().status;
+    if (before !== 'ok') gate.set('checking');
+
+    await driver.goto(cfg.cabinetUrl);
+    if (await isLoggedIn(driver, cfg)) {
+      await saveSession();
+      return { ok: true, page, reused: true };
+    }
+
+    const hourAgo = now() - 3_600_000;
+    attempts = attempts.filter((t) => t > hourAgo);
+    if (attempts.length >= cfg.maxLoginsPerHour) {
+      gate.set('paused', { message: `За последний час было ${attempts.length} попытки входа. Чтобы Kaspi не заблокировал вход, воркер ждёт: нажмите «Повторить вход» позже.` });
+      return { ok: false, status: 'paused' };
+    }
+    attempts.push(now());
+
+    gate.set('logging_in');
+    try {
+      if (!isLoginUrl(driver.url())) await driver.goto(cfg.loginUrl);
+      await login({ driver, cfg, gate, creds: credentials() });
+    } catch (error) {
+      if (error instanceof LoginStop) {
+        gate.set(error.status, { message: error.message });
+        return { ok: false, status: error.status };
+      }
+      if (error && ['code_timeout', 'cancelled', 'replaced'].includes(error.code)) {
+        return { ok: false, status: gate.snapshot().status };
+      }
+      if (error && error.code === 'no_credentials') {
+        gate.set('login_failed', { message: error.message });
+        return { ok: false, status: 'login_failed' };
+      }
+      gate.set('error', { message: redact(error && error.message ? error.message : String(error)) });
+      return { ok: false, status: 'error' };
+    }
+
+    await driver.goto(cfg.cabinetUrl);
+    if (!(await isLoggedIn(driver, cfg))) {
+      gate.set('error', { message: 'После входа кабинет Kaspi не открылся' });
+      return { ok: false, status: 'error' };
+    }
+    await saveSession();
+    return { ok: true, page, reused: false };
+  }
+
+  // «Повторить вход» на сайте: снимаем блокировку и одну попытку из счётчика.
+  function unblock() {
+    attempts = attempts.slice(1);
+    gate.set('checking');
+  }
+
+  // Сессия, полученная ручным входом (npm run login:manual -- --push).
+  async function replaceState(state) {
+    await store.save(state);
+    if (context) await context.close().catch(() => {});
+    context = null;
+    page = null;
+    driver = null;
+    gate.set('checking');
+  }
+
+  async function close() {
+    if (context) await context.close().catch(() => {});
+    context = null;
+  }
+
+  return { ensure, unblock, replaceState, close, getPage: () => page };
+}
+
+module.exports = { createCabinetSession, login, isLoggedIn, waitOutcome, isLoginUrl, LoginStop };

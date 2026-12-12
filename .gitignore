@@ -15,3 +15,6 @@ node_modules
 grants-book-chat/
 chat-*.html
 chat-*.png
+# Kaspi cabinet worker: credentials and saved session (cookies)
+kaspi-cabinet-worker/.env
+kaspi-cabinet-worker/data/

@@ -103,6 +103,9 @@ test('browser sales UI uses the active deployment and renders confirmed profit',
     source: '/api/reviews',
     destination: '/api/data?module=reviews',
   }, {
+    source: '/api/kaspi-login',
+    destination: '/api/data?module=kaspi-login',
+  }, {
     source: '/api/demping',
     destination: '/api/data?module=demping',
   }, {

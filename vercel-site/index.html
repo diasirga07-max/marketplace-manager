@@ -273,6 +273,16 @@
   }
   gbLoadCards();
 `;
+  const kaspiLoginAddon=`
+  function gbLoadKaspiLogin(){
+    if(window.GB_KASPI_LOGIN_LOADED||document.getElementById('gbKaspiLoginRuntime'))return;
+    fetch('/gb-kaspi-login.js?v=20261212-1',{cache:'no-store'})
+      .then(r=>{if(!r.ok)throw new Error('kaspi-login '+r.status);return r.text()})
+      .then(code=>{const s=document.createElement('script');s.id='gbKaspiLoginRuntime';s.textContent=code;document.body.appendChild(s)})
+      .catch(e=>console.error('Kaspi login banner load failed',e));
+  }
+  gbLoadKaspiLogin();
+`;
   try{
     let h=await(await fetch(SOURCE,{cache:'no-store'})).text();
     if(!h.includes('gbScannerResponsive'))throw new Error('base build not ready');
@@ -289,7 +299,7 @@
     h=h.replace('<div id="boot" style="font-family:Arial,sans-serif;padding:24px">Загрузка GRANTS BOOK…</div>',()=>'<script>'+appleEarly+'</'+'script>'+appleBootStyle+'<div class="gb-boot" id="gbBoot"><div class="gb-boot-logo">GB</div><div class="gb-boot-bar"></div><div class="gb-boot-text">Загрузка GRANTS BOOK…</div></div>');
     const marker='  gbLoadKaspiAmounts();';
     if(!h.includes(marker))throw new Error('addon injection point not found');
-    h=h.replace(marker,salesUiAddon+exportAddon+excelSyncAddon+priceEditorAddon+dynamicsAddon+warehouseAddon+acceptanceAddon+preorderAddon+qualityAddon+consumablesAddon+calendarAddon+copyButtonsAddon+wbLinkColumnAddon+ordersFinanceAddon+flipAddon+reviewsAddon+dempingAddon+cardsAddon+marker);
+    h=h.replace(marker,salesUiAddon+exportAddon+excelSyncAddon+priceEditorAddon+dynamicsAddon+warehouseAddon+acceptanceAddon+preorderAddon+qualityAddon+consumablesAddon+calendarAddon+copyButtonsAddon+wbLinkColumnAddon+ordersFinanceAddon+flipAddon+reviewsAddon+dempingAddon+cardsAddon+kaspiLoginAddon+marker);
     h=h.replaceAll('v13.4.17','v13.4.39');
     document.open();document.write(h);document.close();
   }catch(e){document.body.innerHTML='<pre style="padding:20px">Ошибка загрузки GRANTS BOOK: '+String(e)+'</pre>'}

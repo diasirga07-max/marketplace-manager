@@ -7,6 +7,7 @@ const consumables = require('../lib/consumables/handler');
 const flip = require('../lib/flip/handler');
 const reviews = require('../lib/reviews/handler');
 const demping = require('../lib/demping/handler');
+const kaspiLogin = require('../lib/kaspi-login/handler');
 const { protect } = require('../lib/access-guard');
 
 // /api/analytics is rewritten here (vercel.json) as module=analytics:
@@ -40,7 +41,13 @@ function isDemping(req) {
   return Boolean(req.query && req.query.module === 'demping');
 }
 
+// module=kaspi-login — баннер «Нужен код» для воркера входа в кабинет Kaspi.
+function isKaspiLogin(req) {
+  return Boolean(req.query && req.query.module === 'kaspi-login');
+}
+
 module.exports = protect((req, res) => {
+  if (isKaspiLogin(req)) return kaspiLogin.handler(req, res);
   if (isDemping(req)) return demping.handler(req, res);
   if (isReviews(req)) return reviews.handler(req, res);
   if (isFlip(req)) return flip.handler(req, res);
@@ -49,6 +56,7 @@ module.exports = protect((req, res) => {
   return isAnalytics(req) ? analytics.handler(req, res) : handler(req, res);
 }, {
   isPublic: (req) => {
+    if (isKaspiLogin(req)) return kaspiLogin.isPublic(req);
     if (isDemping(req)) return demping.isPublic(req);
     if (isQuality(req)) return quality.isPublic(req);
     if (isConsumables(req)) return consumables.isPublic(req);
