@@ -448,6 +448,7 @@ async function freshOrders(kaspiToken) {
     }
     const entries = Array.isArray(payload.data) ? payload.data : [];
     const items = await mapLimit(entries, 4, (entry) => enrichEntry(entry, kaspiToken, catalog));
+    const finance = orderFinance(attributes, items);
     return items.map((item) => ({
       orderCode: String(attributes.code || ''),
       sku: item.sku,
@@ -460,6 +461,7 @@ async function freshOrders(kaspiToken) {
       wbUrl: item.wbUrl,
       totalPrice: item.totalPrice,
       basePrice: item.basePrice,
+      ...finance,
     }));
   });
 
@@ -590,6 +592,18 @@ function orderDeliveryCost(attributes, total, items) {
     zone,
     weight,
   };
+}
+
+// Order-level money for the «Заказы» page: the WHOLE order total and the
+// seller's delivery cost — Kaspi's value when present, otherwise the Kaspi
+// Delivery tariff on the whole order total (same rule as «Динамика продаж»).
+// The page splits the delivery over the order's lines by line amount.
+function orderFinance(attributes, items) {
+  const list = Array.isArray(items) ? items : [];
+  const orderTotal = Math.max(0, Number(attributes?.totalPrice) || 0) ||
+    list.reduce((sum, item) => sum + Math.max(0, Number(item.totalPrice) || 0), 0);
+  const delivery = orderDeliveryCost(attributes, orderTotal, list);
+  return { orderTotal, orderDelivery: delivery.value, deliverySource: delivery.source };
 }
 
 function orderAdditionalExpenses(attributes) {
@@ -1090,6 +1104,21 @@ async function handler(req, res) {
         cache: 'vercel-runtime-cache',
       });
     }
+    if (operation === 'delivery-tariff') {
+      // «Заказы» в режиме Excel: тариф Kaspi Доставки для заказов, которых нет
+      // в данных Kaspi. ?totals=9340,15200 — суммы ВСЕГО заказа.
+      const totals = [...new Set(
+        String(req.query?.totals || '')
+          .split(',')
+          .map((value) => Number(value))
+          .filter((value) => Number.isFinite(value) && value > 0),
+      )].slice(0, 300);
+      if (!totals.length) return sendJson(res, 400, { ok: false, error: 'Не указаны суммы заказов (totals)' });
+      return sendJson(res, 200, {
+        ok: true,
+        tariffs: Object.fromEntries(totals.map((total) => [String(total), deliveryTariff(total, 0, 'kz')])),
+      });
+    }
     if (!kaspiToken) {
       return sendJson(res, 401, { ok: false, error: 'Kaspi API token не настроен' });
     }
@@ -1166,6 +1195,7 @@ module.exports = {
   __test: {
     deliveryTariff,
     orderDeliveryCost,
+    orderFinance,
     parseCsv,
   },
 };

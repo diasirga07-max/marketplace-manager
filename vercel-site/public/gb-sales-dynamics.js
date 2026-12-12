@@ -435,7 +435,7 @@ function bindSettings(){
     const body={historyCompleteFrom:f.historyCompleteFrom||'',commissionPct:n(f.commissionPct),deliveryFallback:f.deliveryFallback,deliveryPct:n(f.deliveryPct),taxPct:n(f.taxPct),taxBase:f.taxBase,excludeTenTenge:f.excludeTenTenge==='1',expenseCategories:String(f.expenseCategories).split(',').map(x=>x.trim()).filter(Boolean)};
     for(const k of ['commissionPct','deliveryPct','taxPct'])if(!Number.isFinite(body[k])||body[k]<0||body[k]>100)return showMsg('Проценты должны быть числами от 0 до 100','warn');
     btn.disabled=true;
-    try{const r=await api('settings',{},{body});state.settings=r.settings;state.data=null;showMsg('Настройки сохранены','info',2500);renderPanel()}
+    try{const r=await api('settings',{},{body});state.settings=r.settings;state.data=null;showMsg('Настройки сохранены','info',2500);renderPanel();window.dispatchEvent(new CustomEvent('gb:analytics-settings-changed',{detail:r.settings}))}
     catch(e){showMsg('Не удалось сохранить: '+esc(e.message),'error')}finally{btn.disabled=false}
   };
 }
