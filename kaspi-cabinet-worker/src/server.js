@@ -7,6 +7,9 @@
 //   POST /code {code}       код подтверждения, который ввели на сайте
 //   POST /relogin           «Повторить вход»
 //   POST /session {storageState}  сессия после ручного входа (npm run login:manual -- --push)
+//   GET  /summary           итог дня робота чатов и отзывов (без текстов переписки)
+//   GET  /probe             разметка виджета «Сообщения» для правки селекторов (без текстов)
+//   POST /release {name}    снова отвечать покупателю, чей чат был остановлен из-за возврата
 
 const http = require('node:http');
 const crypto = require('node:crypto');
@@ -50,7 +53,7 @@ function readJson(req, limit) {
   });
 }
 
-function createServer({ secret, gate, onRelogin, onSession, now = () => Date.now() }) {
+function createServer({ secret, gate, onRelogin, onSession, routes = {}, now = () => Date.now() }) {
   let codeTries = [];
 
   return http.createServer(async (req, res) => {
@@ -59,7 +62,7 @@ function createServer({ secret, gate, onRelogin, onSession, now = () => Date.now
     try {
       if (route === 'GET /health') return send(res, 200, { ok: true });
 
-      if (!secret) return send(res, 503, { ok: false, error: 'На воркере не задан KASPI_WORKER_SECRET' });
+      if (!secret) return send(res, 503, { ok: false, error: 'На воркере не задан GB_ACCESS_CODE (или KASPI_WORKER_SECRET)' });
       const header = String(req.headers.authorization || '');
       if (!sameSecret(header, `Bearer ${secret}`)) return send(res, 401, { ok: false, error: 'Unauthorized' });
 
@@ -86,6 +89,10 @@ function createServer({ secret, gate, onRelogin, onSession, now = () => Date.now
           return send(res, 200, { ok: true, ...gate.snapshot() });
         }
         default:
+          if (routes[route]) {
+            const body = req.method === 'POST' ? await readJson(req, 16_384) : {};
+            return send(res, 200, { ok: true, ...(await routes[route](body)) });
+          }
           return send(res, 404, { ok: false, error: 'Not found' });
       }
     } catch (error) {

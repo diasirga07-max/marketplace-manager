@@ -24,8 +24,8 @@ const S = require('./selectors');
 
 async function pushToWorker(state) {
   const base = String(process.env.KASPI_WORKER_URL || '').replace(/\/+$/, '');
-  const secret = String(process.env.KASPI_WORKER_SECRET || '');
-  if (!base || !secret) throw new Error('Для --push нужны KASPI_WORKER_URL и KASPI_WORKER_SECRET');
+  const secret = config.workerSecret();
+  if (!base || !secret) throw new Error('Для --push нужны KASPI_WORKER_URL и GB_ACCESS_CODE (или KASPI_WORKER_SECRET)');
   const response = await fetch(`${base}/session`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${secret}` },

@@ -1,5 +1,7 @@
 'use strict';
 
+const { kaspiWorkerSecret } = require('../kaspi-worker-secret');
+
 // «Нужен код»: связь сайта с воркером входа в кабинет Kaspi (папка kaspi-cabinet-worker).
 // Served by api/data.js with module=kaspi-login (/api/kaspi-login is rewritten there).
 // Every op requires GB_ACCESS_CODE (lib/access-guard.js) except op=health.
@@ -31,7 +33,7 @@ function body(req) {
 
 function workerConfig() {
   const url = String(process.env.KASPI_WORKER_URL || '').trim().replace(/\/+$/, '');
-  const secret = String(process.env.KASPI_WORKER_SECRET || '').trim();
+  const secret = kaspiWorkerSecret();
   return { url, secret, configured: Boolean(url && secret) };
 }
 
@@ -81,7 +83,7 @@ function createHandler({ fetchImpl } = {}) {
       }
       if (op === 'health') return send(res, 200, { ok: true, configured: cfg.configured });
       if (!cfg.configured) {
-        return send(res, 200, { ok: true, configured: false, status: 'not_configured', message: 'Воркер входа в Kaspi не подключён: нет KASPI_WORKER_URL или KASPI_WORKER_SECRET' });
+        return send(res, 200, { ok: true, configured: false, status: 'not_configured', message: 'Воркер входа в Kaspi не подключён: нет KASPI_WORKER_URL (или GB_ACCESS_CODE)' });
       }
       switch (op) {
         case 'status': {

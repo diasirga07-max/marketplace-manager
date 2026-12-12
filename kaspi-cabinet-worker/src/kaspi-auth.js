@@ -6,10 +6,11 @@
 //   1. Открывает кабинет с сохранённой сессией (storageState).
 //   2. Если кабинет открылся — обновляет файл сессии и больше ничего не делает.
 //   3. Если сессия истекла — вводит KASPI_LOGIN / KASPI_PASSWORD и нажимает «Войти».
-//   4. Если Kaspi просит код — ждёт, пока человек введёт его на сайте (login-gate).
+//   4. Если Kaspi просит код — сам читает его из письма noreply@kaspi.kz в Gmail
+//      (gmail-code.js). Пока письма нет, код можно ввести и на сайте (login-gate).
 //   5. Если Kaspi показывает капчу — останавливается и ничего на ней не нажимает.
-//   6. После капчи, неверного пароля или серии неудачных попыток сам больше не входит,
-//      пока на сайте не нажмут «Повторить вход».
+//   6. После любой неудачи (капча, неверный пароль, код не пришёл, другая ошибка)
+//      сам больше не входит, пока на сайте не нажмут «Повторить вход».
 //
 // Пароль передаётся только в driver.fill() поля пароля и нигде больше не хранится.
 
@@ -77,13 +78,48 @@ async function waitOutcome(driver, cfg, { phase, timeoutMs = cfg.outcomeTimeoutM
 const STOP_CAPTCHA = 'Kaspi просит пройти капчу. Воркер капчу не проходит: войдите вручную командой «npm run login:manual -- --push», затем нажмите «Повторить вход».';
 const STOP_BAD_CREDENTIALS = 'Kaspi не принял логин или пароль. Проверьте KASPI_LOGIN и KASPI_PASSWORD, затем нажмите «Повторить вход».';
 
-async function login({ driver, cfg, gate, creds }) {
+// Ждём код: письмо из Gmail или ввод на сайте, что придёт раньше.
+// Письмо отдаёт код в тот же gate.submitCode(), поэтому дальше путь общий.
+async function obtainCode({ gate, mail, cfg, attempt, since }) {
+  const minutes = cfg.codeWaitMinutes;
+  const mailOn = Boolean(mail && mail.configured);
+  const message = attempt > 1
+    ? (mailOn ? 'Код не подошёл. Жду новое письмо от Kaspi или введите код здесь.' : 'Код не подошёл. Введите новый код от Kaspi.')
+    : (mailOn ? 'Kaspi запросил код подтверждения. Читаю его из почты; можно ввести и здесь.' : 'Kaspi прислал код подтверждения (SMS или почта). Введите его здесь.');
+  const waiting = gate.waitForCode({
+    timeoutMs: minutes * 60_000,
+    attempt,
+    message,
+    timeoutMessage: `Код подтверждения не пришёл за ${minutes} мин. Вход остановлен; нажмите «Повторить вход», чтобы запросить новый код.`,
+  });
+  if (!mailOn) return waiting;
+
+  const stop = new AbortController();
+  mail.waitForCode({ since, timeoutMs: minutes * 60_000, signal: stop.signal })
+    .then((code) => {
+      if (!stop.signal.aborted) gate.submitCode(code, { source: 'mail' });
+    })
+    .catch((error) => {
+      if (error && error.code === 'mail_error' && gate.snapshot().status === 'code_needed') {
+        const { codeAttempt, expiresAt } = gate.snapshot();
+        gate.set('code_needed', { codeAttempt, expiresAt, message: `${error.message}. Введите код от Kaspi здесь.` });
+      }
+    });
+  try {
+    return await waiting;
+  } finally {
+    stop.abort();
+  }
+}
+
+async function login({ driver, cfg, gate, creds, mail = null, now = () => Date.now() }) {
   if (await driver.find('captcha')) throw new LoginStop('captcha_needed', STOP_CAPTCHA);
 
   const isEmail = creds.login.includes('@');
   await driver.clickText(isEmail ? S.emailTab : S.phoneTab, { roles: ['tab', 'button'] }).catch(() => false);
 
   const loginField = await waitFor(driver, 'loginInput', cfg.fieldTimeoutMs || 20_000);
+  const codeRequestedAt = now(); // письма с кодом раньше этой минуты не считаются
   if (!loginField) throw new Error('На странице входа Kaspi не найдено поле логина (src/selectors.js)');
   await driver.fill(loginField, creds.login, { masked: !isEmail });
 
@@ -109,11 +145,7 @@ async function login({ driver, cfg, gate, creds }) {
     if (outcome === 'code' || outcome === 'code_rejected') {
       attempt += 1;
       if (attempt > 3) throw new LoginStop('login_failed', 'Код подтверждения не подошёл 3 раза. Нажмите «Повторить вход», чтобы начать заново.');
-      const code = await gate.waitForCode({
-        timeoutMs: cfg.codeWaitMinutes * 60_000,
-        attempt,
-        message: attempt > 1 ? 'Код не подошёл. Введите новый код от Kaspi.' : 'Kaspi прислал код подтверждения (SMS или почта). Введите его здесь.',
-      });
+      const code = await obtainCode({ gate, mail, cfg, attempt, since: codeRequestedAt });
       const codeField = await driver.find('codeInput');
       if (!codeField) throw new Error('Поле для кода пропало со страницы Kaspi');
       await driver.fill(codeField, code);
@@ -126,7 +158,7 @@ async function login({ driver, cfg, gate, creds }) {
 }
 
 // browser: Playwright Browser. makeDriver(page) → driver. credentials() → { login, password }.
-function createCabinetSession({ browser, gate, store, cfg, credentials, makeDriver, now = () => Date.now() }) {
+function createCabinetSession({ browser, gate, store, cfg, credentials, makeDriver, mail = null, now = () => Date.now() }) {
   let context = null;
   let page = null;
   let driver = null;
@@ -168,7 +200,7 @@ function createCabinetSession({ browser, gate, store, cfg, credentials, makeDriv
     gate.set('logging_in');
     try {
       if (!isLoginUrl(driver.url())) await driver.goto(cfg.loginUrl);
-      await login({ driver, cfg, gate, creds: credentials() });
+      await login({ driver, cfg, gate, creds: credentials(), mail, now });
     } catch (error) {
       if (error instanceof LoginStop) {
         gate.set(error.status, { message: error.message });
@@ -181,13 +213,13 @@ function createCabinetSession({ browser, gate, store, cfg, credentials, makeDriv
         gate.set('login_failed', { message: error.message });
         return { ok: false, status: 'login_failed' };
       }
-      gate.set('error', { message: redact(error && error.message ? error.message : String(error)) });
+      gate.set('error', { message: `Вход не удался: ${redact(error && error.message ? error.message : String(error))}. Нажмите «Повторить вход».` });
       return { ok: false, status: 'error' };
     }
 
     await driver.goto(cfg.cabinetUrl);
     if (!(await isLoggedIn(driver, cfg))) {
-      gate.set('error', { message: 'После входа кабинет Kaspi не открылся' });
+      gate.set('error', { message: 'После входа кабинет Kaspi не открылся. Нажмите «Повторить вход».' });
       return { ok: false, status: 'error' };
     }
     await saveSession();
@@ -218,4 +250,4 @@ function createCabinetSession({ browser, gate, store, cfg, credentials, makeDriv
   return { ensure, unblock, replaceState, close, getPage: () => page };
 }
 
-module.exports = { createCabinetSession, login, isLoggedIn, waitOutcome, isLoginUrl, LoginStop };
+module.exports = { createCabinetSession, login, obtainCode, isLoggedIn, waitOutcome, isLoginUrl, LoginStop };

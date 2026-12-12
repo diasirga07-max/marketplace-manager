@@ -120,3 +120,20 @@ test('без KASPI_WORKER_SECRET API закрыто', async () => {
     server.close();
   }
 });
+
+test('секрет воркера из GB_ACCESS_CODE совпадает с сайтом', () => {
+  const { workerSecret } = require('../src/config');
+  const { kaspiWorkerSecret } = require('../../vercel-site/lib/kaspi-worker-secret');
+  const saved = { a: process.env.GB_ACCESS_CODE, s: process.env.KASPI_WORKER_SECRET };
+  process.env.GB_ACCESS_CODE = 'site-code-1';
+  delete process.env.KASPI_WORKER_SECRET;
+  const derived = workerSecret();
+  assert.equal(derived.length, 64);
+  assert.equal(derived, kaspiWorkerSecret(process.env));
+  assert.notEqual(derived, 'site-code-1');
+  process.env.KASPI_WORKER_SECRET = 'explicit';
+  assert.equal(workerSecret(), 'explicit');
+  assert.equal(kaspiWorkerSecret(process.env), 'explicit');
+  if (saved.a === undefined) delete process.env.GB_ACCESS_CODE; else process.env.GB_ACCESS_CODE = saved.a;
+  if (saved.s === undefined) delete process.env.KASPI_WORKER_SECRET; else process.env.KASPI_WORKER_SECRET = saved.s;
+});

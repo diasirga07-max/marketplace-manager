@@ -76,7 +76,8 @@ function setup(options = {}) {
   };
   const gate = createLoginGate();
   let now = 1_000_000;
-  const session = createCabinetSession({ browser, gate, store, cfg, credentials: creds, makeDriver: () => driver, now: () => now });
+  const config = { ...cfg, ...(options.codeWaitMinutes ? { codeWaitMinutes: options.codeWaitMinutes } : {}) };
+  const session = createCabinetSession({ browser, gate, store, cfg: config, credentials: creds, makeDriver: () => driver, mail: options.mail || null, now: () => now });
   return { site, gate, session, saved, contexts, tick: (ms) => { now += ms; } };
 }
 
@@ -166,22 +167,85 @@ test('неверный пароль: статус login_failed, без повт�
   assert.ok(t.gate.blocked());
 });
 
-test('после 3 неудачных попыток за час воркер ставит паузу', async () => {
-  // Kaspi ничего не отвечает: статус error, автоматические повторы по таймеру.
+test('ошибка входа: воркер не повторяет вход по кругу', async () => {
+  // Kaspi ничего не отвечает: статус error, дальше только «Повторить вход».
+  const t = setup({ after: 'none' });
+  const first = await t.session.ensure();
+  assert.equal(first.status, 'error');
+  assert.ok(t.gate.blocked());
+  const fills = t.site.fills.length;
+  t.tick(15 * 60_000);
+  assert.equal((await t.session.ensure()).status, 'error');
+  assert.equal(t.site.fills.length, fills); // по таймеру не входили
+  t.session.unblock();
+  assert.equal((await t.session.ensure()).status, 'error');
+  assert.ok(t.site.fills.length > fills);
+});
+
+test('больше 3 попыток за час: пауза', async () => {
   const t = setup({ after: 'none' });
   for (let i = 0; i < 3; i += 1) {
-    const r = await t.session.ensure();
-    assert.equal(r.status, 'error');
+    await t.session.ensure();
+    t.gate.set('checking'); // снять блокировку, не возвращая попытку
     t.tick(60_000);
   }
   const fills = t.site.fills.length;
-  const paused = await t.session.ensure();
-  assert.equal(paused.status, 'paused');
-  assert.equal(t.site.fills.length, fills);
-  t.tick(3_600_000); // через час — снова можно, но только после «Повторить вход»
   assert.equal((await t.session.ensure()).status, 'paused');
-  t.session.unblock();
-  assert.equal((await t.session.ensure()).status, 'error');
+  assert.equal(t.site.fills.length, fills);
+});
+
+test('код из почты Gmail вводится сам', async () => {
+  const calls = [];
+  const mail = {
+    configured: true,
+    async waitForCode(opts) { calls.push(opts); await new Promise((r) => setTimeout(r, 5)); return '123456'; },
+  };
+  const t = setup({ after: 'code', mail });
+  const result = await t.session.ensure();
+  assert.equal(result.ok, true);
+  assert.equal(t.site.fills.at(-1).value, '123456');
+  assert.equal(calls.length, 1);
+  assert.equal(typeof calls[0].since, 'number');
+  assert.equal(t.gate.snapshot().codeSource, 'mail');
+});
+
+test('код ввели на сайте раньше письма: чтение почты отменяется', async () => {
+  let signal;
+  const mail = {
+    configured: true,
+    waitForCode(opts) {
+      signal = opts.signal;
+      return new Promise((resolve, reject) => opts.signal.addEventListener('abort', () => reject(Object.assign(new Error('x'), { code: 'cancelled' }))));
+    },
+  };
+  const t = setup({ after: 'code', mail });
+  const running = t.session.ensure();
+  for (let i = 0; i < 100 && t.gate.snapshot().status !== 'code_needed'; i += 1) await new Promise((r) => setImmediate(r));
+  assert.match(t.gate.snapshot().message, /почты/);
+  t.gate.submitCode('123456');
+  assert.equal((await running).ok, true);
+  assert.equal(signal.aborted, true);
+});
+
+test('код не пришёл вовремя: стоп и понятное сообщение', async () => {
+  const mail = { configured: true, waitForCode: () => new Promise(() => {}) };
+  const t = setup({ after: 'code', mail, codeWaitMinutes: 0.0005 });
+  const keepAlive = setInterval(() => {}, 5); // таймер ожидания кода unref()
+  const result = await t.session.ensure();
+  clearInterval(keepAlive);
+  assert.equal(result.ok, false);
+  const snap = t.gate.snapshot();
+  assert.equal(snap.status, 'code_expired');
+  assert.match(snap.message, /не пришёл/);
+  assert.ok(t.gate.blocked());
+});
+
+test('смена статуса на блокирующий видна подписчику (для письма владельцу)', async () => {
+  const t = setup({ after: 'bad' });
+  const seen = [];
+  t.gate.onChange((snap, prev) => seen.push([prev, snap.status]));
+  await t.session.ensure();
+  assert.deepEqual(seen.at(-1), ['logging_in', 'login_failed']);
 });
 
 test('в состоянии для сайта нет пароля и логина', async () => {

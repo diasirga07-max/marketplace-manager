@@ -1,7 +1,8 @@
 'use strict';
 
 // Журнал без секретов. Любая строка перед выводом проходит redact():
-// значения KASPI_LOGIN, KASPI_PASSWORD, KASPI_WORKER_SECRET и введённые коды
+// значения KASPI_LOGIN, KASPI_PASSWORD, KASPI_WORKER_SECRET, GMAIL_APP_PASSWORD,
+// GB_ACCESS_CODE и коды подтверждения
 // заменяются на ***. installConsoleGuard() делает то же для console.* целиком,
 // чтобы секрет не попал в вывод даже из чужой ошибки (например, Playwright).
 
@@ -10,7 +11,15 @@ const util = require('node:util');
 const extraSecrets = new Set();
 
 function secrets() {
-  const list = [process.env.KASPI_PASSWORD, process.env.KASPI_LOGIN, process.env.KASPI_WORKER_SECRET, ...extraSecrets]
+  const list = [
+    process.env.KASPI_PASSWORD,
+    process.env.KASPI_LOGIN,
+    process.env.KASPI_WORKER_SECRET,
+    process.env.GMAIL_APP_PASSWORD,
+    process.env.GMAIL_APP_PASSWORD ? String(process.env.GMAIL_APP_PASSWORD).replace(/\s+/g, '') : '',
+    process.env.GB_ACCESS_CODE,
+    ...extraSecrets,
+  ]
     .map((s) => (s == null ? '' : String(s)))
     .filter((s) => s.length >= 3);
   // Длинные сначала: пароль может содержать логин и наоборот.

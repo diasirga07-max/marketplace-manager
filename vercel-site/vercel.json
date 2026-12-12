@@ -17,6 +17,10 @@
       "destination": "/api/data?module=reviews"
     },
     {
+      "source": "/api/kaspi-robot",
+      "destination": "/api/data?module=kaspi-robot"
+    },
+    {
       "source": "/api/kaspi-login",
       "destination": "/api/data?module=kaspi-login"
     },

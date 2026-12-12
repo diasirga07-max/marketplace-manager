@@ -18,11 +18,28 @@ const { createSessionStore } = require('./session-store');
 const { createCabinetSession } = require('./kaspi-auth');
 const { createPlaywrightDriver } = require('./playwright-driver');
 const { createServer } = require('./server');
+const { createGmailCodeReader } = require('./gmail-code');
+const { createNotifier } = require('./notify');
+const { createSiteApi } = require('./site-api');
+const { createRobotState } = require('./robot-state');
+const { createChatRobot } = require('./chat/robot');
+const { createReviewsRobot } = require('./reviews-robot');
+const { createProductInfo } = require('./product-info');
+const { createSummary } = require('./summary');
+const fs = require('node:fs');
+
+const BLOCK_TEXT = {
+  captcha_needed: 'Kaspi попросил капчу',
+  login_failed: 'Kaspi не принял логин или пароль',
+  paused: 'слишком много попыток входа за час',
+  code_expired: 'код подтверждения не пришёл вовремя',
+  error: 'вход не удался',
+};
 
 async function main() {
   if (removedDebug.length) log.warn(`Сняты ${removedDebug.join(', ')}: в этом режиме Playwright печатает введённые значения`);
   const cfg = config.settings();
-  if (!cfg.workerSecret) log.warn('Не задан KASPI_WORKER_SECRET: сайт не сможет показать «Нужен код»');
+  if (!cfg.workerSecret) log.warn('Не задан GB_ACCESS_CODE (или KASPI_WORKER_SECRET): сайт не сможет показать «Нужен код»');
   try {
     config.credentials();
   } catch (error) {
@@ -31,15 +48,40 @@ async function main() {
 
   const gate = createLoginGate();
   const store = createSessionStore(cfg.sessionFile);
+  const mail = createGmailCodeReader({ user: cfg.gmailUser, password: cfg.gmailAppPassword });
+  if (!mail.configured) log.warn('Не заданы GMAIL_USER и GMAIL_APP_PASSWORD: код подтверждения придётся вводить на сайте');
+  const notifier = createNotifier({ user: cfg.gmailUser, password: cfg.gmailAppPassword, to: cfg.notifyTo });
+  const notify = (m) => notifier.notify(m);
+  const site = createSiteApi({ baseUrl: cfg.siteUrl, accessCode: cfg.accessCode });
+  if (!site.configured) log.warn('Не задан GB_ACCESS_CODE: робот чатов и отзывов не работает');
+
+  // Вход остановился → письмо владельцу (не чаще раза в 6 часов на одну причину).
+  gate.onChange((snap, previous) => {
+    if (!gate.BLOCKING.has(snap.status) || snap.status === previous) return;
+    notify({
+      key: `login:${snap.status}`,
+      subject: `Kaspi: автовход остановлен (${BLOCK_TEXT[snap.status] || snap.status})`,
+      text: `${snap.message || BLOCK_TEXT[snap.status]}\n\nРобот сам больше не входит, чтобы Kaspi не заблокировал вход. Откройте ${cfg.siteUrl} и нажмите «Повторить вход» в баннере вверху.`,
+    });
+  });
+
   const browser = await chromium.launch({ headless: cfg.headless });
   const session = createCabinetSession({
     browser,
     gate,
     store,
     cfg,
+    mail,
     credentials: config.credentials,
     makeDriver: (page) => createPlaywrightDriver(page),
   });
+
+  const state = createRobotState(cfg.robotStateFile);
+  state.load();
+  const productInfo = createProductInfo({ getContext: () => { const p = session.getPage(); return p ? p.context() : null; } });
+  const chats = createChatRobot({ cfg, state, site, notify, log, productInfo });
+  const reviews = createReviewsRobot({ cfg, state, site, log });
+  const summary = createSummary({ cfg, state, site, notify, gate, log });
 
   // Один вход за раз: проверка по таймеру, «Повторить вход» и автоответчик ждут друг друга.
   let chain = Promise.resolve();
@@ -65,18 +107,66 @@ async function main() {
       session.unblock();
       check('повторить вход').catch((e) => log.error('Вход:', e.message));
     },
-    onSession: async (state) => {
-      await serial(() => session.replaceState(state));
+    onSession: async (storageState) => {
+      await serial(() => session.replaceState(storageState));
       check('сессия после ручного входа').catch((e) => log.error('Вход:', e.message));
+    },
+    routes: {
+      'GET /summary': async () => ({
+        ...summary.current(),
+        robot: { enabled: cfg.robot && site.configured, dryRun: cfg.dryRun, chats: chats.status(), reviews: reviews.status(), everyMinutes: cfg.chatEveryMinutes },
+      }),
+      'GET /probe': async () => {
+        try {
+          return JSON.parse(fs.readFileSync(cfg.probeFile, 'utf8'));
+        } catch {
+          return { probe: null };
+        }
+      },
+      'POST /release': async (body) => {
+        const released = state.release(String(body.name || ''));
+        state.save();
+        return { released };
+      },
     },
   });
   server.listen(cfg.port, () => log.info(`Воркер слушает порт ${cfg.port}`));
 
-  check('запуск').catch((e) => log.error('Вход:', e.message));
-  const timer = setInterval(() => check('по таймеру').catch((e) => log.error('Вход:', e.message)), cfg.checkMinutes * 60_000);
+  // Каждые 2 минуты: проверить вход → ответить в чатах → отзывы → итог дня.
+  let running = false;
+  async function tick(reason) {
+    if (running) return;
+    running = true;
+    try {
+      const result = await check(reason);
+      if (cfg.robot && site.configured && result.ok) {
+        await serial(async () => {
+          const page = session.getPage();
+          const c = await chats.run(page).catch((e) => ({ error: e.message }));
+          if (c.error) log.warn('Чаты:', c.error);
+          else if (c.checked) log.info(`Чаты: открыто ${c.checked}`);
+          if (cfg.reviews) {
+            const r = await reviews.run(page).catch((e) => ({ error: e.message }));
+            if (r.error) log.warn('Отзывы:', r.error);
+          }
+          await page.goto(cfg.cabinetUrl, { waitUntil: 'domcontentloaded' }).catch(() => {});
+        });
+      }
+      await summary.maybeSend().catch((e) => log.warn('Итог дня:', e.message));
+      state.save();
+    } catch (error) {
+      log.error('Проход робота:', error.message);
+    } finally {
+      running = false;
+    }
+  }
+
+  tick('запуск');
+  const timer = setInterval(() => tick('по таймеру'), cfg.chatEveryMinutes * 60_000);
 
   async function shutdown() {
     clearInterval(timer);
+    state.save();
     gate.cancel('Воркер остановлен');
     server.close();
     await session.close();
