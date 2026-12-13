@@ -16,7 +16,7 @@ const STALE_MS=5*60000;
 const EXT_MIN='1.6.0';
 const EXT_ZIP='/grants-book-kaspi-date-extension-latest.zip';
 const VIEW_KEY='gbPriemkaView';
-const S={editing:'',autoChecked:new Set(),extSeen:'',pp:new Map(),sel:new Set(),ppBusy:'',ppStop:false,onlyMovable:false,rerender:null,open:false,list:null,listAt:0,listLoading:false,listError:'',day:'',days:new Map(),dayLoading:'',dayError:'',view:(()=>{try{return localStorage.getItem(VIEW_KEY)==='products'?'products':'orders'}catch{return 'orders'}})(),group:'all',q:'',overflow:'',seq:0};
+const S={editing:'',autoChecked:new Set(),extSeen:'',pp:new Map(),sel:new Set(),ppBusy:'',ppStop:false,ppFilter:'all',rerender:null,open:false,list:null,listAt:0,listLoading:false,listError:'',day:'',days:new Map(),dayLoading:'',dayError:'',view:(()=>{try{return localStorage.getItem(VIEW_KEY)==='products'?'products':'orders'}catch{return 'orders'}})(),group:'all',q:'',overflow:'',seq:0};
 
 const $=(s,r=document)=>r.querySelector(s);
 const esc=v=>String(v==null?'':v).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -69,6 +69,8 @@ function kaspiReq(payload,timeout=180000){
 const ppOf=code=>S.pp.get(code)||{state:'idle',options:[]};
 function setPP(code,v){S.pp.set(code,{...ppOf(code),...v})}
 const movable=code=>{const x=ppOf(code);return x.state==='ready'&&x.options&&x.options.length>0};
+// Цвет строки заказа: зелёный — дату можно перенести (или уже перенесли), красный — Kaspi не даёт.
+const ppKind=code=>{const x=ppOf(code);if(x.state==='done'||movable(code))return 'can';if(x.state==='ready')return 'cannot';return ''};
 function rerender(){if(S.rerender)S.rerender()}
 // Даты переноса — порциями по 30 заказов: первые ответы видны сразу, а «Изменить дату»
 // у одного заказа не ждёт, пока проверится весь день.
@@ -214,7 +216,12 @@ function addStyle(){
 .gpk-ppopt:hover{background:var(--accent);color:#fff}.gpk-ppopt:disabled{opacity:.45;cursor:default;background:transparent;color:var(--accent)}
 .gpk-link{border:0;background:none;color:var(--accent);font:700 12px/1.2 inherit;font-family:inherit;cursor:pointer;padding:2px 0}
 .gpk-ppok{color:#12a05c;font-weight:800}.gpk-pperr{color:var(--red);font-weight:600}
-.gpk-row.sel{background:rgba(0,122,255,.06)}
+.gpk-row.gpk-order{border-radius:12px;padding-left:12px;padding-right:12px;margin-bottom:6px;border:1px solid transparent;border-bottom-color:var(--line)}
+.gpk-row.gpk-order.can{background:rgba(18,183,106,.09);border-color:rgba(18,183,106,.35);box-shadow:inset 5px 0 0 #12b76a}
+.gpk-row.gpk-order.cannot{background:rgba(240,68,56,.08);border-color:rgba(240,68,56,.32);box-shadow:inset 5px 0 0 #f04438}
+.gpk-row.sel{outline:2px solid rgba(0,122,255,.55);outline-offset:-2px}
+.gpk-ppyes{color:#0f8a50;font-weight:700}.gpk-ppno{color:var(--red);font-weight:700}
+.gpk-chip-can.on{background:#12b76a;border-color:#12b76a;color:#fff}.gpk-chip-cannot.on{background:#f04438;border-color:#f04438;color:#fff}
 .gpk-ppedit{color:var(--ink);font-weight:700}
 .gpk-ppedit select{border:1px solid var(--accent);background:var(--card);color:var(--ink);border-radius:9px;padding:6px 9px;font:600 13px/1.2 inherit;font-family:inherit}
 .gpk-ppedit .gpk-btn{padding:6px 11px}
@@ -272,12 +279,12 @@ async function loadDay(day){
   }catch(e){if(seq===S.seq)S.dayError=e.message}
   finally{if(seq===S.seq){S.dayLoading='';renderDays();renderMain()}}
 }
-function selectDay(day){if(day===S.day&&(S.days.has(day)||S.dayLoading===day))return;if(S.ppBusy){toast('Дождитесь окончания переноса','warn');return}S.day=day;S.q='';S.group='all';S.sel.clear();S.onlyMovable=false;S.editing='';renderDays();loadDay(day);
+function selectDay(day){if(day===S.day&&(S.days.has(day)||S.dayLoading===day))return;if(S.ppBusy){toast('Дождитесь окончания переноса','warn');return}S.day=day;S.q='';S.group='all';S.sel.clear();S.ppFilter='all';S.editing='';renderDays();loadDay(day);
   const chip=root&&root.querySelector(`[data-day="${day}"]`);if(chip&&chip.scrollIntoView)chip.scrollIntoView({block:'nearest',inline:'nearest',behavior:'smooth'})}
 async function refresh(){
   if(S.ppBusy){toast('Дождитесь окончания переноса','warn');return}
   const b=$('#gpkRefresh',root);if(b){b.disabled=true;b.textContent='Обновляю…'}
-  S.days.clear();S.pp.clear();S.sel.clear();S.onlyMovable=false;S.editing='';S.autoChecked.clear();
+  S.days.clear();S.pp.clear();S.sel.clear();S.ppFilter='all';S.editing='';S.autoChecked.clear();
   await loadList(true);
   if(b){b.disabled=false;b.textContent='↻ Обновить'}
   await loadDay(S.day);
@@ -312,7 +319,7 @@ function filteredOrders(data){
   return (data.orders||[]).filter(o=>{
     const items=o.items||[];
     if(S.group!=='all'&&!items.some(it=>itemGroup(it)===S.group))return false;
-    if(S.onlyMovable&&!movable(o.code)&&ppOf(o.code).state!=='done')return false;
+    if(S.ppFilter!=='all'&&ppKind(o.code)!==S.ppFilter)return false;
     return matches([o.code,o.city,...items.flatMap(it=>[it.name,it.sku])].join(' '));
   });
 }
@@ -342,7 +349,8 @@ function orderRow(o,today){
     :`<span class="gpk-badge err">${esc(o.itemsError?'Товары не загрузились':'Нет позиций')}</span>`;
   const late=o.arrivalDate&&o.arrivalDate<today;
   const place=[o.city,MODES[o.deliveryMode]||''].filter(Boolean).join(' · ');
-  return `<div class="gpk-row gpk-order${S.sel.has(o.code)?' sel':''}">
+  const kind=ppKind(o.code);
+  return `<div class="gpk-row gpk-order${kind?' '+kind:''}${S.sel.has(o.code)?' sel':''}">
     <div class="gpk-oc"><a href="${KASPI_ORDER+encodeURIComponent(o.code)}" target="_blank" rel="noopener" title="Открыть заказ в кабинете Kaspi">${esc(o.code)} ↗</a><small>${esc(place||'—')}</small></div>
     <div class="gpk-items">${list}</div>
     <div class="gpk-when${late?' late':''}"><small>Прибытие</small>${o.arrivalDate?esc(shortDate(o.arrivalDate)):'—'}<small>Передача курьеру</small>${esc(fmtTime(o.transmissionPlanned))}</div>
@@ -356,13 +364,13 @@ function ppLine(o){
   if(x.state==='saving')return '<div class="gpk-pp">Сохраняю новую дату в Kaspi…</div>';
   if(x.state==='done')return `<div class="gpk-pp"><span class="gpk-ppok">✓ Новая дата прибытия: ${esc(longDate(x.movedTo))}</span></div>`;
   if(x.state==='error')return `<div class="gpk-pp"><span class="gpk-pperr">${esc(x.error||'Ошибка')}</span><button type="button" class="gpk-link" data-pp-open="${c}">Повторить</button></div>`;
-  if(!x.options.length)return '<div class="gpk-pp">📅 Kaspi не даёт перенести дату этого заказа</div>';
+  if(!x.options.length)return '<div class="gpk-pp"><span class="gpk-ppno">🔴 Kaspi не даёт перенести дату прибытия этого заказа</span></div>';
   const busy=!!S.ppBusy;
   if(S.editing===o.code&&!busy){
     return `<div class="gpk-pp gpk-ppedit"><span>Новая дата прибытия:</span><select data-pp-select="${c}" aria-label="Новая дата прибытия"><option value="">Выберите дату</option>${x.options.map(op=>`<option value="${op.days}|${esc(op.date)}">${esc(longDate(op.date))} (+${op.days} ${plural(op.days,'день','дня','дней')})</option>`).join('')}</select><button type="button" class="gpk-btn blue" data-pp-save="${c}" disabled>Сохранить</button><button type="button" class="gpk-btn" data-pp-cancel>Отмена</button></div>`;
   }
   const last=x.options[x.options.length-1].date;
-  return `<div class="gpk-pp"><label title="Для переноса нескольких заказов сразу"><input type="checkbox" data-pp-sel="${c}"${S.sel.has(o.code)?' checked':''}${busy?' disabled':''}>Выбрать</label>${busy?'':open}<span>можно до ${esc(shortDate(last))}</span></div>`;
+  return `<div class="gpk-pp"><label title="Для переноса нескольких заказов сразу"><input type="checkbox" data-pp-sel="${c}"${S.sel.has(o.code)?' checked':''}${busy?' disabled':''}>Выбрать</label>${busy?'':open}<span class="gpk-ppyes">🟢 можно перенести до ${esc(shortDate(last))}</span></div>`;
 }
 function setupCard(){
   const v=extVersion(),phone=/iPhone|iPad|Android/i.test(navigator.userAgent);
@@ -390,8 +398,10 @@ function ppBar(data){
   if(loading)parts.push(`<span class="gpk-spin" style="padding:0">Спрашиваю Kaspi, какие даты можно выбрать (${esc(ordersWord(loading))})…</span>`);
   else parts.push(`<button type="button" class="gpk-btn" id="gpkCheck">↻ ${checked?'Обновить даты из Kaspi':'Узнать даты из Kaspi'}</button>`);
   if(checked&&!loading){
-    parts.push(`<span>Можно перенести: <b>${nf.format(mov.length)}</b> из ${nf.format(codes.length)}</span>`);
-    if(mov.length)parts.push(`<button type="button" class="gpk-chip${S.onlyMovable?' on':''}" id="gpkOnlyMov">Только с переносом</button>`);
+    const cannot=codes.filter(c=>ppKind(c)==='cannot').length,can=codes.filter(c=>ppKind(c)==='can').length;
+    parts.push(`<button type="button" class="gpk-chip gpk-chip-can${S.ppFilter==='can'?' on':''}" data-ppf="can" title="Показать только эти">🟢 Можно перенести · ${nf.format(can)}</button>`);
+    parts.push(`<button type="button" class="gpk-chip gpk-chip-cannot${S.ppFilter==='cannot'?' on':''}" data-ppf="cannot" title="Показать только эти">🔴 Нельзя перенести · ${nf.format(cannot)}</button>`);
+    if(S.ppFilter!=='all')parts.push(`<button type="button" class="gpk-link" data-ppf="all">Показать все</button>`);
   }
   if(S.ppBusy)parts.push(`<b>${esc(S.ppBusy)}</b><button type="button" class="gpk-btn" id="gpkStop">Стоп</button>`);
   else if(sel.length){
@@ -446,7 +456,7 @@ function renderMain(){
     box.innerHTML=S.view==='orders'?ppBar(data):'';
     const on=(id,fn)=>{const b=$('#'+id,box);if(b)b.onclick=fn};
     on('gpkCheck',()=>checkDates(data.orders.map(o=>o.code)));
-    on('gpkOnlyMov',()=>{S.onlyMovable=!S.onlyMovable;renderBar();renderList()});
+    box.querySelectorAll('[data-ppf]').forEach(b=>b.onclick=()=>{const f=b.dataset.ppf;S.ppFilter=S.ppFilter===f?'all':f;renderBar();renderList()});
     on('gpkSelAll',()=>{data.orders.forEach(o=>{if(movable(o.code))S.sel.add(o.code)});renderBar();renderList()});
     on('gpkSelNone',()=>{S.sel.clear();renderBar();renderList()});
     on('gpkStop',()=>{S.ppStop=true;S.ppBusy='Останавливаю после текущего заказа…';renderBar()});
