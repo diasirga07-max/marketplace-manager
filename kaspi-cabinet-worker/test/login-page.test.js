@@ -59,9 +59,9 @@ test('email: поле вкладки «Email», кнопка его формы, 
 });
 
 test('селекторы: точные id полей Kaspi стоят первыми, код — name="security-code"', () => {
-  assert.equal(S.emailInput[0], '#user_email_field');
-  assert.equal(S.phoneInput[0], '#user_phone_field');
-  assert.equal(S.passwordInput[0], '#password_field');
+  assert.deepEqual(S.emailInput.slice(0, 2), ['input#user_email_field', '#user_email_field input']);
+  assert.deepEqual(S.phoneInput.slice(0, 2), ['input#user_phone_field', '#user_phone_field input']);
+  assert.deepEqual(S.passwordInput.slice(0, 2), ['input#password_field', '#password_field input']);
   assert.equal(S.codeInput[0], 'input[name="security-code"]');
   assert.ok(S.emailTab.test('Email') && S.phoneTab.test('Телефон'));
 });
