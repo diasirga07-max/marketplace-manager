@@ -497,7 +497,7 @@ async function cron() {
   }
   await store.kv.setLock('check', 290_000);
   try {
-    const table = await store.readTable();
+    const table = await store.readTable({ patient: true });
     const enabled = table.items.filter((row) => row.enabled).map((row) => row.sku);
     if (!enabled.length) {
       await refreshFeed({ settings, table }).catch(() => null);
@@ -552,7 +552,7 @@ async function refreshFeed({ settings, table } = {}) {
   const s = settings || await store.getSettings({ fresh: true });
   let snapshot;
   try {
-    const [t, results] = await Promise.all([table || store.readTable(), store.getResults({ fresh: store.kv.durable() })]);
+    const [t, results] = await Promise.all([table || store.readTable({ patient: true }), store.getResults({ fresh: store.kv.durable() })]);
     snapshot = buildFeed({ settings: s, rows: t.items, results });
   } catch (error) {
     // Could not read the table: never keep stale live prices — send none.

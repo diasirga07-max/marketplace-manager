@@ -108,10 +108,12 @@ function requireSheets() {
   if (!sheets.configured()) throw httpError('GOOGLE_SERVICE_ACCOUNT_JSON не настроен — раздел «Демпинг» хранит данные в Google Sheets', 503);
 }
 
-async function readTable() {
+// patient: wait for a slow spreadsheet (cron jobs and writes); pages keep the quick 10-second limit.
+async function readTable({ patient = false } = {}) {
   requireSheets();
-  await sheets.ensureSheet(TAB, HEADER, { hidden: false, frozenRows: 1 });
-  const rows = await sheets.getValues(TAB, 'A1:Z');
+  const read = patient ? sheets.PATIENT : undefined;
+  await sheets.ensureSheet(TAB, HEADER, { hidden: false, frozenRows: 1, read });
+  const rows = await sheets.getValues(TAB, 'A1:Z', read);
   let header = (rows[0] || []).map((value) => String(value ?? '').trim());
   if (!header.some(Boolean)) header = [];
   let cols = resolveColumns(header, 'demping');
@@ -155,7 +157,7 @@ function buildRow(cols, header, values) {
 
 async function appendItems(list) {
   return withTableLock(async () => {
-    const table = await readTable();
+    const table = await readTable({ patient: true });
     const existing = new Set(table.items.map((item) => item.sku));
     const fresh = list.filter((item) => item.sku && !existing.has(item.sku));
     if (!fresh.length) return [];
@@ -169,7 +171,7 @@ async function appendItems(list) {
 // updates: [{ sku, fields: { enabled, min, max, step, lower, raise, kaspiCode } }]
 async function updateSettings(updates) {
   return withTableLock(async () => {
-    const table = await readTable();
+    const table = await readTable({ patient: true });
     const bySku = new Map(table.items.map((item) => [item.sku, item]));
     const data = [];
     const missing = [];
@@ -189,7 +191,7 @@ async function updateSettings(updates) {
 async function removeItems(skus) {
   const drop = new Set(skus.map(cleanSku));
   return withTableLock(async () => {
-    const table = await readTable();
+    const table = await readTable({ patient: true });
     const keep = table.rows.slice(1).filter((row) => {
       const sku = cleanSku(row[table.cols.sku]);
       return sku && !drop.has(sku);
@@ -209,7 +211,7 @@ async function removeItems(skus) {
 // Mirror of the check results into the sheet (columns found by header).
 async function writeResults(results) {
   return withTableLock(async () => {
-    const table = await readTable();
+    const table = await readTable({ patient: true });
     const data = [];
     for (const item of table.items) {
       const r = results[item.sku];

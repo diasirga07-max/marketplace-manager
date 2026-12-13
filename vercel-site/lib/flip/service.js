@@ -19,6 +19,7 @@ const SEEN_TTL_MS = 60 * 86_400_000; // forget ids that left the queue 60+ days 
 const DAY_MS = 86_400_000;
 const INITIAL_SEEN = 1;              // firstSeenAt of orders found by the very first sync (not "new")
 const CHECK_MAX_AGE_MS = 55_000;     // the site checks once a minute; one Flip request per minute at most
+const POLL_LOCK_MS = 240_000;        // a slow spreadsheet may hold one run for a few minutes; runs never overlap
 
 function flatUnits(groups) {
   const units = [];
@@ -48,22 +49,35 @@ function diffOrders(state, snapshot, now = Date.now()) {
     const age = Number(seenAt) === INITIAL_SEEN ? now - ((state && state.initializedAt) || now) : now - Number(seenAt);
     if (!current.has(id) && age > SEEN_TTL_MS) delete ids[id];
   }
-  return { firstRun, fresh: firstRun ? [] : fresh, next: { initializedAt: (state && state.initializedAt) || now, ids } };
+  const before = (state && state.ids) || {};
+  const changed = firstRun || Object.keys(ids).length !== Object.keys(before).length || Object.keys(ids).some((id) => before[id] !== ids[id]);
+  return { firstRun, changed, fresh: firstRun ? [] : fresh, next: { initializedAt: (state && state.initializedAt) || now, ids } };
+}
+
+// The pending queue as a comparable string: the same orders at the same prices give the same key.
+function queueKey(snapshot) {
+  return JSON.stringify(flatUnits((snapshot && snapshot.groups) || []).map((u) => [u.preorderId || '', u.article || '', u.price ?? null, u.store || '']).sort());
 }
 
 // Fetch every pending order from Flip, remember new preorderIds, save the snapshot.
 async function syncOrders({ fetchImpl } = {}) {
   if (!store.durable()) throw new Error('Учёт заказов Flip требует постоянного хранилища (GOOGLE_SERVICE_ACCOUNT_JSON): без него каждый запуск считался бы первым');
   if (await store.hasLock('poll')) return { ok: true, skipped: 'Опрос уже выполняется' };
-  await store.setLock('poll', 120_000);
+  await store.setLock('poll', POLL_LOCK_MS);
   try {
     const state = await store.getValue(KEY_SEEN, null, { fresh: true });
     const snapshot = await client.fetchPendingOrders({ fetchImpl });
     const diff = diffOrders(state, snapshot);
-    const saved = await store.set(KEY_SEEN, diff.next);
-    if (!saved.persisted) throw new Error(`Не удалось сохранить виденные заказы: ${saved.reason}`);
-    await store.set(KEY_CURRENT, attachSeen(snapshot, diff.next.ids));
-    return { ok: true, firstRun: diff.firstRun, pending: snapshot.units, newOrders: diff.fresh.length };
+    // Write the sheet only when something changed: most runs find the same queue, and every
+    // write is one more request to a spreadsheet that is already slow in busy minutes.
+    if (diff.changed) {
+      const saved = await store.set(KEY_SEEN, diff.next);
+      if (!saved.persisted) throw new Error(`Не удалось сохранить виденные заказы: ${saved.reason}`);
+    }
+    const previous = await store.get(KEY_CURRENT, { deadline: 3_000 }).catch(() => null);
+    const sameQueue = !diff.changed && previous && previous.value && queueKey(previous.value) === queueKey(snapshot);
+    await store.set(KEY_CURRENT, attachSeen(snapshot, diff.next.ids), { cacheOnly: Boolean(sameQueue) });
+    return { ok: true, firstRun: diff.firstRun, pending: snapshot.units, newOrders: diff.fresh.length, saved: sameQueue ? 'cache' : 'sheet' };
   } finally {
     await store.releaseLock('poll');
   }
@@ -249,4 +263,4 @@ async function dynamics({ from, to, granularity = 'day' } = {}) {
   };
 }
 
-module.exports = { backfill, buildSeries, check, dailyCron, diffOrders, dynamics, newSince, orders, poll, salesReport, yesterdayAlmaty, DAY_MS, INITIAL_SEEN };
+module.exports = { backfill, buildSeries, check, dailyCron, diffOrders, dynamics, newSince, orders, poll, queueKey, salesReport, syncOrders, yesterdayAlmaty, DAY_MS, INITIAL_SEEN };
