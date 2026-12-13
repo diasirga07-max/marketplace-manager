@@ -107,3 +107,61 @@ test('сервер воркера: маршруты /postpone закрыты с�
     server.close();
   }
 });
+
+// Быстрый путь: API кабинета из Node с куками контекста, без страницы и очереди робота.
+function fakeContext(routes, { merchant = '30418106' } = {}) {
+  const calls = [];
+  return {
+    calls,
+    storageState: async () => ({ cookies: [], origins: [{ origin: 'https://kaspi.kz', localStorage: merchant ? [{ name: 'merchantUid', value: merchant }] : [] }] }),
+    request: {
+      fetch: async (url, opts) => {
+        calls.push({ url, method: opts.method, headers: opts.headers });
+        const r = routes(opts.method, url, calls.length) || { status: 404, body: '' };
+        return { status: () => r.status, text: async () => (typeof r.body === 'string' ? r.body : JSON.stringify(r.body)) };
+      },
+    },
+  };
+}
+
+test('быстрый путь: даты без открытия страницы, X-Auth-Version и _m=merchantUid', async () => {
+  const ctx = fakeContext((m, u) => (u.includes('/availableDates/1179771194?_m=30418106') ? { status: 200, body: DATES } : { status: 200, body: {} }));
+  let pageUsed = false;
+  const postpone = createPostpone({ withCabinetPage: async () => { pageUsed = true; }, cabinetUrl: 'https://kaspi.kz/mc/', getContext: () => ctx });
+  const r = await postpone.dates({ codes: ['1179771194', '1173406496'] });
+  assert.equal(pageUsed, false);
+  assert.deepEqual(r.results['1179771194'].options, [{ days: 1, date: '2026-12-14' }, { days: 2, date: '2026-12-15' }]);
+  assert.deepEqual(r.results['1173406496'].options, []);
+  assert.equal(ctx.calls[0].headers['X-Auth-Version'], '3');
+  assert.equal(ctx.calls[0].headers.Origin, 'https://kaspi.kz');
+});
+
+test('быстрый путь: перенос перечитывает даты и пишет POST …?days=N&_m=…', async () => {
+  const ctx = fakeContext((m) => (m === 'GET' ? { status: 200, body: DATES } : { status: 200, body: '' }));
+  const postpone = createPostpone({ withCabinetPage: async () => assert.fail('страница не нужна'), cabinetUrl: 'https://kaspi.kz/mc/', getContext: () => ctx });
+  const r = await postpone.postpone({ code: '1179771194', days: 2, date: '2026-12-15' });
+  assert.equal(r.ok, true);
+  const post = ctx.calls.find((c) => c.method === 'POST');
+  assert.equal(post.url, 'https://mc.shop.kaspi.kz/mc/api/order/postpone/1179771194?days=2&_m=30418106');
+});
+
+test('куки устарели (403): один вход заново и повтор; не помогло — через страницу кабинета', async () => {
+  let logins = 0;
+  let expired = true;
+  const ctx = fakeContext(() => (expired ? { status: 403, body: '' } : { status: 200, body: DATES }));
+  const postpone = createPostpone({
+    withCabinetPage: async () => assert.fail('после входа страница не нужна'),
+    cabinetUrl: 'https://kaspi.kz/mc/',
+    getContext: () => ctx,
+    ensureLogin: async () => { logins += 1; expired = false; return { ok: true }; },
+  });
+  const r = await postpone.dates({ codes: ['1179771194'] });
+  assert.equal(logins, 1);
+  assert.equal(r.results['1179771194'].options.length, 2);
+
+  let slow = 0;
+  const always403 = fakeContext(() => ({ status: 403, body: '' }));
+  const p2 = createPostpone({ withCabinetPage: async () => { slow += 1; return { ok: true, results: {} }; }, cabinetUrl: 'https://kaspi.kz/mc/', getContext: () => always403, ensureLogin: async () => ({ ok: true }) });
+  await p2.dates({ codes: ['1179771194'] });
+  assert.equal(slow, 1);
+});

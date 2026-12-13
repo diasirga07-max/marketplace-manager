@@ -110,7 +110,13 @@ async function main() {
     return serial(() => fn(result.page));
   }
   // «Приёмка заказов»: даты переноса и перенос даты прибытия предзаказа.
-  const postpone = createPostpone({ withCabinetPage, cabinetUrl: cfg.cabinetUrl });
+  const postpone = createPostpone({
+    withCabinetPage,
+    cabinetUrl: cfg.cabinetUrl,
+    getContext: () => { const p = session.getPage(); return p ? p.context() : null; },
+    ensureLogin: () => check('перенос дат'),
+    log,
+  });
 
   const server = createServer({
     secret: cfg.workerSecret,

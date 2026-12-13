@@ -70,16 +70,24 @@ const ppOf=code=>S.pp.get(code)||{state:'idle',options:[]};
 function setPP(code,v){S.pp.set(code,{...ppOf(code),...v})}
 const movable=code=>{const x=ppOf(code);return x.state==='ready'&&x.options&&x.options.length>0};
 function rerender(){if(S.rerender)S.rerender()}
+// Даты переноса — порциями по 30 заказов: первые ответы видны сразу, а «Изменить дату»
+// у одного заказа не ждёт, пока проверится весь день.
+const DATES_CHUNK=30;
 async function checkDates(codes){
   codes=[...new Set(codes)].filter(c=>!['loading','saving'].includes(ppOf(c).state));
   if(!codes.length)return;
   codes.forEach(c=>setPP(c,{state:'loading',error:''}));rerender();
-  try{
-    const r=await kaspiReq({op:'dates',codes},300000);
-    if(!r.ok){codes.forEach(c=>setPP(c,{state:'error',error:r.error||'Ошибка Kaspi'}));toast(r.error||'Kaspi не ответил','err','Перенос дат')}
-    else for(const c of codes){const x=r.results&&r.results[c];if(x&&x.ok)setPP(c,{state:'ready',options:x.options||[],error:''});else setPP(c,{state:'error',error:(x&&x.error)||'Kaspi не ответил'})}
-  }catch(e){codes.forEach(c=>setPP(c,{state:'error',error:e.message}));toast(e.message,'err','Перенос дат')}
-  rerender();
+  for(let i=0;i<codes.length;i+=DATES_CHUNK){
+    const part=codes.slice(i,i+DATES_CHUNK);
+    let stop='';
+    try{
+      const r=await kaspiReq({op:'dates',codes:part},120000);
+      if(!r.ok)stop=r.error||'Kaspi не ответил';
+      else for(const c of part){const x=r.results&&r.results[c];if(x&&x.ok)setPP(c,{state:'ready',options:x.options||[],error:''});else setPP(c,{state:'error',error:(x&&x.error)||'Kaspi не ответил'})}
+    }catch(e){stop=e.message}
+    if(stop){codes.slice(i).forEach(c=>setPP(c,{state:'error',error:stop}));rerender();toast(stop,'err','Перенос дат');return}
+    rerender();
+  }
 }
 async function postponeOne(o,opt,ask){
   if(ask&&!confirm(`Перенести дату прибытия заказа ${o.code}${o.arrivalDate?' с '+longDate(o.arrivalDate):''} на ${longDate(opt.date)}?\n\nДата изменится в кабинете Kaspi.`))return false;
