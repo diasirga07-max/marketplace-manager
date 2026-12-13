@@ -59,7 +59,32 @@ function createPlaywrightDriver(page, selectors = SELECTORS) {
     return true;
   }
 
+  // Нажать кнопку отправки именно той формы, в которой поле (на странице входа две кнопки «Продолжить»).
+  async function submitFrom(handle) {
+    const form = handle.locator('xpath=ancestor::form[1]');
+    if (await form.count().catch(() => 0)) {
+      const button = await firstVisible(form.locator('button[type="submit"], input[type="submit"]'));
+      if (button) {
+        await button.click({ timeout: 5_000 });
+        return true;
+      }
+    }
+    await handle.press('Enter', { timeout: 5_000 });
+    return true;
+  }
+
+  async function tick(kind) {
+    const box = await find(kind);
+    if (!box) return false;
+    const isInput = await box.evaluate((el) => el.tagName === 'INPUT').catch(() => false);
+    if (isInput) await box.check({ timeout: 3_000, force: true }).catch(() => {});
+    else await box.click({ timeout: 3_000 }).catch(() => {});
+    return true;
+  }
+
   return {
+    submitFrom,
+    tick,
     goto: (url) => page.goto(url, { waitUntil: 'domcontentloaded', timeout: 60_000 }).then(() => page.waitForLoadState('networkidle', { timeout: 15_000 }).catch(() => {})),
     url: () => page.url(),
     find,

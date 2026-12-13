@@ -40,7 +40,7 @@ Docker-сервис (Railway, VPS и т. п.) с постоянным диско
 
 | Переменная | Обязательна | Что это |
 |---|---|---|
-| `KASPI_LOGIN` | да | email или телефон для входа в kaspi.kz/mc |
+| `KASPI_LOGIN` | да | **email** для входа в kaspi.kz/mc (вкладка «Email»); код Kaspi пришлёт на него. По телефону Kaspi входит только по SMS — его воркер не прочитает |
 | `KASPI_PASSWORD` | да | пароль от кабинета |
 | `GMAIL_USER` | да | Gmail, куда приходит код от noreply@kaspi.kz |
 | `GMAIL_APP_PASSWORD` | да | пароль приложения Google (Аккаунт Google → Безопасность → Пароли приложений) |

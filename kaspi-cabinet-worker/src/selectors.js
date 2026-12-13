@@ -4,6 +4,10 @@
 // Если Kaspi поменяет вёрстку, поправить нужно только этот файл.
 
 module.exports = {
+  // Страница idmc.shop.kaspi.kz/login (декабрь 2026): вкладки «Телефон» и «Email» лежат рядом,
+  // оба поля name="username" и оба «видимы» для Playwright — поэтому сначала точные id.
+  emailInput: ['#user_email_field', 'input[placeholder="Email" i]', 'input[type="email"]', 'input[inputmode="email"]'],
+  phoneInput: ['#user_phone_field', 'input[type="tel"]', 'input[placeholder*="Телефон" i]'],
   loginInput: [
     'input[type="email"]',
     'input[autocomplete="username"]',
@@ -13,8 +17,9 @@ module.exports = {
     'input[name="phone"]',
     'input[type="tel"]',
   ],
-  passwordInput: ['input[type="password"]'],
+  passwordInput: ['#password_field', 'input[type="password"]'],
   codeInput: [
+    'input[name="security-code"]',
     'input[autocomplete="one-time-code"]',
     'input[name*="code" i]',
     'input[name*="otp" i]',
@@ -32,6 +37,8 @@ module.exports = {
     '[id*="captcha" i]:not(.grecaptcha-badge):not(.grecaptcha-logo)',
     '[class*="captcha" i]:not(.grecaptcha-badge):not(.grecaptcha-logo)',
   ],
+  // «Запомнить устройство» под полем кода — реже просит код при следующих входах.
+  rememberDevice: ['.remember-device input[type="checkbox"]', 'label.remember-device'],
   // Кнопки — по видимому тексту.
   submitText: /^\s*(Войти|Кіру|Продолжить|Далее|Жалғастыру|Подтвердить|Растау|Отправить)\s*$/i,
   emailTab: /^\s*(E-?mail|Почта|Электронная почта|Эл\. почта)\s*$/i,

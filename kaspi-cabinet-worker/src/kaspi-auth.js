@@ -118,22 +118,26 @@ async function login({ driver, cfg, gate, creds, mail = null, now = () => Date.n
   const isEmail = creds.login.includes('@');
   await driver.clickText(isEmail ? S.emailTab : S.phoneTab, { roles: ['tab', 'button'] }).catch(() => false);
 
-  const loginField = await waitFor(driver, 'loginInput', cfg.fieldTimeoutMs || 20_000);
+  // Ждём, пока загрузится форма, и берём именно поле выбранной вкладки (email или телефон).
+  const anyField = await waitFor(driver, 'loginInput', cfg.fieldTimeoutMs || 20_000);
+  const loginField = (await driver.find(isEmail ? 'emailInput' : 'phoneInput')) || anyField;
   const codeRequestedAt = now(); // письма с кодом раньше этой минуты не считаются
   if (!loginField) throw new Error('На странице входа Kaspi не найдено поле логина (src/selectors.js)');
   await driver.fill(loginField, creds.login, { masked: !isEmail });
+  // Кнопка той же формы, что и поле: на странице две «Продолжить» (телефон и email).
+  const submitFrom = (field) => (driver.submitFrom && field ? driver.submitFrom(field) : driver.submit());
 
   let outcome;
   let passwordField = await driver.find('passwordInput');
   if (!passwordField) {
     // Вход в два шага: сначала логин и «Продолжить», потом пароль.
-    await driver.submit();
+    await submitFrom(loginField);
     outcome = await waitOutcome(driver, cfg, { phase: 'login' });
     if (outcome === 'password') passwordField = await driver.find('passwordInput');
   }
   if (passwordField) {
     await driver.fill(passwordField, creds.password);
-    await driver.submit();
+    await submitFrom(passwordField);
     outcome = await waitOutcome(driver, cfg, { phase: 'password' });
   }
 
@@ -149,7 +153,8 @@ async function login({ driver, cfg, gate, creds, mail = null, now = () => Date.n
       const codeField = await driver.find('codeInput');
       if (!codeField) throw new Error('Поле для кода пропало со страницы Kaspi');
       await driver.fill(codeField, code);
-      await driver.submit();
+      if (driver.tick) await driver.tick('rememberDevice').catch(() => false);
+      await submitFrom(codeField);
       outcome = await waitOutcome(driver, cfg, { phase: 'code' });
       continue;
     }
