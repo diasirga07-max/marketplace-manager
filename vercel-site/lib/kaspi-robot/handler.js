@@ -137,13 +137,17 @@ function reportRow(b, now = new Date()) {
   ];
 }
 
+// The worker on Railway waits 60 s for op=report. A slow Google Sheet must not cut the day's row
+// at 10 s (that lost the 17:00 summary on 13 Dec), so the report reads wait 25 s once each.
+const ROBOT_READ = Object.freeze({ timeoutMs: 25_000, attempts: 1 });
+
 async function report(b) {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(String(b.date || ''))) {
     throw Object.assign(new Error('Нужна дата YYYY-MM-DD'), { code: 'bad_request' });
   }
   if (!sheets.configured()) return { ok: false, error: 'Нет GOOGLE_SERVICE_ACCOUNT_JSON' };
-  await sheets.ensureSheet(REPORT_SHEET, REPORT_HEADER, { hidden: false });
-  const rows = (await sheets.getValues(REPORT_SHEET, 'A1:A400')) || [];
+  await sheets.ensureSheet(REPORT_SHEET, REPORT_HEADER, { hidden: false, read: ROBOT_READ });
+  const rows = (await sheets.getValues(REPORT_SHEET, 'A1:A400', ROBOT_READ)) || [];
   const row = reportRow(b);
   let index = rows.findIndex((r) => r && String(r[0]) === row[0]);
   if (index < 1) index = Math.max(rows.length, 1);
@@ -161,7 +165,7 @@ async function summary({ fetchImpl = globalThis.fetch } = {}) {
     } catch {}
   }
   if (!sheets.configured()) return { ok: false, error: 'Воркер недоступен и нет доступа к таблице' };
-  const rows = (await sheets.getValues(REPORT_SHEET, 'A1:F400').catch(() => [])) || [];
+  const rows = (await sheets.getValues(REPORT_SHEET, 'A1:F400', ROBOT_READ).catch(() => [])) || [];
   const last = rows.length > 1 ? rows[rows.length - 1] : null;
   return { ok: true, source: 'sheet', sheet: REPORT_SHEET, last: last ? Object.fromEntries(REPORT_HEADER.map((h, i) => [h, last[i] || ''])) : null };
 }
@@ -203,4 +207,4 @@ function isPublic(req) {
   return String((req.query && req.query.op) || 'health') === 'health';
 }
 
-module.exports = { handler, isPublic, parseTemplates, normalizeDraft, draft, reportRow, REPORT_SHEET, TEMPLATE_SHEET };
+module.exports = { handler, isPublic, parseTemplates, normalizeDraft, draft, report, reportRow, ROBOT_READ, REPORT_SHEET, TEMPLATE_SHEET };

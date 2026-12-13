@@ -113,3 +113,22 @@ test('diffOrders marks a run with no new and no expired ids as unchanged', () =>
   const more = service.diffOrders(first.next, { groups: [{ items: [{ preorderId: 'a' }, { preorderId: 'b' }, { preorderId: 'c' }] }] }, 3000);
   assert.equal(more.changed, true);
 });
+
+test('Kaspi robot day report reads the sheet with its longer limit, inside the worker\'s 60 s wait', async () => {
+  const robot = require('../lib/kaspi-robot/handler');
+  assert.ok(robot.ROBOT_READ.timeoutMs > 10_000);
+  assert.ok(robot.ROBOT_READ.timeoutMs * robot.ROBOT_READ.attempts * 2 < 60_000, 'two reads still fit the worker wait');
+  const seen = [];
+  const orig = { configured: sheets.configured, ensureSheet: sheets.ensureSheet, getValues: sheets.getValues, putValues: sheets.putValues };
+  sheets.configured = () => true;
+  sheets.ensureSheet = async (title, header, opts) => { seen.push(['ensure', opts && opts.read]); return false; };
+  sheets.getValues = async (sheet, range, read) => { seen.push(['get', read]); return [['Дата'], ['2026-12-12']]; };
+  sheets.putValues = async (sheet, range) => { seen.push(['put', range]); };
+  try {
+    const out = await robot.report({ date: '2026-12-13' });
+    assert.equal(out.ok, true);
+    assert.equal(seen[0][1], robot.ROBOT_READ);
+    assert.equal(seen[1][1], robot.ROBOT_READ);
+    assert.equal(seen[2][1], 'A3:F3');
+  } finally { Object.assign(sheets, orig); }
+});
