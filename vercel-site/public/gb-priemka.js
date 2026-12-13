@@ -15,7 +15,8 @@ const GROUPS=['WB','Курдай','Алматы'];
 const STALE_MS=5*60000;
 const EXT_MIN='1.6.0';
 const EXT_ZIP='/grants-book-kaspi-date-extension-latest.zip';
-const S={pp:new Map(),sel:new Set(),ppBusy:'',ppStop:false,onlyMovable:false,rerender:null,open:false,list:null,listAt:0,listLoading:false,listError:'',day:'',days:new Map(),dayLoading:'',dayError:'',view:'products',group:'all',q:'',overflow:'',seq:0};
+const VIEW_KEY='gbPriemkaView';
+const S={editing:'',autoChecked:new Set(),extSeen:'',pp:new Map(),sel:new Set(),ppBusy:'',ppStop:false,onlyMovable:false,rerender:null,open:false,list:null,listAt:0,listLoading:false,listError:'',day:'',days:new Map(),dayLoading:'',dayError:'',view:(()=>{try{return localStorage.getItem(VIEW_KEY)==='products'?'products':'orders'}catch{return 'orders'}})(),group:'all',q:'',overflow:'',seq:0};
 
 const $=(s,r=document)=>r.querySelector(s);
 const esc=v=>String(v==null?'':v).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -153,9 +154,9 @@ function addStyle(){
 .gpk-chip.on{background:var(--ink);color:var(--card);border-color:var(--ink)}
 .gpk-search{flex:1 1 200px;min-width:160px;border:1px solid var(--line);background:var(--card);color:var(--ink);border-radius:10px;padding:8px 11px;font:500 13px/1.2 inherit;font-family:inherit}
 .gpk-list{display:grid;gap:0}
-.gpk-row{display:grid;grid-template-columns:56px minmax(0,1fr) auto;gap:12px;align-items:center;padding:10px 4px;border-bottom:1px solid var(--line)}
+.gpk-row{display:grid;grid-template-columns:104px minmax(0,1fr) auto;gap:12px;align-items:center;padding:10px 4px;border-bottom:1px solid var(--line)}
 .gpk-row:last-child{border-bottom:0}
-.gpk-ph{width:56px;height:56px;border-radius:10px;background:#fff;border:1px solid var(--line);overflow:hidden;display:grid;place-items:center;font-size:10px;color:#98a2b3;text-align:center}
+.gpk-ph{width:104px;height:104px;border-radius:12px;cursor:zoom-in;background:#fff;border:1px solid var(--line);overflow:hidden;display:grid;place-items:center;font-size:10px;color:#98a2b3;text-align:center}
 .gpk-ph img{width:100%;height:100%;object-fit:contain}
 .gpk-name{font-weight:700;font-size:14px;line-height:1.3;overflow-wrap:anywhere}
 .gpk-meta{display:flex;flex-wrap:wrap;gap:4px 8px;align-items:center;margin-top:3px;font-size:12px;color:var(--muted)}
@@ -170,8 +171,8 @@ function addStyle(){
 .gpk-row.gpk-order{grid-template-columns:150px minmax(0,1fr) 150px 96px}
 .gpk-oc a{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:14px;font-weight:800;white-space:nowrap}
 .gpk-oc small,.gpk-when small{display:block;font-size:11px;color:var(--muted);font-weight:600;margin-top:2px}
-.gpk-items{font-size:13px;line-height:1.35}.gpk-items .it{display:flex;gap:8px;align-items:center}.gpk-items .it+.it{margin-top:6px}
-.gpk-items .mini{width:34px;height:34px;flex:0 0 34px;border-radius:7px;background:#fff;border:1px solid var(--line);overflow:hidden}
+.gpk-items{font-size:13px;line-height:1.35}.gpk-items .it{display:flex;gap:8px;align-items:center}.gpk-items .it+.it{margin-top:8px}
+.gpk-items .mini{width:72px;height:72px;flex:0 0 72px;border-radius:10px;cursor:zoom-in;display:grid;place-items:center;font-size:9px;color:#98a2b3;text-align:center;background:#fff;border:1px solid var(--line);overflow:hidden}
 .gpk-items .mini img{width:100%;height:100%;object-fit:contain}
 .gpk-when{font-size:13px;font-weight:700}.gpk-when.late{color:var(--red)}
 .gpk-sum{text-align:right;font-weight:800;font-variant-numeric:tabular-nums;white-space:nowrap}
@@ -193,10 +194,20 @@ function addStyle(){
 .gpk-link{border:0;background:none;color:var(--accent);font:700 12px/1.2 inherit;font-family:inherit;cursor:pointer;padding:2px 0}
 .gpk-ppok{color:#12a05c;font-weight:800}.gpk-pperr{color:var(--red);font-weight:600}
 .gpk-row.sel{background:rgba(0,122,255,.06)}
+.gpk-ppedit{color:var(--ink);font-weight:700}
+.gpk-ppedit select{border:1px solid var(--accent);background:var(--card);color:var(--ink);border-radius:9px;padding:6px 9px;font:600 13px/1.2 inherit;font-family:inherit}
+.gpk-ppedit .gpk-btn{padding:6px 11px}
+.gpk-setup{flex:1 1 100%;line-height:1.5}.gpk-setup ol{margin:6px 0 4px;padding-left:20px}.gpk-setup li{margin:3px 0}
+.gpk-setup code{background:var(--card);border:1px solid var(--line);border-radius:6px;padding:1px 6px;font:600 12px ui-monospace,Menlo,monospace}
+.gpk-setup.flash{animation:gpkFlash 1.2s ease 2}@keyframes gpkFlash{50%{box-shadow:0 0 0 3px var(--accent)}}
+.gpk-extst{display:inline-block;padding:2px 8px;border-radius:999px;font-weight:800;font-size:12px;background:var(--orange-bg);color:var(--orange)}.gpk-extst.ok{background:rgba(18,183,106,.14);color:#12a05c}
+.gpk-lb{position:fixed;inset:0;z-index:2147483600;background:rgba(0,0,0,.82);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px;padding:24px;cursor:zoom-out}
+.gpk-lb img{max-width:min(92vw,760px);max-height:82vh;object-fit:contain;border-radius:14px;background:#fff}
+.gpk-lb div{color:#fff;font:600 14px/1.4 Inter,Arial,sans-serif;text-align:center;max-width:760px}
 @media(max-width:900px){.gpk-row.gpk-order{grid-template-columns:minmax(0,1fr) auto;gap:8px 12px}.gpk-order .gpk-sum{grid-row:1;grid-column:2}.gpk-order .gpk-items,.gpk-order .gpk-when{grid-column:1/-1}
   .gpk-order .gpk-when{display:flex;flex-wrap:wrap;gap:2px 6px;align-items:baseline;font-size:12px}.gpk-order .gpk-when small{display:inline;margin:0}.gpk-order .gpk-when small+small:before{content:"·  "}}
 @media(max-width:760px){.gpk-head{padding:10px 12px}.gpk-title{font-size:20px}.gpk-body{padding:12px 12px 50px}.gpk-stats{grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}.gpk-stat{padding:8px 10px}.gpk-stat b{font-size:18px}.gpk-dayhead h2{font-size:18px}
-  .gpk-row{grid-template-columns:48px minmax(0,1fr) auto;gap:10px}.gpk-ph{width:48px;height:48px}.gpk-qty{font-size:20px}.gpk-day{min-width:100px;padding:9px 10px}.gpk-day .dd{font-size:16px}
+  .gpk-row{grid-template-columns:80px minmax(0,1fr) auto;gap:10px}.gpk-ph{width:80px;height:80px}.gpk-items .mini{width:60px;height:60px;flex-basis:60px}.gpk-qty{font-size:20px}.gpk-day{min-width:100px;padding:9px 10px}.gpk-day .dd{font-size:16px}
   .gpk-tools .gpk-btn{flex:1 1 auto}}
 `;
   document.head.appendChild(st);
@@ -240,12 +251,12 @@ async function loadDay(day){
   }catch(e){if(seq===S.seq)S.dayError=e.message}
   finally{if(seq===S.seq){S.dayLoading='';renderDays();renderMain()}}
 }
-function selectDay(day){if(day===S.day&&(S.days.has(day)||S.dayLoading===day))return;if(S.ppBusy){toast('Дождитесь окончания переноса','warn');return}S.day=day;S.q='';S.group='all';S.sel.clear();S.onlyMovable=false;renderDays();loadDay(day);
+function selectDay(day){if(day===S.day&&(S.days.has(day)||S.dayLoading===day))return;if(S.ppBusy){toast('Дождитесь окончания переноса','warn');return}S.day=day;S.q='';S.group='all';S.sel.clear();S.onlyMovable=false;S.editing='';renderDays();loadDay(day);
   const chip=root&&root.querySelector(`[data-day="${day}"]`);if(chip&&chip.scrollIntoView)chip.scrollIntoView({block:'nearest',inline:'nearest',behavior:'smooth'})}
 async function refresh(){
   if(S.ppBusy){toast('Дождитесь окончания переноса','warn');return}
   const b=$('#gpkRefresh',root);if(b){b.disabled=true;b.textContent='Обновляю…'}
-  S.days.clear();S.pp.clear();S.sel.clear();S.onlyMovable=false;
+  S.days.clear();S.pp.clear();S.sel.clear();S.onlyMovable=false;S.editing='';S.autoChecked.clear();
   await loadList(true);
   if(b){b.disabled=false;b.textContent='↻ Обновить'}
   await loadDay(S.day);
@@ -284,12 +295,21 @@ function filteredOrders(data){
     return matches([o.code,o.city,...items.flatMap(it=>[it.name,it.sku])].join(' '));
   });
 }
-function photo(url,alt,cls){
-  return url?`<div class="${cls}"><img src="${esc(url)}" alt="${esc(alt)}" loading="lazy" referrerpolicy="no-referrer" onerror="this.remove()"></div>`:`<div class="${cls}">нет фото</div>`;
+// Фото: из «Прайс KASPI» (сервер), иначе из общей базы фото сайта (window.GB_PHOTOS, ключ — артикул заглавными).
+function photoOf(sku,url){if(url)return url;const m=window.GB_PHOTOS;const k=String(sku||'').trim().toUpperCase();return (m&&k&&m[k])||''}
+function photo(url,alt,cls,caption){
+  return url?`<div class="${cls}" data-zoom="${esc(url)}" data-cap="${esc(caption||alt)}" title="Нажмите, чтобы увеличить"><img src="${esc(url)}" alt="${esc(alt)}" loading="lazy" referrerpolicy="no-referrer" onerror="this.remove()"></div>`:`<div class="${cls}">нет фото</div>`;
+}
+function zoom(url,caption){
+  const lb=document.createElement('div');lb.className='gpk-lb';lb.setAttribute('role','dialog');
+  lb.innerHTML=`<img src="${esc(url)}" alt="" referrerpolicy="no-referrer"><div>${esc(caption||'')}</div>`;
+  const close=()=>{lb.remove();document.removeEventListener('keydown',onKey,true)};
+  const onKey=e=>{if(e.key==='Escape'){e.stopPropagation();close()}};
+  lb.onclick=close;document.addEventListener('keydown',onKey,true);document.body.appendChild(lb);
 }
 function productRow(p){
   const codes=p.orders.map(c=>`<a href="${KASPI_ORDER+encodeURIComponent(c)}" target="_blank" rel="noopener">${esc(c)}</a>`).join('');
-  return `<div class="gpk-row">${photo(p.photo,p.sku||p.name,'gpk-ph')}
+  return `<div class="gpk-row">${photo(photoOf(p.sku,p.photo),p.sku||p.name,'gpk-ph',p.name)}
     <div><div class="gpk-name">${esc(p.name)}</div>
       <div class="gpk-meta">${p.sku?`<span class="gpk-sku">${esc(p.sku)}</span>`:''}<span class="gpk-badge">${esc(p.group)}</span>${p.wbUrl?`<a href="${esc(p.wbUrl)}" target="_blank" rel="noopener">WB ↗</a>`:''}</div>
       <details class="gpk-orders"><summary>${esc(inOrders(p.orders.length))}</summary><div>${codes}</div></details></div>
@@ -297,7 +317,7 @@ function productRow(p){
 }
 function orderRow(o,today){
   const items=(o.items||[]);
-  const list=items.length?items.map(it=>`<div class="it"><div class="mini">${it.photo?`<img src="${esc(it.photo)}" alt="" loading="lazy" referrerpolicy="no-referrer" onerror="this.remove()">`:''}</div><div><b>${esc(it.name)}</b>${Number(it.quantity)>1?` <b>×${esc(it.quantity)}</b>`:''}<div class="gpk-sku" style="color:var(--muted)">${esc(it.sku||'')}</div></div></div>`).join('')
+  const list=items.length?items.map(it=>`<div class="it">${photo(photoOf(it.sku,it.photo),it.sku||it.name,'mini',it.name)}<div><b>${esc(it.name)}</b>${Number(it.quantity)>1?` <b>×${esc(it.quantity)}</b>`:''}<div class="gpk-sku" style="color:var(--muted)">${esc(it.sku||'')}</div></div></div>`).join('')
     :`<span class="gpk-badge err">${esc(o.itemsError?'Товары не загрузились':'Нет позиций')}</span>`;
   const late=o.arrivalDate&&o.arrivalDate<today;
   const place=[o.city,MODES[o.deliveryMode]||''].filter(Boolean).join(' · ');
@@ -308,28 +328,42 @@ function orderRow(o,today){
     <div class="gpk-sum">${money(o.totalPrice)}</div>${ppLine(o)}</div>`;
 }
 function ppLine(o){
-  if(!extReady())return '';
-  const x=ppOf(o.code),c=esc(o.code);
-  if(x.state==='idle')return `<div class="gpk-pp"><button type="button" class="gpk-link" data-pp-check="${c}">🗓 Даты переноса</button></div>`;
+  const x=ppOf(o.code),c=esc(o.code),open=`<button type="button" class="gpk-link" data-pp-open="${c}">📅 Изменить дату</button>`;
+  if(!extReady())return `<div class="gpk-pp"><button type="button" class="gpk-link" data-pp-setup>📅 Изменить дату</button></div>`;
+  if(x.state==='idle')return `<div class="gpk-pp">${open}</div>`;
   if(x.state==='loading')return '<div class="gpk-pp">Спрашиваю Kaspi, на какие даты можно перенести…</div>';
-  if(x.state==='saving')return '<div class="gpk-pp">Переношу дату в Kaspi…</div>';
-  if(x.state==='done')return `<div class="gpk-pp"><span class="gpk-ppok">✓ Перенесено на ${esc(longDate(x.movedTo))}</span></div>`;
-  if(x.state==='error')return `<div class="gpk-pp"><span class="gpk-pperr">${esc(x.error||'Ошибка')}</span><button type="button" class="gpk-link" data-pp-check="${c}">Повторить</button></div>`;
-  if(!x.options.length)return '<div class="gpk-pp">Kaspi не даёт перенести этот заказ</div>';
+  if(x.state==='saving')return '<div class="gpk-pp">Сохраняю новую дату в Kaspi…</div>';
+  if(x.state==='done')return `<div class="gpk-pp"><span class="gpk-ppok">✓ Новая дата прибытия: ${esc(longDate(x.movedTo))}</span></div>`;
+  if(x.state==='error')return `<div class="gpk-pp"><span class="gpk-pperr">${esc(x.error||'Ошибка')}</span><button type="button" class="gpk-link" data-pp-open="${c}">Повторить</button></div>`;
+  if(!x.options.length)return '<div class="gpk-pp">📅 Kaspi не даёт перенести дату этого заказа</div>';
   const busy=!!S.ppBusy;
-  return `<div class="gpk-pp"><label><input type="checkbox" data-pp-sel="${c}"${S.sel.has(o.code)?' checked':''}${busy?' disabled':''}>Перенести на:</label>${x.options.map(op=>`<button type="button" class="gpk-ppopt" data-pp="${c}" data-days="${op.days}" data-date="${esc(op.date)}" title="+${op.days} ${plural(op.days,'день','дня','дней')}"${busy?' disabled':''}>${esc(shortDate(op.date))}</button>`).join('')}</div>`;
+  if(S.editing===o.code&&!busy){
+    return `<div class="gpk-pp gpk-ppedit"><span>Новая дата прибытия:</span><select data-pp-select="${c}" aria-label="Новая дата прибытия"><option value="">Выберите дату</option>${x.options.map(op=>`<option value="${op.days}|${esc(op.date)}">${esc(longDate(op.date))} (+${op.days} ${plural(op.days,'день','дня','дней')})</option>`).join('')}</select><button type="button" class="gpk-btn blue" data-pp-save="${c}" disabled>Сохранить</button><button type="button" class="gpk-btn" data-pp-cancel>Отмена</button></div>`;
+  }
+  const last=x.options[x.options.length-1].date;
+  return `<div class="gpk-pp"><label title="Для переноса нескольких заказов сразу"><input type="checkbox" data-pp-sel="${c}"${S.sel.has(o.code)?' checked':''}${busy?' disabled':''}>Выбрать</label>${busy?'':open}<span>можно до ${esc(shortDate(last))}</span></div>`;
+}
+function setupCard(){
+  const v=extVersion(),phone=/iPhone|iPad|Android/i.test(navigator.userAgent);
+  const status=v?(verGte(v,EXT_MIN)?`<span class="gpk-extst ok">подключено ${esc(v)}</span>`:`<span class="gpk-extst">стоит ${esc(v)} — нужно обновить</span>`):'<span class="gpk-extst">не найдено в этом Chrome</span>';
+  if(phone)return `<div class="gpk-setup">📅 Менять дату прибытия можно с компьютера: в Chrome с расширением GRANTS BOOK ${EXT_MIN}+ и входом в kaspi.kz/mc. На телефоне раздел только показывает даты.</div>`;
+  return `<div class="gpk-setup" id="gpkSetup"><b>📅 Чтобы менять дату прибытия прямо здесь, нужно расширение GRANTS BOOK ${EXT_MIN}</b> — один раз, около 2 минут. Расширение: ${status}
+    <ol>
+      <li><a href="${EXT_ZIP}" download>Скачайте расширение</a> и распакуйте ZIP в постоянную папку (например, «Документы/GRANTS BOOK»). Если GRANTS BOOK уже стоял — распакуйте поверх его старой папки.</li>
+      <li>Откройте в Chrome адрес <code>chrome://extensions</code> <button type="button" class="gpk-link" id="gpkCopyExt">скопировать</button> и включите «Режим разработчика» справа вверху.</li>
+      <li>Нажмите «Загрузить распакованное расширение» и выберите эту папку. Если GRANTS BOOK уже был в списке — нажмите у него ↻ «Обновить».</li>
+      <li>Войдите в кабинет продавца <a href="https://kaspi.kz/mc/" target="_blank" rel="noopener">kaspi.kz/mc</a> в этом же Chrome и вернитесь сюда — раздел подхватит расширение сам.</li>
+    </ol>
+    <span class="gpk-note">Расширение не знает и не хранит логин и пароль Kaspi: оно делает то же, что кнопка «Изменить» в карточке заказа, во вкладке кабинета, где вы уже вошли.</span></div>`;
 }
 function ppBar(data){
   const codes=data.orders.map(o=>o.code);
-  if(!extReady()){
-    const v=extVersion();
-    return `<div class="gpk-ppbar"><span style="flex:1 1 320px">🗓 Переносить дату прибытия можно в Chrome на компьютере с расширением GRANTS BOOK ${EXT_MIN}+ и входом в kaspi.kz/mc.${v?` Сейчас установлено ${esc(v)} — обновите: распакуйте ZIP в ту же папку и нажмите «Обновить» на chrome://extensions.`:''}</span> <a href="${EXT_ZIP}" download>Скачать расширение</a></div>`;
-  }
+  if(!extReady())return `<div class="gpk-ppbar" id="gpkPPBar">${setupCard()}</div>`;
   const st=codes.map(ppOf),loading=st.filter(x=>x.state==='loading').length,checked=st.filter(x=>x.state!=='idle'&&x.state!=='loading').length;
   const mov=codes.filter(movable),sel=[...S.sel].filter(c=>codes.includes(c)&&movable(c));
   const parts=[];
-  if(loading)parts.push(`<span class="gpk-spin" style="padding:0">Спрашиваю Kaspi по ${esc(ordersWord(loading))}…</span>`);
-  else parts.push(`<button type="button" class="gpk-btn" id="gpkCheck">🗓 ${checked?'Проверить переносы снова':'Проверить переносы'}</button>`);
+  if(loading)parts.push(`<span class="gpk-spin" style="padding:0">Спрашиваю Kaspi, какие даты можно выбрать (${esc(ordersWord(loading))})…</span>`);
+  else parts.push(`<button type="button" class="gpk-btn" id="gpkCheck">↻ ${checked?'Обновить даты из Kaspi':'Узнать даты из Kaspi'}</button>`);
   if(checked&&!loading){
     parts.push(`<span>Можно перенести: <b>${nf.format(mov.length)}</b> из ${nf.format(codes.length)}</span>`);
     if(mov.length)parts.push(`<button type="button" class="gpk-chip${S.onlyMovable?' on':''}" id="gpkOnlyMov">Только с переносом</button>`);
@@ -392,17 +426,40 @@ function renderMain(){
     on('gpkSelNone',()=>{S.sel.clear();renderBar();renderList()});
     on('gpkStop',()=>{S.ppStop=true;S.ppBusy='Останавливаю после текущего заказа…';renderBar()});
     on('gpkBulkGo',()=>bulkMove(($('#gpkBulkDate',box)||{}).value));
+    on('gpkCopyExt',async()=>{try{await navigator.clipboard.writeText('chrome://extensions');toast('Адрес скопирован — вставьте его в адресную строку Chrome','ok')}catch{toast('Не удалось скопировать','err')}});
   };
   S.rerender=()=>{if(S.days.get(S.day)===data&&$('#gpkList',main)){renderBar();renderList()}};
   renderBar();renderList();
   $('#gpkList',main).onclick=e=>{
-    const chk=e.target.closest('[data-pp-check]');if(chk){checkDates([chk.dataset.ppCheck]);return}
-    const b=e.target.closest('[data-pp]');if(!b||S.ppBusy)return;
-    const o=data.orders.find(x=>x.code===b.dataset.pp),opt=o&&ppOf(o.code).options.find(x=>x.days===Number(b.dataset.days)&&x.date===b.dataset.date);
-    if(o&&opt)postponeOne(o,opt,true).then(ok=>{if(ok){toast(`Заказ ${o.code}: прибытие ${longDate(opt.date)}`,'ok','Дата перенесена');afterMoves()}});
+    const z=e.target.closest('[data-zoom]');if(z){zoom(z.dataset.zoom,z.dataset.cap);return}
+    if(e.target.closest('[data-pp-setup]')){const card=$('#gpkSetup',main);if(card){card.scrollIntoView({block:'center',behavior:'smooth'});card.classList.remove('flash');void card.offsetWidth;card.classList.add('flash')}return}
+    const op=e.target.closest('[data-pp-open]');
+    if(op){const code=op.dataset.ppOpen;S.editing=code;if(['idle','error'].includes(ppOf(code).state))checkDates([code]);else rerender();return}
+    if(e.target.closest('[data-pp-cancel]')){S.editing='';rerender();return}
+    const sv=e.target.closest('[data-pp-save]');
+    if(sv){
+      const code=sv.dataset.ppSave,sel=main.querySelector(`[data-pp-select="${code}"]`),[days,date]=String(sel&&sel.value||'').split('|');
+      const o=data.orders.find(x=>x.code===code),opt=o&&ppOf(code).options.find(x=>x.days===Number(days)&&x.date===date);
+      if(!o||!opt)return;
+      S.editing='';
+      postponeOne(o,opt,false).then(ok=>{if(ok){toast(`Заказ ${o.code}: прибытие ${longDate(opt.date)}`,'ok','Дата изменена');afterMoves()}});
+    }
   };
-  $('#gpkList',main).onchange=e=>{const c=e.target.closest('[data-pp-sel]');if(!c)return;if(c.checked)S.sel.add(c.dataset.ppSel);else S.sel.delete(c.dataset.ppSel);renderBar()};
-  main.querySelectorAll('[data-view]').forEach(b=>b.onclick=()=>{S.view=b.dataset.view;renderMain()});
+  $('#gpkList',main).onchange=e=>{
+    const sel=e.target.closest('[data-pp-select]');
+    if(sel){const b=main.querySelector(`[data-pp-save="${sel.dataset.ppSelect}"]`);if(b)b.disabled=!sel.value;return}
+    const c=e.target.closest('[data-pp-sel]');if(!c)return;if(c.checked)S.sel.add(c.dataset.ppSel);else S.sel.delete(c.dataset.ppSel);renderBar();
+    const row=c.closest('.gpk-row');if(row)row.classList.toggle('sel',c.checked);
+  };
+  // products view: zoom photos
+  if(S.view==='products')$('#gpkList',main).onclick=e=>{const z=e.target.closest('[data-zoom]');if(z)zoom(z.dataset.zoom,z.dataset.cap)};
+  // Расширение готово — сразу узнаём у Kaspi даты для заказов дня (один раз на день).
+  if(S.view==='orders'&&extReady()&&!S.autoChecked.has(S.day)){
+    S.autoChecked.add(S.day);
+    const idle=data.orders.map(o=>o.code).filter(c=>ppOf(c).state==='idle');
+    if(idle.length)setTimeout(()=>checkDates(idle),0);
+  }
+  main.querySelectorAll('[data-view]').forEach(b=>b.onclick=()=>{S.view=b.dataset.view;try{localStorage.setItem(VIEW_KEY,S.view)}catch{}renderMain()});
   main.querySelectorAll('[data-group]').forEach(b=>b.onclick=()=>{S.group=b.dataset.group;main.querySelectorAll('[data-group]').forEach(x=>x.classList.toggle('on',x===b));renderList()});
   $('#gpkSearch',main).oninput=e=>{S.q=e.target.value.trim().toLowerCase();renderList()};
   $('#gpkCopy',main).onclick=async()=>{
@@ -436,6 +493,9 @@ function nav(force){
 }
 
 window.GBPriemka={open,close};
+// Пока раздел открыт: подхватываем расширение, как только оно появилось/обновилось, и фото из общей базы.
+setInterval(()=>{if(!S.open)return;const v=extVersion();if(v!==S.extSeen){S.extSeen=v;renderMain()}},1500);
+if(window.GB_PHOTO_READY&&typeof window.GB_PHOTO_READY.then==='function')window.GB_PHOTO_READY.then(()=>{if(S.open)rerender()}).catch(()=>{});
 let tries=0;const boot=setInterval(()=>{tries++;if(nav(tries>40)||tries>240)clearInterval(boot)},250);
 if(new URLSearchParams(location.search).get('priemka')==='1')setTimeout(()=>open(),700);
 window.addEventListener('keydown',e=>{if(e.key==='Escape'&&S.open)close()});
