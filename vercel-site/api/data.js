@@ -9,6 +9,7 @@ const reviews = require('../lib/reviews/handler');
 const demping = require('../lib/demping/handler');
 const kaspiLogin = require('../lib/kaspi-login/handler');
 const kaspiRobot = require('../lib/kaspi-robot/handler');
+const priemka = require('../lib/priemka/handler');
 const { protect } = require('../lib/access-guard');
 
 // /api/analytics is rewritten here (vercel.json) as module=analytics:
@@ -52,7 +53,13 @@ function isKaspiRobot(req) {
   return Boolean(req.query && req.query.module === 'kaspi-robot');
 }
 
+// module=priemka — раздел «Приёмка заказов» (предзаказы по дате прибытия).
+function isPriemka(req) {
+  return Boolean(req.query && req.query.module === 'priemka');
+}
+
 module.exports = protect((req, res) => {
+  if (isPriemka(req)) return priemka.handler(req, res);
   if (isKaspiRobot(req)) return kaspiRobot.handler(req, res);
   if (isKaspiLogin(req)) return kaspiLogin.handler(req, res);
   if (isDemping(req)) return demping.handler(req, res);
@@ -63,6 +70,7 @@ module.exports = protect((req, res) => {
   return isAnalytics(req) ? analytics.handler(req, res) : handler(req, res);
 }, {
   isPublic: (req) => {
+    if (isPriemka(req)) return priemka.isPublic(req);
     if (isKaspiRobot(req)) return kaspiRobot.isPublic(req);
     if (isKaspiLogin(req)) return kaspiLogin.isPublic(req);
     if (isDemping(req)) return demping.isPublic(req);
