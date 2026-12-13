@@ -3,8 +3,9 @@
 // «Приёмка заказов» API. Served by api/data.js with module=priemka, behind GB_ACCESS_CODE.
 //   GET op=health
 //   GET op=list[&force=1]                 дни с количеством заказов (без товаров)
-//   GET op=day&day=YYYY-MM-DD|overdue|undated[&force=1]
+//   GET op=day&day=YYYY-MM-DD|overdue|undated[&force=1][&lite=1]
 //                                         заказы дня с товарами + сводка по товарам
+//                                         (lite=1 — без товаров, мгновенно)
 // Перенос «Планируемой даты прибытия» — через воркер входа в кабинет Kaspi (kaspi-cabinet-worker,
 // KASPI_WORKER_URL): в Kaspi Shop API переноса нет, он есть только в кабинете продавца.
 //   POST op=dates {codes}                 на какие даты Kaspi даёт перенести (у каждого заказа свои)
@@ -105,7 +106,8 @@ async function handler(req, res) {
     if (op === 'day') {
       const day = String(query.day || core.todayIso());
       if (!validDay(day)) return send(res, 400, { ok: false, error: 'Неверный день: нужен YYYY-MM-DD' });
-      return send(res, 200, { ok: true, ...(await service.getDay(token, day, force)) });
+      const lite = String(query.lite || '') === '1';
+      return send(res, 200, { ok: true, ...(await service.getDay(token, day, force, { lite })) });
     }
     return send(res, 404, { ok: false, error: 'Неизвестная операция' });
   } catch (error) {

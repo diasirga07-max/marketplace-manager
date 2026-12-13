@@ -91,7 +91,7 @@ test('products are summed across orders, by SKU', () => {
   assert.deepEqual(core.totals(orders), { orders: 3, units: 6, sum: 60 });
 });
 
-test('service: 14-day creation windows without gaps, filters and caches the list', async (t) => {
+test('service: 7-day creation windows (42 days) without gaps, filters and caches the list', async (t) => {
   const service = require('../lib/priemka/service');
   service.__state.list = null; service.__state.at = 0;
   const calls = [];
@@ -102,13 +102,14 @@ test('service: 14-day creation windows without gaps, filters and caches the list
   });
   const now = Date.UTC(2026, 11, 13, 6);
   const list = await service.fetchAwaiting('t', now);
-  assert.equal(calls.length, 3);
+  assert.equal(calls.length, 6);
   const sorted = [...calls].sort((a, b) => b.le - a.le);
   assert.equal(sorted[0].le, now);
   for (let i = 0; i < sorted.length; i += 1) {
     assert.equal(sorted[i].state, 'KASPI_DELIVERY');
     assert.equal(sorted[i].status, 'ACCEPTED_BY_MERCHANT');
     assert.ok(sorted[i].le - sorted[i].ge < 14 * 24 * H, 'window must be shorter than 14 days');
+    assert.ok(sorted[i].le - sorted[i].ge < 7 * 24 * H);
     if (i) assert.equal(sorted[i].le + 1, sorted[i - 1].ge, 'windows must be contiguous');
   }
   assert.deepEqual(list.orders.map((o) => o.code), ['A']);
@@ -229,4 +230,54 @@ test('перенос даты: сайт передаёт запрос ворке
   const blocked = await call({ method: 'POST', query: { op: 'dates' }, body: { codes: ['1179771194'] } });
   assert.equal(blocked.status, 502);
   assert.match(blocked.json.error, /не вошёл/);
+});
+
+test('service: lite day has no items; items are cached and the price list is applied on every read', async (t) => {
+  const service = require('../lib/priemka/service');
+  service.__state.list = null; service.__state.at = 0; service.__state.items.clear();
+  const tx = Date.now() + 2 * 24 * H;
+  t.mock.method(internal, 'listOrders', async (_t, q) => (q.le >= Date.now() - 1000
+    ? [kaspiOrder('L1', {}, { courierTransmissionPlanningDate: tx }), kaspiOrder('L2', {}, { courierTransmissionPlanningDate: tx })]
+    : []));
+  let catalog = { bySku: new Map() };
+  t.mock.method(internal, 'loadCatalog', async () => catalog);
+  let entriesCalls = 0;
+  t.mock.method(internal, 'orderEntries', async (id) => { entriesCalls += 1; return { data: [{ id: 'e-' + id }] }; });
+  const seen = [];
+  t.mock.method(internal, 'enrichEntry', async (entry, _token, cat) => { seen.push(cat); return { sku: 'wb555', name: 'Из Kaspi', quantity: 1, photo: '', wbUrl: '' }; });
+  const list = await service.getList('t');
+  const day = list.orders[0].arrivalDate;
+
+  const lite = await service.getDay('t', day, false, { lite: true });
+  assert.equal(lite.lite, true);
+  assert.equal(lite.orders.length, 2);
+  assert.equal(lite.orders[0].items, undefined);
+  assert.equal(entriesCalls, 0, 'lite must not ask Kaspi for items');
+
+  const full = await service.getDay('t', day);
+  assert.equal(entriesCalls, 2);
+  assert.equal(full.orders[0].items[0].name, 'Из Kaspi');
+  assert.ok(seen.every((c) => c && c.bySku && c.bySku.size === 0), 'raw items are cached without the price list');
+
+  catalog = { bySku: new Map([['WB555', { sku: 'WB555', name: 'Из прайса', photo: 'p.jpg', wbUrl: 'https://wb' }]]) };
+  const again = await service.getDay('t', day);
+  assert.equal(entriesCalls, 2, 'second open uses cached items');
+  assert.deepEqual(again.orders[0].items[0], { sku: 'wb555', name: 'Из прайса', quantity: 1, photo: 'p.jpg', wbUrl: 'https://wb' });
+  assert.equal(again.totals.units, 2);
+});
+
+test('service: a slightly old list is returned at once and refreshed in the background', async (t) => {
+  const service = require('../lib/priemka/service');
+  const old = { orders: [], warnings: [], partial: false, generatedAt: 'old' };
+  service.__state.list = old; service.__state.at = Date.now() - 2 * 60_000; service.__state.promise = null;
+  let release;
+  const gate = new Promise((r) => { release = r; });
+  t.mock.method(internal, 'listOrders', async () => { await gate; return []; });
+  const got = await service.getList('t');
+  assert.equal(got, old, 'stale list is served immediately');
+  assert.ok(service.__state.promise, 'refresh started');
+  release();
+  await service.__state.promise;
+  assert.notEqual(service.__state.list, old);
+  assert.ok(Date.now() - service.__state.at < 5_000);
 });

@@ -16,7 +16,7 @@ const STALE_MS=5*60000;
 const EXT_MIN='1.6.0';
 const EXT_ZIP='/grants-book-kaspi-date-extension-latest.zip';
 const VIEW_KEY='gbPriemkaView';
-const S={editing:'',autoChecked:new Set(),extSeen:'',pp:new Map(),sel:new Set(),ppBusy:'',ppStop:false,ppFilter:'all',rerender:null,open:false,list:null,listAt:0,listLoading:false,listError:'',day:'',days:new Map(),dayLoading:'',dayError:'',view:(()=>{try{return localStorage.getItem(VIEW_KEY)==='products'?'products':'orders'}catch{return 'orders'}})(),group:'all',q:'',overflow:'',seq:0};
+const S={gen:0,editing:'',autoChecked:new Set(),extSeen:'',pp:new Map(),sel:new Set(),ppBusy:'',ppStop:false,ppFilter:'all',rerender:null,open:false,list:null,listAt:0,listLoading:false,listError:'',day:'',days:new Map(),dayLoading:'',dayError:'',view:(()=>{try{return localStorage.getItem(VIEW_KEY)==='products'?'products':'orders'}catch{return 'orders'}})(),group:'all',q:'',overflow:'',seq:0};
 
 const $=(s,r=document)=>r.querySelector(s);
 const esc=v=>String(v==null?'':v).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -53,7 +53,8 @@ async function serverReq(payload,timeout){
   finally{clearTimeout(t)}
 }
 function kaspiReq(payload,timeout=180000){
-  if(serverReady()){const p=kaspiQueue.then(()=>serverReq(payload,timeout),()=>serverReq(payload,timeout));kaspiQueue=p.catch(()=>{});return p}
+  // Сервер (воркер) отвечает на запросы параллельно — очередь нужна только расширению.
+  if(serverReady())return serverReq(payload,timeout);
   const run=()=>new Promise((resolve,reject)=>{
     const id='k'+Date.now().toString(36)+Math.random().toString(36).slice(2,7);
     document.documentElement.setAttribute('data-gb-kaspi-req',JSON.stringify({id,...payload}));
@@ -79,24 +80,26 @@ const daysWord=n=>n+' '+plural(n,'день','дня','дней');
 function groupTitle(g){if(g==='0')return '🔴 Нельзя перенести';if(g==='done')return '✓ Уже перенесены';if(!g)return 'Kaspi ещё не ответил';return `🟢 Можно перенести максимум на ${daysWord(Number(g))}`}
 function groupChip(g){if(g==='0')return '🔴 Нельзя';if(g==='done')return '✓ Перенесены';return `🟢 ${g==='1'?'1 день':'до '+daysWord(Number(g))}`}
 function rerender(){if(S.rerender)S.rerender()}
-// Даты переноса — порциями по 30 заказов: первые ответы видны сразу, а «Изменить дату»
-// у одного заказа не ждёт, пока проверится весь день.
+// Даты переноса — порциями по 30 заказов, через сервер по 4 порции одновременно
+// (134 заказа ≈ 2 с вместо 9). «Изменить дату» у одного заказа не ждёт весь день.
 const DATES_CHUNK=30;
-async function checkDates(codes){
+async function pool(items,limit,fn){let next=0;await Promise.all(Array.from({length:Math.min(limit,items.length)},async()=>{while(next<items.length){const i=next++;await fn(items[i],i)}}))}
+async function checkDates(codes,{quiet=false}={}){
   codes=[...new Set(codes)].filter(c=>!['loading','saving'].includes(ppOf(c).state));
   if(!codes.length)return;
   codes.forEach(c=>setPP(c,{state:'loading',error:''}));rerender();
-  for(let i=0;i<codes.length;i+=DATES_CHUNK){
-    const part=codes.slice(i,i+DATES_CHUNK);
-    let stop='';
+  const parts=[];for(let i=0;i<codes.length;i+=DATES_CHUNK)parts.push(codes.slice(i,i+DATES_CHUNK));
+  let stop='';
+  await pool(parts,serverReady()?4:1,async part=>{
+    if(stop)return;
     try{
       const r=await kaspiReq({op:'dates',codes:part},120000);
-      if(!r.ok)stop=r.error||'Kaspi не ответил';
+      if(!r.ok)stop=stop||r.error||'Kaspi не ответил';
       else for(const c of part){const x=r.results&&r.results[c];if(x&&x.ok)setPP(c,{state:'ready',options:x.options||[],error:''});else setPP(c,{state:'error',error:(x&&x.error)||'Kaspi не ответил'})}
-    }catch(e){stop=e.message}
-    if(stop){codes.slice(i).forEach(c=>setPP(c,{state:'error',error:stop}));rerender();toast(stop,'err','Перенос дат');return}
+    }catch(e){stop=stop||e.message}
     rerender();
-  }
+  });
+  if(stop){codes.filter(c=>ppOf(c).state==='loading').forEach(c=>setPP(c,{state:'error',error:stop}));rerender();if(!quiet)toast(stop,'err','Перенос дат')}
 }
 async function postponeOne(o,opt,ask){
   if(ask&&!confirm(`Перенести дату прибытия заказа ${o.code}${o.arrivalDate?' с '+longDate(o.arrivalDate):''} на ${longDate(opt.date)}?\n\nДата изменится в кабинете Kaspi.`))return false;
@@ -114,7 +117,7 @@ async function postponeOne(o,opt,ask){
 let afterMovesTimer=null;
 function afterMoves(){
   clearTimeout(afterMovesTimer);
-  afterMovesTimer=setTimeout(async()=>{for(const k of [...S.days.keys()])if(k!==S.day)S.days.delete(k);await loadList(true);renderMain()},2500);
+  afterMovesTimer=setTimeout(async()=>{S.gen++;inflight.clear();for(const k of [...S.days.keys()])if(k!==S.day)S.days.delete(k);await loadList(true);renderMain()},2500);
 }
 // Перенести выбранные заказы на N дней — каждый от своей текущей даты прибытия.
 // Заказы, для которых Kaspi не даёт столько дней, пропускаются.
@@ -126,12 +129,14 @@ async function bulkMove(days){
   if(!plan.length){toast(`Ни для одного выбранного заказа Kaspi не даёт перенос на ${daysWord(days)}`,'warn','Перенос дат');return}
   const sample=plan.slice(0,6).map(x=>`${x.o.code}: ${x.o.arrivalDate?shortDate(x.o.arrivalDate)+' → ':''}${shortDate(x.opt.date)}`).join('\n');
   if(!confirm(`Перенести ${ordersWord(plan.length)} на ${daysWord(days)} позже?\n\n${sample}${plan.length>6?'\n…':''}`+(skipped?`\n\n${skipped} пропущу: для них Kaspi не даёт перенос на ${daysWord(days)}.`:'')+'\n\nДаты изменятся в кабинете Kaspi.'))return;
-  S.ppStop=false;let ok=0,fail=0;
-  for(let i=0;i<plan.length;i++){
-    if(S.ppStop)break;
-    S.ppBusy=`Переношу ${i+1} из ${plan.length}…`;rerender();
-    if(await postponeOne(plan[i].o,plan[i].opt,false)){ok++;S.sel.delete(plan[i].o.code)}else fail++;
-  }
+  S.ppStop=false;let ok=0,fail=0,done=0;
+  S.ppBusy=`Переношу ${ordersWord(plan.length)}…`;rerender();
+  // Через сервер — по 3 заказа одновременно; «Стоп» не начинает новые.
+  await pool(plan,serverReady()?3:1,async x=>{
+    if(S.ppStop)return;
+    if(await postponeOne(x.o,x.opt,false)){ok++;S.sel.delete(x.o.code)}else fail++;
+    done++;if(!S.ppStop)S.ppBusy=`Перенесено ${done} из ${plan.length}…`;rerender();
+  });
   const stopped=S.ppStop;S.ppBusy='';S.ppStop=false;rerender();
   toast(`Перенесено на ${daysWord(days)}: ${ok}`+(fail?`, не удалось: ${fail}`:'')+(skipped?`, пропущено: ${skipped}`:'')+(stopped?' (остановлено)':''),fail?'warn':'ok','Перенос дат');
   if(ok)afterMoves();
@@ -283,23 +288,59 @@ async function loadList(force){
   }catch(e){S.listError=e.message}
   finally{S.listLoading=false;renderDays()}
 }
+// День открывается в два шага: сразу строки заказов без товаров (lite, из списка) — по ним
+// параллельно спрашиваем даты переноса, — затем товары и фото. Соседние дни грузятся заранее.
+const inflight=new Map();
+function fetchFullDay(day){
+  if(!inflight.has(day))inflight.set(day,api('day',{day}).finally(()=>inflight.delete(day)));
+  return inflight.get(day);
+}
 async function loadDay(day){
   if(!day)return;
-  if(S.days.has(day)){renderMain();return}
-  const seq=++S.seq;S.dayLoading=day;S.dayError='';renderMain();
+  const have=S.days.get(day);
+  if(have&&!have.lite){renderMain();return}
+  const seq=++S.seq,gen=S.gen;S.dayError='';
+  if(!have){
+    S.dayLoading=day;renderMain();
+    try{const lite=await api('day',{day,lite:1});if(gen===S.gen&&!S.days.has(day))S.days.set(day,{...lite,lite:true})}catch{}
+    if(seq===S.seq){S.dayLoading=S.days.has(day)?'':day;renderMain()}
+  }else renderMain();
   try{
-    const data=await api('day',{day});
+    const data=await fetchFullDay(day);
+    if(gen!==S.gen)return;
     S.days.set(day,data);
     if(data.summary)S.list={...(S.list||{}),summary:data.summary,count:(S.list&&S.list.count)};
-  }catch(e){if(seq===S.seq)S.dayError=e.message}
-  finally{if(seq===S.seq){S.dayLoading='';renderDays();renderMain()}}
+    if(S.day===day)setTimeout(prefetchNext,800);
+  }catch(e){
+    if(S.day===day){const d=S.days.get(day);if(d&&d.lite)d.itemsError=e.message;else S.dayError=e.message}
+  }
+  finally{if(S.day===day){S.dayLoading='';renderDays();renderMain()}}
+}
+let prefetching=false;
+async function prefetchNext(){
+  if(prefetching||!S.open||!S.list||!S.list.summary)return;
+  prefetching=true;
+  try{
+    const s=S.list.summary;
+    const keys=[...(s.overdue&&s.overdue.count?['overdue']:[]),...(s.days||[]).filter(d=>d.count).map(d=>d.date)];
+    const at=keys.indexOf(S.day);
+    const next=[...keys.slice(at+1,at+3),...(at>0?[keys[at-1]]:[])].filter(k=>{const d=S.days.get(k);return !d||d.lite});
+    const gen=S.gen;
+    for(const k of next){
+      if(!S.open||S.ppBusy||gen!==S.gen)break;
+      let data;try{data=await fetchFullDay(k)}catch{continue}
+      if(gen!==S.gen)break;
+      const d=S.days.get(k);if(!d||d.lite)S.days.set(k,data);
+      if(canMove()&&!S.autoChecked.has(k)){S.autoChecked.add(k);await checkDates(data.orders.map(o=>o.code).filter(c=>ppOf(c).state==='idle'),{quiet:true})}
+    }
+  }finally{prefetching=false}
 }
 function selectDay(day){if(day===S.day&&(S.days.has(day)||S.dayLoading===day))return;if(S.ppBusy){toast('Дождитесь окончания переноса','warn');return}S.day=day;S.q='';S.group='all';S.sel.clear();S.ppFilter='all';S.editing='';renderDays();loadDay(day);
   const chip=root&&root.querySelector(`[data-day="${day}"]`);if(chip&&chip.scrollIntoView)chip.scrollIntoView({block:'nearest',inline:'nearest',behavior:'smooth'})}
 async function refresh(){
   if(S.ppBusy){toast('Дождитесь окончания переноса','warn');return}
   const b=$('#gpkRefresh',root);if(b){b.disabled=true;b.textContent='Обновляю…'}
-  S.days.clear();S.pp.clear();S.sel.clear();S.ppFilter='all';S.editing='';S.autoChecked.clear();
+  S.gen++;inflight.clear();S.days.clear();S.pp.clear();S.sel.clear();S.ppFilter='all';S.editing='';S.autoChecked.clear();
   await loadList(true);
   if(b){b.disabled=false;b.textContent='↻ Обновить'}
   await loadDay(S.day);
@@ -360,7 +401,7 @@ function productRow(p){
 }
 function orderRow(o,today){
   const items=(o.items||[]);
-  const list=items.length?items.map(it=>`<div class="it">${photo(photoOf(it.sku,it.photo),it.sku||it.name,'mini',it.name)}<div><b>${esc(it.name)}</b>${Number(it.quantity)>1?` <b>×${esc(it.quantity)}</b>`:''}<div class="gpk-sku" style="color:var(--muted)">${esc(it.sku||'')}</div></div></div>`).join('')
+  const list=!o.items?((S.days.get(S.day)||{}).itemsError?'<span class="gpk-badge err">Товары не загрузились — нажмите «Обновить»</span>':`<span class="gpk-spin" style="padding:0">Загружаю товары…</span>`):items.length?items.map(it=>`<div class="it">${photo(photoOf(it.sku,it.photo),it.sku||it.name,'mini',it.name)}<div><b>${esc(it.name)}</b>${Number(it.quantity)>1?` <b>×${esc(it.quantity)}</b>`:''}<div class="gpk-sku" style="color:var(--muted)">${esc(it.sku||'')}</div></div></div>`).join('')
     :`<span class="gpk-badge err">${esc(o.itemsError?'Товары не загрузились':'Нет позиций')}</span>`;
   const late=o.arrivalDate&&o.arrivalDate<today;
   const place=[o.city,MODES[o.deliveryMode]||''].filter(Boolean).join(' · ');
@@ -431,6 +472,11 @@ function ppBar(data){
 function stat(label,value){return `<div class="gpk-stat"><small>${esc(label)}</small><b>${value}</b></div>`}
 
 function renderMain(){
+  const a=document.activeElement,keep=a&&a.id==='gpkSearch'?[a.selectionStart,a.selectionEnd]:null;
+  renderMainInner();
+  if(keep){const n=root&&$('#gpkSearch',root);if(n){n.focus();try{n.setSelectionRange(keep[0],keep[1])}catch{}}}
+}
+function renderMainInner(){
   const main=root&&$('#gpkMain',root);if(!main)return;
   if(S.listError&&!S.list){main.innerHTML=`<div class="gpk-alert err">Не удалось получить предзаказы: ${esc(S.listError)}</div>`;return}
   const s=S.list&&S.list.summary;
@@ -439,7 +485,7 @@ function renderMain(){
   const [title,sub]=dayTitle(day,today);
   const bucket=day==='overdue'?s.overdue:day==='undated'?s.undated:(s.days.find(d=>d.date===day)||{count:0,total:0});
   const head=`<div class="gpk-card"><div class="gpk-dayhead"><h2>${esc(title)}</h2><span class="gpk-sub">${esc(sub)}</span></div>
-    <div class="gpk-stats">${stat('Заказов',nf.format(data?data.totals.orders:bucket.count))}${stat('Товаров, шт',data?nf.format(data.totals.units):'…')}${stat('Позиций',data?nf.format(data.products.length):'…')}${stat('Сумма',money(data?data.totals.sum:bucket.total))}</div></div>`;
+    <div class="gpk-stats">${stat('Заказов',nf.format(data?data.totals.orders:bucket.count))}${stat('Товаров, шт',data&&!data.lite?nf.format(data.totals.units):'…')}${stat('Позиций',data&&!data.lite?nf.format(data.products.length):'…')}${stat('Сумма',money(data?data.totals.sum:bucket.total))}</div></div>`;
   const warn=[S.listError?'Список дней мог устареть: '+S.listError:'',...((data&&data.warnings)||[])].filter(Boolean);
   const warnHtml=warn.length?`<div class="gpk-alert warn">${warn.map(esc).join('<br>')}</div>`:'';
   if(!data){
@@ -455,7 +501,7 @@ function renderMain(){
   }
   const groups=GROUPS.filter(g=>data.products.some(p=>p.group===g));
   const tools=`<div class="gpk-tools">
-    <div class="gpk-seg" role="tablist"><button type="button" data-view="products" class="${S.view==='products'?'on':''}">По товарам · ${nf.format(data.products.length)}</button><button type="button" data-view="orders" class="${S.view==='orders'?'on':''}">По заказам · ${nf.format(data.orders.length)}</button></div>
+    <div class="gpk-seg" role="tablist"><button type="button" data-view="products" class="${S.view==='products'?'on':''}">По товарам · ${data.lite?"…":nf.format(data.products.length)}</button><button type="button" data-view="orders" class="${S.view==='orders'?'on':''}">По заказам · ${nf.format(data.orders.length)}</button></div>
     ${groups.length>1?['all',...groups].map(g=>`<button type="button" class="gpk-chip${S.group===g?' on':''}" data-group="${esc(g)}">${g==='all'?'Все':esc(g)}</button>`).join(''):''}
     <input class="gpk-search" id="gpkSearch" type="search" placeholder="Поиск: название, артикул, № заказа" value="${esc(S.q)}" autocomplete="off">
     <button class="gpk-btn" type="button" id="gpkCopy" title="Номера заказов по текущему фильтру — по одному в строке">📋 Номера заказов</button></div>`;
@@ -480,7 +526,9 @@ function renderMain(){
   };
   const renderList=()=>{
     const rows=current();
-    $('#gpkList',main).innerHTML=rows.length
+    $('#gpkList',main).innerHTML=S.view==='products'&&data.lite
+      ?(data.itemsError?`<div class="gpk-alert err">Товары не загрузились: ${esc(data.itemsError)}. Нажмите «Обновить».</div>`:'<div class="gpk-spin">Загружаю товары и фото…</div>')
+      :rows.length
       ?(S.view==='products'?rows.map(productRow).join(''):ordersHtml(rows))
       :'<div class="gpk-empty">Ничего не найдено</div>';
   };
