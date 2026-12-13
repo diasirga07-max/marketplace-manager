@@ -183,3 +183,50 @@ test('data API keeps «Приёмка заказов» behind the access code', 
     if (prev === undefined) delete process.env.GB_ACCESS_CODE; else process.env.GB_ACCESS_CODE = prev;
   }
 });
+
+test('перенос даты: сайт передаёт запрос воркеру кабинета Kaspi с секретом', async (t) => {
+  const { handler } = require('../lib/priemka/handler');
+  const { kaspiWorkerSecret } = require('../lib/kaspi-worker-secret');
+  const saved = { url: process.env.KASPI_WORKER_URL, code: process.env.GB_ACCESS_CODE };
+  t.after(() => {
+    for (const [k, v] of [['KASPI_WORKER_URL', saved.url], ['GB_ACCESS_CODE', saved.code]]) if (v === undefined) delete process.env[k]; else process.env[k] = v;
+    delete handler.fetchImpl;
+  });
+  const call = (req) => new Promise((resolve) => {
+    const res = { statusCode: 200, setHeader() {}, end(body) { resolve({ status: this.statusCode, json: JSON.parse(body) }); } };
+    handler({ headers: {}, ...req }, res);
+  });
+
+  delete process.env.KASPI_WORKER_URL;
+  const off = await call({ method: 'POST', query: { op: 'dates' }, body: { codes: ['1179771194'] } });
+  assert.equal(off.status, 503);
+  assert.equal(off.json.code, 'WORKER_OFF');
+
+  process.env.KASPI_WORKER_URL = 'https://worker.example/';
+  process.env.GB_ACCESS_CODE = 'код-доступа';
+  const sent = [];
+  handler.fetchImpl = async (url, init) => {
+    sent.push({ url, init });
+    return new Response(JSON.stringify(url.endsWith('/postpone/dates')
+      ? { ok: true, results: { 1179771194: { ok: true, options: [{ days: 1, date: '2026-12-14' }] } } }
+      : { ok: true, code: '1179771194', days: 1, date: '2026-12-14' }), { status: 200 });
+  };
+  const dates = await call({ method: 'POST', query: { op: 'dates' }, body: JSON.stringify({ codes: ['1179771194'] }) });
+  assert.equal(dates.status, 200);
+  assert.deepEqual(dates.json.results['1179771194'].options, [{ days: 1, date: '2026-12-14' }]);
+  assert.equal(sent[0].url, 'https://worker.example/postpone/dates');
+  assert.equal(sent[0].init.headers.Authorization, `Bearer ${kaspiWorkerSecret()}`);
+
+  const moved = await call({ method: 'POST', query: { op: 'postpone' }, body: { code: '1179771194', days: 1, date: '2026-12-14' } });
+  assert.equal(moved.json.ok, true);
+  assert.equal(sent[1].url, 'https://worker.example/postpone');
+  assert.deepEqual(JSON.parse(sent[1].init.body), { code: '1179771194', days: 1, date: '2026-12-14' });
+
+  const get = await call({ method: 'GET', query: { op: 'postpone' } });
+  assert.equal(get.status, 405);
+
+  handler.fetchImpl = async () => new Response(JSON.stringify({ ok: false, error: 'Воркер не вошёл в кабинет Kaspi' }), { status: 503 });
+  const blocked = await call({ method: 'POST', query: { op: 'dates' }, body: { codes: ['1179771194'] } });
+  assert.equal(blocked.status, 502);
+  assert.match(blocked.json.error, /не вошёл/);
+});

@@ -15,7 +15,16 @@
 `kaspiDelivery.courierTransmissionPlanningDate` (Алматы). Проверено на заказе 1167905152 (передача
 14 дек 20:00 → прибытие 13 дек, как в кабинете).
 
-## Перенос даты прибытия (расширение 1.6.0+)
+## Перенос даты прибытия
+
+Основной путь — **без расширения, через сайт**: `POST /api/data?module=priemka&op=dates {codes}` и
+`op=postpone {code, days, date}` (за кодом доступа) → воркер входа в кабинет `kaspi-cabinet-worker`
+(`KASPI_WORKER_URL`, `Authorization: Bearer <секрет>`) → `POST /postpone/dates` и `POST /postpone` →
+`src/postpone.js` выполняет запросы внутри открытой страницы kaspi.kz/mc (`page.evaluate`).
+Работает с компьютера и с телефона. Пока на Vercel нет `KASPI_WORKER_URL`, раздел показывает,
+как подключить воркер, и может работать через расширение (ниже).
+
+### Через расширение 1.6.0+ (запасной путь)
 
 В Kaspi Shop API переноса нет. Кнопка «Изменить» в карточке заказа кабинета вызывает внутренний API:
 

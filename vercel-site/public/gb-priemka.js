@@ -2,8 +2,8 @@
 'use strict';
 // GRANTS BOOK · «Приёмка заказов»: какие предзаказы Kaspi должны прийти к нам сегодня, завтра и по дням.
 // День = «Планируемая дата прибытия» из кабинета Kaspi. Данные: /api/data?module=priemka.
-// Перенос даты прибытия — через расширение GRANTS BOOK (1.6.0+) в Chrome, где открыт кабинет Kaspi:
-// сайт кладёт запрос в <html data-gb-kaspi-req>, расширение отвечает в data-gb-kaspi-res (kaspi-postpone.js).
+// Перенос даты прибытия: через сервер входа в кабинет Kaspi (kaspi-cabinet-worker; /api/data?module=priemka&op=dates|postpone),
+// а если он не подключён — через расширение GRANTS BOOK 1.6.0+ в Chrome (data-gb-kaspi-req / data-gb-kaspi-res).
 if(window.GB_PRIEMKA_LOADED)return;
 window.GB_PRIEMKA_LOADED=true;
 
@@ -39,8 +39,21 @@ function toast(msg,kind='info',title){if(window.GBToast)return window.GBToast(ms
 const extVersion=()=>document.documentElement.getAttribute('data-gb-extension')||'';
 function verGte(a,b){const x=String(a).split('.').map(Number),y=String(b).split('.').map(Number);for(let i=0;i<3;i++){const p=x[i]||0,q=y[i]||0;if(p!==q)return p>q}return true}
 const extReady=()=>{const v=extVersion();return !!v&&verGte(v,EXT_MIN)};
+const serverReady=()=>!!(S.list&&S.list.postpone&&S.list.postpone.server);
+const canMove=()=>serverReady()||extReady();
 let kaspiQueue=Promise.resolve();
+async function serverReq(payload,timeout){
+  const ctrl=new AbortController(),t=setTimeout(()=>ctrl.abort(),timeout);
+  try{
+    const r=await fetch(API+'?module=priemka&op='+encodeURIComponent(payload.op),{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload),cache:'no-store',signal:ctrl.signal});
+    let j={};try{j=await r.json()}catch{j={ok:false,error:`Сервер вернул HTTP ${r.status}`}}
+    if(r.status===401&&j.code==='access_required')return {ok:false,error:'Нужен код доступа GRANTS BOOK'};
+    return j;
+  }catch(e){throw new Error(e.name==='AbortError'?'Сервер Kaspi отвечает слишком долго — попробуйте ещё раз':e.message)}
+  finally{clearTimeout(t)}
+}
 function kaspiReq(payload,timeout=180000){
+  if(serverReady()){const p=kaspiQueue.then(()=>serverReq(payload,timeout),()=>serverReq(payload,timeout));kaspiQueue=p.catch(()=>{});return p}
   const run=()=>new Promise((resolve,reject)=>{
     const id='k'+Date.now().toString(36)+Math.random().toString(36).slice(2,7);
     document.documentElement.setAttribute('data-gb-kaspi-req',JSON.stringify({id,...payload}));
@@ -329,7 +342,7 @@ function orderRow(o,today){
 }
 function ppLine(o){
   const x=ppOf(o.code),c=esc(o.code),open=`<button type="button" class="gpk-link" data-pp-open="${c}">📅 Изменить дату</button>`;
-  if(!extReady())return `<div class="gpk-pp"><button type="button" class="gpk-link" data-pp-setup>📅 Изменить дату</button></div>`;
+  if(!canMove())return `<div class="gpk-pp"><button type="button" class="gpk-link" data-pp-setup>📅 Изменить дату</button></div>`;
   if(x.state==='idle')return `<div class="gpk-pp">${open}</div>`;
   if(x.state==='loading')return '<div class="gpk-pp">Спрашиваю Kaspi, на какие даты можно перенести…</div>';
   if(x.state==='saving')return '<div class="gpk-pp">Сохраняю новую дату в Kaspi…</div>';
@@ -346,19 +359,23 @@ function ppLine(o){
 function setupCard(){
   const v=extVersion(),phone=/iPhone|iPad|Android/i.test(navigator.userAgent);
   const status=v?(verGte(v,EXT_MIN)?`<span class="gpk-extst ok">подключено ${esc(v)}</span>`:`<span class="gpk-extst">стоит ${esc(v)} — нужно обновить</span>`):'<span class="gpk-extst">не найдено в этом Chrome</span>';
-  if(phone)return `<div class="gpk-setup">📅 Менять дату прибытия можно с компьютера: в Chrome с расширением GRANTS BOOK ${EXT_MIN}+ и входом в kaspi.kz/mc. На телефоне раздел только показывает даты.</div>`;
-  return `<div class="gpk-setup" id="gpkSetup"><b>📅 Чтобы менять дату прибытия прямо здесь, нужно расширение GRANTS BOOK ${EXT_MIN}</b> — один раз, около 2 минут. Расширение: ${status}
+  const ext=phone?'':`<details style="margin-top:8px"><summary class="gpk-link" style="display:inline">Нужно прямо сейчас — через расширение GRANTS BOOK в Chrome</summary>
+    <div style="margin-top:6px">Расширение: ${status}<ol>
+      <li><a href="${EXT_ZIP}" download>Скачайте расширение</a> и распакуйте ZIP в постоянную папку (если GRANTS BOOK уже стоял — поверх старой папки).</li>
+      <li>Откройте <code>chrome://extensions</code> <button type="button" class="gpk-link" id="gpkCopyExt">скопировать</button>, включите «Режим разработчика».</li>
+      <li>«Загрузить распакованное расширение» → выберите папку (или ↻ «Обновить» у GRANTS BOOK).</li>
+      <li>Войдите в <a href="https://kaspi.kz/mc/" target="_blank" rel="noopener">kaspi.kz/mc</a> в этом Chrome — раздел подхватит расширение сам.</li>
+    </ol></div></details>`;
+  return `<div class="gpk-setup" id="gpkSetup"><b>📅 Менять дату прибытия на сайте будет сервер входа в кабинет Kaspi</b> — тот же, что отвечает покупателям в чатах. Kaspi разрешает перенос только из кабинета продавца, поэтому сайту нужен этот сервер. Он ещё не подключён: на Vercel нет <code>KASPI_WORKER_URL</code>.
     <ol>
-      <li><a href="${EXT_ZIP}" download>Скачайте расширение</a> и распакуйте ZIP в постоянную папку (например, «Документы/GRANTS BOOK»). Если GRANTS BOOK уже стоял — распакуйте поверх его старой папки.</li>
-      <li>Откройте в Chrome адрес <code>chrome://extensions</code> <button type="button" class="gpk-link" id="gpkCopyExt">скопировать</button> и включите «Режим разработчика» справа вверху.</li>
-      <li>Нажмите «Загрузить распакованное расширение» и выберите эту папку. Если GRANTS BOOK уже был в списке — нажмите у него ↻ «Обновить».</li>
-      <li>Войдите в кабинет продавца <a href="https://kaspi.kz/mc/" target="_blank" rel="noopener">kaspi.kz/mc</a> в этом же Chrome и вернитесь сюда — раздел подхватит расширение сам.</li>
-    </ol>
-    <span class="gpk-note">Расширение не знает и не хранит логин и пароль Kaspi: оно делает то же, что кнопка «Изменить» в карточке заказа, во вкладке кабинета, где вы уже вошли.</span></div>`;
+      <li>Запустите сервер из папки <code>kaspi-cabinet-worker</code> на Railway (Root Directory <code>kaspi-cabinet-worker</code>, Volume <code>/data</code>) с переменными <code>KASPI_LOGIN</code>, <code>KASPI_PASSWORD</code>, <code>GMAIL_USER</code>, <code>GMAIL_APP_PASSWORD</code>, <code>GB_ACCESS_CODE</code>.</li>
+      <li>Railway → Settings → Networking → Generate Domain. Этот адрес впишите на Vercel в <code>KASPI_WORKER_URL</code> и сделайте Redeploy.</li>
+      <li>Готово: «📅 Изменить дату» заработает здесь — с компьютера и с телефона, без расширения.</li>
+    </ol>${ext}</div>`;
 }
 function ppBar(data){
   const codes=data.orders.map(o=>o.code);
-  if(!extReady())return `<div class="gpk-ppbar" id="gpkPPBar">${setupCard()}</div>`;
+  if(!canMove())return `<div class="gpk-ppbar" id="gpkPPBar">${setupCard()}</div>`;
   const st=codes.map(ppOf),loading=st.filter(x=>x.state==='loading').length,checked=st.filter(x=>x.state!=='idle'&&x.state!=='loading').length;
   const mov=codes.filter(movable),sel=[...S.sel].filter(c=>codes.includes(c)&&movable(c));
   const parts=[];
@@ -454,7 +471,7 @@ function renderMain(){
   // products view: zoom photos
   if(S.view==='products')$('#gpkList',main).onclick=e=>{const z=e.target.closest('[data-zoom]');if(z)zoom(z.dataset.zoom,z.dataset.cap)};
   // Расширение готово — сразу узнаём у Kaspi даты для заказов дня (один раз на день).
-  if(S.view==='orders'&&extReady()&&!S.autoChecked.has(S.day)){
+  if(S.view==='orders'&&canMove()&&!S.autoChecked.has(S.day)){
     S.autoChecked.add(S.day);
     const idle=data.orders.map(o=>o.code).filter(c=>ppOf(c).state==='idle');
     if(idle.length)setTimeout(()=>checkDates(idle),0);

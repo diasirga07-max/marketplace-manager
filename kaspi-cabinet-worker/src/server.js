@@ -10,6 +10,8 @@
 //   GET  /summary           итог дня робота чатов и отзывов (без текстов переписки)
 //   GET  /probe             разметка виджета «Сообщения» для правки селекторов (без текстов)
 //   POST /release {name}    снова отвечать покупателю, чей чат был остановлен из-за возврата
+//   POST /postpone/dates {codes}           «Приёмка заказов»: на какие даты Kaspi даёт перенести прибытие
+//   POST /postpone {code, days, date}      перенести «Планируемую дату прибытия» предзаказа
 
 const http = require('node:http');
 const crypto = require('node:crypto');

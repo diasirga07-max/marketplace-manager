@@ -170,3 +170,13 @@ test('extension package lists kaspi-postpone.js everywhere it must be', () => {
   const version = fs.readFileSync(path.join(__dirname, '../public/extension-version.txt'), 'utf8').trim();
   assert.equal(version, manifest.version);
 });
+
+test('воркер (kaspi-cabinet-worker) переносит даты тем же кодом, что и расширение', () => {
+  const { pageScript } = require('../../kaspi-cabinet-worker/src/postpone');
+  const ext = SOURCE.slice(SOURCE.indexOf('async function gbKaspiPostponePage'), SOURCE.indexOf('function gbPostponeValid')).trim();
+  const norm = (s) => s
+    .replace(/^async function \w+\((?:\[op, payload\]|op, payload)\)/, 'async function f(op, payload)')
+    .replace(/'Войдите в кабинет продавца Kaspi в этом Chrome'|'Нет входа в кабинет продавца Kaspi'/, 'LOGIN')
+    .replace(/\s+/g, ' ');
+  assert.equal(norm(pageScript.toString()), norm(ext));
+});
