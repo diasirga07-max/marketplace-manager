@@ -26,6 +26,7 @@ const { createChatRobot } = require('./chat/robot');
 const { createReviewsRobot } = require('./reviews-robot');
 const { createProductInfo } = require('./product-info');
 const { createSummary } = require('./summary');
+const { createPostpone } = require('./postpone');
 const fs = require('node:fs');
 
 const BLOCK_TEXT = {
@@ -99,6 +100,24 @@ async function main() {
     });
   }
 
+  // Страница кабинета для запросов сайта: если сессия истекла, сначала вход.
+  async function withCabinetPage(fn) {
+    const result = await check('запрос сайта');
+    if (!result.ok) {
+      const status = gate.snapshot().status;
+      throw Object.assign(new Error(`Воркер не вошёл в кабинет Kaspi (${BLOCK_TEXT[status] || status}). Откройте баннер входа на сайте.`), { status: 503 });
+    }
+    return serial(() => fn(result.page));
+  }
+  // «Приёмка заказов»: даты переноса и перенос даты прибытия предзаказа.
+  const postpone = createPostpone({
+    withCabinetPage,
+    cabinetUrl: cfg.cabinetUrl,
+    getContext: () => { const p = session.getPage(); return p ? p.context() : null; },
+    ensureLogin: () => check('перенос дат'),
+    log,
+  });
+
   const server = createServer({
     secret: cfg.workerSecret,
     gate,
@@ -123,6 +142,8 @@ async function main() {
           return { probe: null };
         }
       },
+      'POST /postpone/dates': async (body) => postpone.dates(body),
+      'POST /postpone': async (body) => postpone.postpone(body),
       'POST /release': async (body) => {
         const released = state.release(String(body.name || ''));
         state.save();
@@ -178,11 +199,7 @@ async function main() {
 
   // Для автоответчика: withCabinetPage(async (page) => { ... }) даёт страницу,
   // где кабинет уже открыт. Если сессия истекла, сначала выполняется вход.
-  module.exports.withCabinetPage = async (fn) => {
-    const result = await check('автоответчик');
-    if (!result.ok) throw new Error(`Кабинет Kaspi недоступен: ${gate.snapshot().status}`);
-    return serial(() => fn(result.page));
-  };
+  module.exports.withCabinetPage = withCabinetPage;
 }
 
 if (require.main === module) {

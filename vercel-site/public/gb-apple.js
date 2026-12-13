@@ -84,6 +84,7 @@ const NAV=[
   ['[data-p="orders"]','package',110],
   ['#gbNewOrdersNav','package-plus',120],
   ['#gbPreNav','calendar-clock',130],
+  ['#gbPriemkaNav','truck',135],
   ['#gbChatNav','message-circle',140],
   ['#gbFlipNav','shopping-bag',150],
   ['#gbReviewsNav','star',160],
@@ -103,7 +104,7 @@ const OVERLAYS={
   gbWhNav:['gbWh','whclose'],gbChatNav:['gbChat','chclose'],gbConsumablesNav:['gbConsumables','gcClose'],
   gbCalendarNav:['gbCalendar','gcalClose'],gbDynNav:['gbDyn','gdClose'],gbQualityNav2:['gbQualityV2','gqClose'],
   gbFlipNav:['gbFlip','gfClose'],gbReviewsNav:['gbReviews','grClose'],gbPriceNav:['gbPriceOverlay','gbpeClose'],
-  gbDempingNav:['gbDemping','gdmClose'],
+  gbDempingNav:['gbDemping','gdmClose'],gbPriemkaNav:['gbPriemka','gpkClose'],
 };
 function isOpen(id){const e=document.getElementById(id);return !!e&&getComputedStyle(e).display!=='none'}
 function openOverlayNav(){for(const nav in OVERLAYS)if(isOpen(OVERLAYS[nav][0]))return nav;return null}
