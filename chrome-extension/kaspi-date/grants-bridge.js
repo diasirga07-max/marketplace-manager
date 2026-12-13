@@ -154,5 +154,28 @@
         document.documentElement.setAttribute('data-gb-reviews-result', JSON.stringify({ id: run, ...payload }));
       });
     }, 1000);
+
+    // «Приёмка заказов»: даты переноса и перенос даты прибытия через кабинет Kaspi (kaspi-postpone.js).
+    // gb-priemka.js кладёт запрос в data-gb-kaspi-req='{"id","op",...}', ответ — data-gb-kaspi-res='{"id",...}'.
+    let lastKaspiReq = '';
+    setInterval(() => {
+      const root = document.documentElement;
+      if (!root) return;
+      const raw = root.getAttribute('data-gb-kaspi-req') || '';
+      if (!raw || raw === lastKaspiReq) return;
+      lastKaspiReq = raw;
+      let req;
+      try { req = JSON.parse(raw); } catch (_) { return; }
+      if (!req || !req.id) return;
+      const reply = (payload) => document.documentElement.setAttribute('data-gb-kaspi-res', JSON.stringify({ id: req.id, ...payload }));
+      try {
+        chrome.runtime.sendMessage({ type: 'KASPI_POSTPONE', op: req.op, codes: req.codes, code: req.code, days: req.days, date: req.date }, (result) => {
+          const error = chrome.runtime.lastError;
+          reply(error ? { ok: false, code: 'EXTENSION_ERROR', error: error.message } : (result || { ok: false, error: 'Расширение не ответило' }));
+        });
+      } catch (error) {
+        reply({ ok: false, code: 'EXTENSION_ERROR', error: String(error && error.message || error) });
+      }
+    }, 400);
   }
 })();
