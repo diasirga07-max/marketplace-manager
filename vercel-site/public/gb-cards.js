@@ -549,7 +549,9 @@ async function flipClick(act,t,e){
     case 'flip-back':if(flipDirty()&&!confirm('Есть несохранённые изменения. Выйти без сохранения?'))return true;setFlipDraft(null);F.preview=null;render();loadFlipData();return true;
     case 'flip-save':saveFlip();return true;
     case 'flip-preview':flipPreview();return true;
-    case 'flip-submit':notice((F.data&&F.data.flipApi&&F.data.flipApi.reason)||'Отправка на Flip не подключена','warn');return true;
+    case 'flip-submit':{const pv=F.preview;if(!pv||!pv.previewHash){notice('Сначала откройте предпросмотр','warn');return true}
+      if(!confirm(`Отправить карточку «${F.draft.title}» на Flip?`))return true;
+      try{await api('flip-submit',{body:{id:F.draft.id,confirm:true,previewHash:pv.previewHash},timeout:45000,label:'Отправка на Flip'});notice('Отправлено на Flip','ok');openFlipDraft(F.draft.id)}catch(err){notice(err.message,err.code==='flip_api_unconfirmed'?'warn':'err')}return true}
     case 'flip-delete':if(!confirm('Удалить черновик Flip? На Flip ничего не удаляется.'))return true;try{await api('flip-delete-draft',{body:{id}});setFlipDraft(null);F.preview=null;notice('Черновик удалён','ok');render();loadFlipData()}catch(err){notice(err.message,'err')}return true;
     case 'flip-price':{const d=F.draft;F.busy='price';renderBody();try{const r=await api('flip-price',{body:{id:d.id,article:d.article},label:'Цена из прайса'});d.article=r.article;d.basePrice=r.basePrice;d.markupPercent=r.markupPercent;d.price=r.price;d.priceBy='sheet';notice(`Цена: ${money(r.price)} (N ${money(r.basePrice)} + ${r.markupPercent} %) — сохраните черновик`,'ok')}catch(err){notice(err.message,'err')}F.busy='';renderBody();renderBar();return true}
     case 'flip-dups':{if(flipDirty()&&!(await saveFlip(true)))return true;F.busy='dups';renderBody();try{const r=await api('flip-duplicates',{body:{id:F.draft.id},timeout:45000,label:'Проверка дублей'});setFlipDraft(r.draft)}catch(err){notice(err.message,'err')}F.busy='';renderBody();renderBar();return true}

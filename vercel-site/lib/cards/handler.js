@@ -39,7 +39,7 @@
 //   POST op=flip-duplicates {id}       my products on Flip (orders/sales API) + flip.kz storefront search by ISBN/barcode
 //   POST op=flip-photos {id}           next photos → JPG → Vercel Blob (≤ 4 per request)
 //   POST op=flip-preview {id}          checks + exactly what would be sent
-//   POST op=flip-submit {id}           refused (409 flip_api_unconfirmed) until Flip product methods are confirmed
+//   POST op=flip-submit {id, confirm, previewHash}  409 confirm_required without confirmation after preview; 409 flip_api_unconfirmed until Flip product methods are confirmed
 // «Kaspi → WB» (lib/cards/kaspi-wb-service.js + lib/cards/wb-content.js, токен WB_CONTENT_TOKEN), all under GB_ACCESS_CODE:
 //   GET  op=kwb-data                   drafts, counts, settings, relay / WB token status
 //   GET  op=kwb-get&id=                one draft
@@ -124,6 +124,7 @@ function statusFor(error) {
   if (error && error.code === 'flip_api_unconfirmed') return 409;
   if (error && error.code === 'wb_exists') return 409;
   if (error && ['wb_auth', 'wb_api', 'wb_rejected', 'wb_unavailable'].includes(error.code)) return 502;
+  if (error && (error.code === 'confirm_required' || error.code === 'flip_duplicate')) return 409;
   if (error && ['kaspi_unavailable', 'kaspi_not_found', 'kaspi_parse'].includes(error.code)) return 502;
   if (error && error.code === 'ai_quota') return 429;
   if (error && error.httpStatus && !error.status) return error.httpStatus;
@@ -250,7 +251,7 @@ async function handler(req, res) {
       case 'flip-duplicates': return send(res, 200, { ok: true, ...(await flip.checkDuplicates(b)) });
       case 'flip-photos': return send(res, 200, { ok: true, ...(await flip.photos({ ...b, origin: origin(req) })) });
       case 'flip-preview': return send(res, 200, { ok: true, ...(await flip.preview({ ...b, origin: origin(req) })) });
-      case 'flip-submit': return send(res, 200, { ok: true, ...(await flip.submit(b)) });
+      case 'flip-submit': return send(res, 200, { ok: true, ...(await flip.submit({ ...b, origin: origin(req) })) });
       case 'flip-probe-catalog': return send(res, 200, await flipProbe.probeCatalog({ part: q.part || 1 }));
       case 'kwb-data': return send(res, 200, { ok: true, ...(await kwb.data()) });
       case 'kwb-get': return send(res, 200, { ok: true, ...(await kwb.get({ id: String(q.id || '') })) });

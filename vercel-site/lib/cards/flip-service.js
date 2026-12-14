@@ -540,12 +540,23 @@ function createFlipService({ store, kaspiCard, priceBook, images, design, wb, ai
       price: d.price,
       images: finalImages(d, sectionSettings, origin),
     };
-    return { ready: !errors.length, errors, warnings, payload, submit: { available: false, reason: SUBMIT_BLOCKED } };
+    // previewHash — отпечаток ровно того, что показано в предпросмотре; submit примет только его.
+    return { ready: !errors.length, errors, warnings, payload, previewHash: payloadHash(payload), submit: { available: false, reason: SUBMIT_BLOCKED } };
+  }
+
+  function payloadHash(payload) {
+    return crypto.createHash('sha256').update(JSON.stringify(payload)).digest('hex').slice(0, 32);
   }
 
   // Отправка — только по кнопке после предпросмотра; пока методы API Flip не подтверждены, ничего не отправляется.
-  async function submit({ id }) {
-    await find(id);
+  // Без подтверждения ({confirm: true} и previewHash текущего предпросмотра) — отказ confirm_required:
+  // карточка уходит на Flip только такой, какой её видели в предпросмотре и после явного нажатия кнопки.
+  async function submit({ id, confirm, previewHash, origin } = {}) {
+    if (confirm !== true) throw bad('Отправка на Flip — только кнопкой «Отправить на Flip» после предпросмотра', 'confirm_required');
+    const pv = await preview({ id, origin });
+    if (!previewHash || previewHash !== pv.previewHash) throw bad('Карточка изменилась после предпросмотра — откройте предпросмотр заново и проверьте её', 'confirm_required');
+    if (!pv.ready) throw bad(`Карточка не готова: ${pv.errors.map((e) => e.message).join('; ')}`);
+    if (pv.warnings.some((w) => w.field === 'duplicates' && /уже есть у вас/.test(w.message))) throw bad('Товар уже есть у вас на Flip — новую карточку не создаём', 'flip_duplicate');
     throw bad(SUBMIT_BLOCKED, 'flip_api_unconfirmed');
   }
 
