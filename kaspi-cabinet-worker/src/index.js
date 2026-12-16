@@ -67,6 +67,14 @@ async function main() {
   });
 
   const browser = await chromium.launch({ headless: cfg.headless });
+  // Браузер умер целиком — новый контекст в нём уже не открыть. Выходим с ошибкой:
+  // Railway (restart policy «On failure») сам перезапустит воркер, сессия на диске /data.
+  let stopping = false;
+  browser.on('disconnected', () => {
+    if (stopping) return;
+    log.error('Chromium завершился — перезапуск воркера');
+    process.exit(1);
+  });
   const session = createCabinetSession({
     browser,
     gate,
@@ -186,6 +194,7 @@ async function main() {
   const timer = setInterval(() => tick('по таймеру'), cfg.chatEveryMinutes * 60_000);
 
   async function shutdown() {
+    stopping = true;
     clearInterval(timer);
     state.save();
     gate.cancel('Воркер остановлен');
