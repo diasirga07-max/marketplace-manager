@@ -15,7 +15,8 @@
 // Пароль передаётся только в driver.fill() поля пароля и нигде больше не хранится.
 
 const S = require('./selectors');
-const { redact } = require('./log');
+const { redact, log } = require('./log');
+const { isDeadTarget } = require('./dead-target');
 
 class LoginStop extends Error {
   constructor(status, message) {
@@ -167,14 +168,44 @@ function createCabinetSession({ browser, gate, store, cfg, credentials, makeDriv
   let context = null;
   let page = null;
   let driver = null;
+  let broken = false; // вкладка кабинета упала (Chromium: «Page crashed»)
+  let openedAt = 0;
   let attempts = [];
 
+  // Упавшую вкладку не оживить: закрываем контекст, open() создаст новый из сохранённой сессии.
+  // Закрытие контекста освобождает и память, накопленную вкладкой и Playwright за часы работы.
+  async function reset(reason, { planned = false } = {}) {
+    const old = context;
+    context = null;
+    page = null;
+    driver = null;
+    broken = false;
+    (planned ? log.info : log.warn)(`Вкладка кабинета Kaspi пересоздаётся (${reason})`);
+    if (old) await old.close().catch(() => {});
+  }
+
   async function open() {
+    if (context && broken) await reset('вкладка упала');
+    else if (context && page && typeof page.isClosed === 'function' && page.isClosed()) await reset('вкладка закрыта');
     if (context) return;
     const saved = await store.load();
     context = await browser.newContext({ locale: 'ru-RU', ...(saved ? { storageState: saved } : {}) });
     page = await context.newPage();
+    openedAt = now();
+    if (page && typeof page.on === 'function') page.on('crash', () => { broken = true; });
     driver = makeDriver(page);
+  }
+
+  // Открыть кабинет; если вкладка или контекст мертвы — один раз пересоздать и повторить.
+  async function gotoCabinet() {
+    try {
+      await driver.goto(cfg.cabinetUrl);
+    } catch (error) {
+      if (!isDeadTarget(error)) throw error;
+      await reset(String(error.message || error).split('\n')[0]);
+      await open();
+      await driver.goto(cfg.cabinetUrl);
+    }
   }
 
   async function saveSession() {
@@ -184,11 +215,15 @@ function createCabinetSession({ browser, gate, store, cfg, credentials, makeDriv
 
   async function ensure() {
     if (gate.blocked()) return { ok: false, status: gate.snapshot().status };
+    // Сессия сохраняется на диск при каждой успешной проверке, поэтому новая вкладка входит без пароля.
+    if (context && cfg.contextMaxAgeMs && now() - openedAt >= cfg.contextMaxAgeMs) {
+      await reset('плановое обновление, чтобы не копилась память', { planned: true });
+    }
     await open();
     const before = gate.snapshot().status;
     if (before !== 'ok') gate.set('checking');
 
-    await driver.goto(cfg.cabinetUrl);
+    await gotoCabinet();
     if (await isLoggedIn(driver, cfg)) {
       await saveSession();
       return { ok: true, page, reused: true };
@@ -244,6 +279,7 @@ function createCabinetSession({ browser, gate, store, cfg, credentials, makeDriv
     context = null;
     page = null;
     driver = null;
+    broken = false;
     gate.set('checking');
   }
 
@@ -252,7 +288,10 @@ function createCabinetSession({ browser, gate, store, cfg, credentials, makeDriv
     context = null;
   }
 
-  return { ensure, unblock, replaceState, close, getPage: () => page };
+  // Упавшую вкладку наружу не отдаём: перенос дат тогда идёт через ensure(), который её пересоздаст.
+  const getPage = () => (broken || (page && typeof page.isClosed === 'function' && page.isClosed()) ? null : page);
+
+  return { ensure, unblock, replaceState, close, getPage };
 }
 
 module.exports = { createCabinetSession, login, obtainCode, isLoggedIn, waitOutcome, isLoginUrl, LoginStop };

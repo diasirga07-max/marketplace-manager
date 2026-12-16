@@ -165,3 +165,58 @@ test('куки устарели (403): один вход заново и пов�
   await p2.dates({ codes: ['1179771194'] });
   assert.equal(slow, 1);
 });
+
+test('сбой одного заказа (таймаут Kaspi) не роняет весь список дат', async () => {
+  const ctx = fakeContext((m, u) => (u.includes('/1173406496?') ? { status: 200, body: DATES } : null));
+  ctx.request.fetch = (orig => async (url, opts) => {
+    if (url.includes('/1179771194?')) throw new Error('apiRequestContext.fetch: Timeout 20000ms exceeded.\nCall log: …');
+    return orig(url, opts);
+  })(ctx.request.fetch);
+  const postpone = createPostpone({ withCabinetPage: async () => assert.fail('страница не нужна'), cabinetUrl: 'https://kaspi.kz/mc/', getContext: () => ctx });
+  const r = await postpone.dates({ codes: ['1179771194', '1173406496'] });
+  assert.equal(r.ok, true);
+  assert.equal(r.results['1179771194'].ok, false);
+  assert.match(r.results['1179771194'].error, /Timeout 20000ms/);
+  assert.doesNotMatch(r.results['1179771194'].error, /Call log/);
+  assert.equal(r.results['1173406496'].options.length, 2);
+});
+
+test('вкладка кабинета упала (Page crashed): вход/пересоздание и повтор, без «Ошибка воркера»', async () => {
+  let recreated = 0;
+  let dead = true;
+  const good = fakeContext(() => ({ status: 200, body: DATES }));
+  const crashed = fakeContext(() => null);
+  crashed.storageState = async () => { throw new Error('browserContext.storageState: Target page, context or browser has been closed'); };
+  const postpone = createPostpone({
+    withCabinetPage: async () => assert.fail('после пересоздания страница не нужна'),
+    cabinetUrl: 'https://kaspi.kz/mc/',
+    getContext: () => (dead ? crashed : good),
+    ensureLogin: async () => { recreated += 1; dead = false; return { ok: true }; },
+  });
+  const r = await postpone.dates({ codes: ['1179771194'] });
+  assert.equal(recreated, 1);
+  assert.equal(r.results['1179771194'].options.length, 2);
+});
+
+test('сервер воркера: непредвиденная ошибка показывает причину, без секрета', async () => {
+  const { createServer } = require('../src/server');
+  const { createLoginGate } = require('../src/login-gate');
+  process.env.KASPI_PASSWORD = 'Very-Secret-999';
+  const server = createServer({
+    secret: 's3cret',
+    gate: createLoginGate(),
+    onRelogin() {},
+    onSession: async () => {},
+    routes: { 'POST /postpone/dates': async () => { throw new Error('page.goto: Page crashed Very-Secret-999\nCall log:\n  - navigating'); } },
+  });
+  await new Promise((r) => server.listen(0, r));
+  try {
+    const res = await fetch(`http://127.0.0.1:${server.address().port}/postpone/dates`, { method: 'POST', body: '{}', headers: { Authorization: 'Bearer s3cret' } });
+    assert.equal(res.status, 500);
+    const j = await res.json();
+    assert.equal(j.error, 'Ошибка воркера: page.goto: Page crashed ***');
+  } finally {
+    server.close();
+    delete process.env.KASPI_PASSWORD;
+  }
+});

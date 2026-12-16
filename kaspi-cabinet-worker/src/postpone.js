@@ -140,6 +140,9 @@ async function mapLimit(items, limit, fn) {
 
 class SessionExpired extends Error {}
 
+const { isDeadTarget } = require('./dead-target');
+const firstLine = (error) => String((error && error.message) || error || '').split('\n')[0].slice(0, 160);
+
 // Быстрый путь: запросы к API кабинета прямо из Node через context.request (те же куки, что у
 // открытого кабинета), без перехода по страницам и без очереди робота чатов.
 // Если куки устарели (401/403) — один раз входим заново (ensureLogin) и повторяем.
@@ -162,12 +165,18 @@ function createPostpone({ withCabinetPage, cabinetUrl, getContext = () => null, 
   async function call(method, path) {
     const ctx = getContext();
     if (!ctx) throw new SessionExpired('нет открытого кабинета');
-    const m = await merchantUid(ctx);
-    if (!m) throw new SessionExpired('нет merchantUid');
-    const res = await ctx.request.fetch(`${API}${path}${path.includes('?') ? '&' : '?'}_m=${encodeURIComponent(m)}`, { method, headers: HEADERS, timeout: 20_000, failOnStatusCode: false });
-    const status = res.status();
-    if (status === 401 || status === 403) throw new SessionExpired(`HTTP ${status}`);
-    return { status, text: await res.text() };
+    try {
+      const m = await merchantUid(ctx);
+      if (!m) throw new SessionExpired('нет merchantUid');
+      const res = await ctx.request.fetch(`${API}${path}${path.includes('?') ? '&' : '?'}_m=${encodeURIComponent(m)}`, { method, headers: HEADERS, timeout: 20_000, failOnStatusCode: false });
+      const status = res.status();
+      if (status === 401 || status === 403) throw new SessionExpired(`HTTP ${status}`);
+      return { status, text: await res.text() };
+    } catch (error) {
+      // Вкладка или контекст кабинета упали — как истёкшая сессия: ensureLogin() пересоздаст их.
+      if (!(error instanceof SessionExpired) && isDeadTarget(error)) throw new SessionExpired(firstLine(error));
+      throw error;
+    }
   }
 
   async function dates(code) {
@@ -182,7 +191,15 @@ function createPostpone({ withCabinetPage, cabinetUrl, getContext = () => null, 
 
   async function fast(op, payload) {
     if (op === 'dates') {
-      const list = await mapLimit(payload.codes, FAST_CONCURRENCY, (code) => dates(code));
+      // Сбой по одному заказу (таймаут Kaspi и т. п.) не роняет весь список: ошибка только у этого заказа.
+      const list = await mapLimit(payload.codes, FAST_CONCURRENCY, async (code) => {
+        try {
+          return await dates(code);
+        } catch (error) {
+          if (error instanceof SessionExpired) throw error;
+          return { ok: false, code: 'KASPI_ERROR', error: `Kaspi не ответил: ${firstLine(error)}` };
+        }
+      });
       return { ok: true, results: Object.fromEntries(payload.codes.map((c, i) => [c, list[i]])) };
     }
     const { code, days, date } = payload;
