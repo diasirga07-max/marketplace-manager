@@ -235,6 +235,9 @@ function normalizeConfig(input = {}, { strict = false } = {}) {
     warnDays: Math.min(90, Math.max(1, Math.round(num(src.warnDays) || d.warnDays))),
     updatedAt: String(src.updatedAt || ''),
   };
+  const cells = normalizeCells(config, src.cells, src.cellSeq);
+  config.cells = cells.cells;
+  config.cellSeq = cells.cellSeq;
   if (strict && errors.length) {
     const error = new Error(errors.slice(0, 6).join('; '));
     error.status = 400;
@@ -847,9 +850,138 @@ function convertTapeStock(prevConfig, nextConfig) {
   return stock;
 }
 
+// ---------- ячейки склада и штрихкоды (вкладка «Сканер») ----------
+// У каждой позиции расходников своя ячейка со штрихкодом EAN-13. Префикс 2 —
+// внутренние коды магазина; только цифры, поэтому USB/Bluetooth-сканер вводит
+// их одинаково в русской и английской раскладке. Номер ячейки не меняется при
+// переименовании позиции; номер удалённой ячейки не выдаётся повторно (cellSeq).
+const CELL_PREFIX = '2990000'; // 7 цифр + 5 цифр номера + контрольная цифра = 13
+const FIXED_CELL_NUMBERS = Object.freeze({
+  label: 1,
+  stretch: 2,
+  'bag:bag-a5': 11,
+  'bag:bag-a4': 12,
+  'tape:tape-glass': 21,
+  'tape:tape-clear': 22,
+});
+const FIRST_FREE_CELL = 101;
+const MAX_CELL = 99999;
+
+function ean13CheckDigit(first12) {
+  let sum = 0;
+  for (let i = 0; i < 12; i += 1) sum += Number(first12[i]) * (i % 2 ? 3 : 1);
+  return String((10 - (sum % 10)) % 10);
+}
+
+function cellCode(number) {
+  const body = CELL_PREFIX + String(number).padStart(5, '0');
+  return body + ean13CheckDigit(body);
+}
+
+function isCellCode(code) {
+  const value = String(code || '');
+  return /^\d{13}$/.test(value) && value.startsWith(CELL_PREFIX) && ean13CheckDigit(value.slice(0, 12)) === value[12];
+}
+
+function cellNumber(code) {
+  return Number(String(code).slice(CELL_PREFIX.length, 12));
+}
+
+// 'pack' — 1 скан = пачка/рулон; 'base' — 1 скан = 1 шт (только для штучных позиций).
+function scanPerOptions(config, key) {
+  return unitKind(config, key) === 'pcs' ? ['pack', 'base'] : ['pack'];
+}
+
+function normalizeCells(config, input, seqInput) {
+  const src = input && typeof input === 'object' && !Array.isArray(input) ? input : {};
+  const keys = itemKeys(config);
+  const cells = {};
+  const used = new Set();
+  let maxUsed = 0;
+  const take = (key, code, perRaw) => {
+    const options = scanPerOptions(config, key);
+    cells[key] = { code, per: options.includes(perRaw) ? perRaw : 'pack' };
+    used.add(code);
+    maxUsed = Math.max(maxUsed, cellNumber(code));
+  };
+  for (const key of keys) {
+    const saved = src[key];
+    const code = saved && typeof saved === 'object' ? String(saved.code || '') : '';
+    if (isCellCode(code) && !used.has(code)) take(key, code, saved.per);
+  }
+  let seq = Math.max(FIRST_FREE_CELL, Math.floor(num(seqInput)) || 0, maxUsed + 1);
+  for (const key of keys) {
+    if (cells[key]) continue;
+    const saved = src[key] && typeof src[key] === 'object' ? src[key] : {};
+    const fixed = FIXED_CELL_NUMBERS[key] ? cellCode(FIXED_CELL_NUMBERS[key]) : '';
+    if (fixed && !used.has(fixed)) {
+      take(key, fixed, saved.per);
+      continue;
+    }
+    while (used.has(cellCode(seq)) && seq < MAX_CELL) seq += 1;
+    take(key, cellCode(seq), saved.per);
+    seq += 1;
+  }
+  return { cells, cellSeq: Math.max(seq, maxUsed + 1) };
+}
+
+function cellOf(config, key) {
+  return (config.cells && config.cells[key]) || { code: '', per: 'pack' };
+}
+
+// Ячейка по отсканированному коду. Лишние символы (префикс/суффикс сканера) отбрасываются.
+function cellByCode(config, raw) {
+  const code = String(raw || '').replace(/\D/g, '');
+  if (!code) return '';
+  for (const [key, cell] of Object.entries(config.cells || {})) if (cell.code === code) return key;
+  return '';
+}
+
+// Сколько базовых единиц (шт, см или рулонов) дают N сканов.
+function scanQty(config, key, count, per = cellOf(config, key).per) {
+  const n = Number(count) || 0;
+  if (per === 'base' && unitKind(config, key) === 'pcs') return n;
+  return round(n * packUnits(config, key), 4);
+}
+
+function scanUnitText(config, key, per = cellOf(config, key).per) {
+  if (per === 'base' && unitKind(config, key) === 'pcs') return '1 шт';
+  if (key === 'label') return `рулон (${config.label.packQty} шт)`;
+  if (key === 'stretch') return `рулон (${config.stretch.lengthM} м)`;
+  const tape = findTape(config, key);
+  if (tape) return tape.mode === 'month' ? 'рулон' : `рулон (${tape.lengthM} м)`;
+  const bag = findBag(config, key);
+  return bag ? `пачка (${bag.packQty} шт)` : '1 шт';
+}
+
+function cellList(config) {
+  return itemKeys(config).map((key) => {
+    const cell = cellOf(config, key);
+    return {
+      key,
+      title: itemTitle(config, key),
+      code: cell.code,
+      per: cell.per,
+      perText: scanUnitText(config, key, cell.per),
+      perOptions: scanPerOptions(config, key).map((value) => ({ value, label: scanUnitText(config, key, value) })),
+      unit: unitKind(config, key),
+      group: key === 'label' ? 'Термоэтикетки' : key === 'stretch' ? 'Стрейч' : key.startsWith('bag:') ? 'Курьерские пакеты' : 'Скотч',
+    };
+  });
+}
+
 module.exports = {
   DEFAULT_CONFIG,
   applyToSales,
+  cellByCode,
+  cellCode,
+  cellList,
+  cellOf,
+  ean13CheckDigit,
+  isCellCode,
+  scanPerOptions,
+  scanQty,
+  scanUnitText,
   basisMonthCounts,
   chooseBag,
   configStatus,

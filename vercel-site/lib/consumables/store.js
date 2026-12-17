@@ -177,6 +177,8 @@ async function saveConfig(input = {}) {
   const current = await getState(true);
   const merged = { ...current.config, ...(input.config || {}) };
   merged.stock = current.config.stock; // stock is changed only through receipt/inventory
+  merged.cells = current.config.cells; // штрихкоды ячеек меняются только через op=cells
+  merged.cellSeq = current.config.cellSeq;
   const { config } = calc.normalizeConfig(merged, { strict: true });
   config.stock = calc.convertTapeStock(current.config, config); // см ↔ рулоны при смене режима скотча
   config.updatedAt = new Date().toISOString();
@@ -240,6 +242,69 @@ async function stockOperation(input = {}) {
   return { state: next, entry };
 }
 
+function badRequest(message) {
+  const error = new Error(message);
+  error.status = 400;
+  return error;
+}
+
+// Сессия сканера одним сохранением: lines = [{ item, count }], count — число сканов.
+// type 'inventory' — в ячейке ровно столько, сколько отсканировали (пересчёт);
+// type 'receipt' — отсканированное прибавляется к остатку (приход).
+async function stockBatch(input = {}) {
+  const current = await getState(true);
+  const config = { ...current.config, stock: { ...current.config.stock } };
+  const type = input.type === 'receipt' ? 'receipt' : 'inventory';
+  const keys = new Set(calc.itemKeys(config));
+  const lines = Array.isArray(input.lines) ? input.lines : [];
+  if (lines.length > 100) throw badRequest('Слишком много ячеек за один раз (максимум 100)');
+  const note = String(input.comment || '').trim().slice(0, 150);
+  const at = Date.now();
+  const seen = new Set();
+  const entries = [];
+  for (const line of lines) {
+    const item = String((line && line.item) || '');
+    if (!keys.has(item)) throw badRequest('Неизвестная ячейка — обновите страницу');
+    if (seen.has(item)) throw badRequest(`Ячейка «${calc.itemTitle(config, item)}» указана дважды`);
+    seen.add(item);
+    const count = Number(line.count);
+    if (!Number.isInteger(count) || count < 0 || count > 100_000) throw badRequest('Число сканов должно быть целым числом ≥ 0');
+    if (type === 'receipt' && count === 0) continue;
+    const per = calc.cellOf(config, item).per;
+    const qty = calc.scanQty(config, item, count, per);
+    if (type === 'inventory' || !config.stock[item]) config.stock[item] = { qty, at };
+    entries.push({
+      id: crypto.randomUUID(),
+      at,
+      item,
+      type,
+      qty,
+      stockQty: type === 'inventory' ? qty : null,
+      comment: [`Сканер: ${count} × ${calc.scanUnitText(config, item, per)}`, note].filter(Boolean).join(' · '),
+    });
+  }
+  if (!entries.length) throw badRequest('Нет отсканированных ячеек');
+  const journal = [...entries, ...current.journal].slice(0, MAX_JOURNAL);
+  const next = await writeAll({ config, history: current.history, journal }, { config: true, prices: false, journal: true });
+  return { state: next, entries };
+}
+
+// Что означает 1 скан в ячейке: { cells: { 'bag:bag-a5': { per: 'pack' | 'base' } } }.
+async function saveCells(input = {}) {
+  const current = await getState(true);
+  const updates = input.cells && typeof input.cells === 'object' ? input.cells : {};
+  const cells = { ...current.config.cells };
+  for (const [key, value] of Object.entries(updates)) {
+    if (!cells[key]) throw badRequest('Неизвестная ячейка — обновите страницу');
+    const per = String((value && value.per) || '');
+    if (!calc.scanPerOptions(current.config, key).includes(per)) throw badRequest(`Для «${calc.itemTitle(current.config, key)}» нельзя выбрать такой скан`);
+    cells[key] = { ...cells[key], per };
+  }
+  const config = { ...current.config, cells };
+  const next = await writeAll({ config, history: current.history, journal: current.journal }, { config: true, prices: false, journal: false });
+  return { state: next };
+}
+
 function onChange(listener) {
   STATE.listeners.add(listener);
   return () => STATE.listeners.delete(listener);
@@ -253,7 +318,9 @@ function __reset(value = null) {
 module.exports = {
   getState,
   onChange,
+  saveCells,
   saveConfig,
+  stockBatch,
   stockOperation,
   storageStatus,
   __test: { finalize, toBaseUnits, reset: __reset },
