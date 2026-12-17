@@ -40,6 +40,23 @@
 //   POST op=flip-photos {id}           next photos → JPG → Vercel Blob (≤ 4 per request)
 //   POST op=flip-preview {id}          checks + exactly what would be sent
 //   POST op=flip-submit {id}           refused (409 flip_api_unconfirmed) until Flip product methods are confirmed
+// «Kaspi → WB» (lib/cards/kaspi-wb-service.js + lib/cards/wb-content.js, токен WB_CONTENT_TOKEN), all under GB_ACCESS_CODE:
+//   GET  op=kwb-data                   drafts, counts, settings, relay / WB token status
+//   GET  op=kwb-get&id=                one draft
+//   GET  op=kwb-subjects&q=            WB subjects search (Content API)
+//   POST op=kwb-from-kaspi {url, html?} Kaspi link/code (or page data from the «→ WB» bookmarklet) → draft
+//   POST op=kwb-manual {...}           draft typed by hand
+//   POST op=kwb-auto-subject {id}      step 2: WB subject (learned → search → AI) + its characteristics
+//   POST op=kwb-subject {id, subjectId, subjectName, parentName}  manual subject choice (remembered)
+//   POST op=kwb-autofill {id}          step 3: AI fills empty WB characteristics from Kaspi data
+//   POST op=kwb-ai-title {id}          title ≤ 60 chars (AI), not saved
+//   POST op=kwb-save {id, patch} / op=kwb-delete {id} / op=kwb-save-settings {...} / op=kwb-currency
+//   POST op=kwb-price {id, article}    price from «Прайс KASPI» (column N) + WB markup
+//   POST op=kwb-photos {id}            next photos → JPG ≥ 700×900 → Vercel Blob (≤ 4 per request)
+//   POST op=kwb-preview {id}           checks + exactly what would be sent
+//   POST op=kwb-submit {id}            POST /content/v2/cards/upload (refused when the vendorCode already exists on WB)
+//   POST op=kwb-check {id}             found by vendorCode → «Создана на WB» + photos (media/save); error list → «Ошибка»
+//   cron (op=cron) also checks «Отправлено на WB» drafts
 
 const crypto = require('node:crypto');
 const store = require('./blob-store');
@@ -57,9 +74,12 @@ const flipDuplicates = require('../flip/duplicates');
 const kaspiCard = require('./kaspi-card');
 const priceBook = require('./price-book');
 const { createFlipService } = require('./flip-service');
+const wbContent = require('./wb-content');
+const { createKaspiWbService } = require('./kaspi-wb-service');
 
 const service = createService({ store, wb, kaspi, ai, images, price, design });
 const flip = createFlipService({ store, kaspiCard, priceBook, images, design, wb, ai, duplicates: flipDuplicates, flipClient });
+const kwb = createKaspiWbService({ store, kaspiCard, priceBook, images, design, ai, wbApi: wbContent });
 
 function send(res, status, data) {
   res.statusCode = status;
@@ -93,10 +113,14 @@ function origin(req) {
   return `${proto}://${host}`;
 }
 
-const POST_OPS = new Set(['upload-url', 'design', 'design-text', 'parse', 'auto-category', 'auto-attributes', 'save-settings', 'settings-image', 'change-category', 'manual', 'save', 'autofill', 'ai-title', 'ai-description', 'ai-description-save', 'fix-skus', 'upload', 'validate', 'publish', 'check', 'duplicate', 'delete', 'price-add', 'xml-check', 'flip-from-kaspi', 'flip-create-drafts', 'flip-manual', 'flip-save-draft', 'flip-save-settings', 'flip-delete-draft', 'flip-price', 'flip-duplicates', 'flip-photos', 'flip-preview', 'flip-submit']);
+const POST_OPS = new Set(['upload-url', 'design', 'design-text', 'parse', 'auto-category', 'auto-attributes', 'save-settings', 'settings-image', 'change-category', 'manual', 'save', 'autofill', 'ai-title', 'ai-description', 'ai-description-save', 'fix-skus', 'upload', 'validate', 'publish', 'check', 'duplicate', 'delete', 'price-add', 'xml-check', 'flip-from-kaspi', 'flip-create-drafts', 'flip-manual', 'flip-save-draft', 'flip-save-settings', 'flip-delete-draft', 'flip-price', 'flip-duplicates', 'flip-photos', 'flip-preview', 'flip-submit',
+  'kwb-from-kaspi', 'kwb-manual', 'kwb-auto-subject', 'kwb-subject', 'kwb-autofill', 'kwb-ai-title', 'kwb-save', 'kwb-delete', 'kwb-save-settings',
+  'kwb-currency', 'kwb-price', 'kwb-photos', 'kwb-preview', 'kwb-submit', 'kwb-check']);
 
 function statusFor(error) {
   if (error && error.code === 'flip_api_unconfirmed') return 409;
+  if (error && error.code === 'wb_exists') return 409;
+  if (error && ['wb_auth', 'wb_api', 'wb_rejected', 'wb_unavailable'].includes(error.code)) return 502;
   if (error && ['kaspi_unavailable', 'kaspi_not_found', 'kaspi_parse'].includes(error.code)) return 502;
   if (error && error.code === 'ai_quota') return 429;
   if (error && error.httpStatus && !error.status) return error.httpStatus;
@@ -154,6 +178,7 @@ async function handler(req, res) {
         imageAi: design.cfConfigured() ? 'Cloudflare Workers AI подключён' : 'нет CLOUDFLARE_ACCOUNT_ID / CLOUDFLARE_API_TOKEN',
         cron: process.env.CRON_SECRET ? 'CRON_SECRET задан' : 'нет CRON_SECRET',
         flip: flipClient.configured() ? 'FLIP_API_KEY задан' : 'нет FLIP_API_KEY',
+        wbSeller: wbContent.configured() ? 'WB_CONTENT_TOKEN задан' : 'нет WB_CONTENT_TOKEN',
         kaspiRelay: `ретранслятор Kaspi: ${kaspiCard.relayStatus()}`,
         ...store.status(),
         probe: await store.probe().catch((e) => ({ ok: false, reason: e.message })),
@@ -164,7 +189,8 @@ async function handler(req, res) {
       if (!cronAuthorized(req)) return send(res, 401, { ok: false, error: 'Unauthorized' });
       const kaspiPart = await service.cron();
       const flipPart = await flip.cron().catch((e) => ({ error: e.message }));
-      return send(res, 200, { ok: true, ...kaspiPart, flip: flipPart });
+      const wbPart = await kwb.cron({ origin: origin(req) }).catch((e) => ({ error: e.message }));
+      return send(res, 200, { ok: true, ...kaspiPart, flip: flipPart, wb: wbPart });
     }
     const b = body(req);
     switch (op) {
@@ -218,6 +244,24 @@ async function handler(req, res) {
       case 'flip-preview': return send(res, 200, { ok: true, ...(await flip.preview({ ...b, origin: origin(req) })) });
       case 'flip-submit': return send(res, 200, { ok: true, ...(await flip.submit(b)) });
       case 'flip-probe-catalog': return send(res, 200, await flipProbe.probeCatalog({ part: q.part || 1 }));
+      case 'kwb-data': return send(res, 200, { ok: true, ...(await kwb.data()) });
+      case 'kwb-get': return send(res, 200, { ok: true, ...(await kwb.get({ id: String(q.id || '') })) });
+      case 'kwb-subjects': return send(res, 200, { ok: true, ...(await kwb.subjectsSearch({ q: q.q })) });
+      case 'kwb-from-kaspi': return send(res, 200, { ok: true, ...(await kwb.fromKaspi(req, b)) });
+      case 'kwb-manual': return send(res, 200, { ok: true, ...(await kwb.manual(req, b)) });
+      case 'kwb-auto-subject': return send(res, 200, { ok: true, ...(await kwb.autoSubject(req, b)) });
+      case 'kwb-subject': return send(res, 200, { ok: true, ...(await kwb.chooseSubject(req, b)) });
+      case 'kwb-autofill': return send(res, 200, { ok: true, ...(await kwb.autofill(req, b)) });
+      case 'kwb-ai-title': return send(res, 200, { ok: true, ...(await kwb.aiTitle(req, b)) });
+      case 'kwb-save': return send(res, 200, { ok: true, ...(await kwb.save(b)) });
+      case 'kwb-delete': return send(res, 200, { ok: true, ...(await kwb.remove(b)) });
+      case 'kwb-save-settings': return send(res, 200, { ok: true, ...(await kwb.saveSettings(b)) });
+      case 'kwb-currency': return send(res, 200, { ok: true, ...(await kwb.detectCurrency()) });
+      case 'kwb-price': return send(res, 200, { ok: true, ...(await kwb.priceFor(b)) });
+      case 'kwb-photos': return send(res, 200, { ok: true, ...(await kwb.photos(b)) });
+      case 'kwb-preview': return send(res, 200, { ok: true, ...(await kwb.preview({ ...b, origin: origin(req) })) });
+      case 'kwb-submit': return send(res, 200, { ok: true, ...(await kwb.submit({ ...b, origin: origin(req) })) });
+      case 'kwb-check': return send(res, 200, { ok: true, ...(await kwb.check({ ...b, origin: origin(req) })) });
       default: return send(res, 400, { ok: false, error: `Неизвестная операция ${op}` });
     }
   } catch (error) {
@@ -231,4 +275,4 @@ function isPublic(req) {
   return op === 'health' || op === 'cron' || op === 'img';
 }
 
-module.exports = { handler, isPublic, service, flip };
+module.exports = { handler, isPublic, service, flip, kwb };
