@@ -65,7 +65,9 @@ async function syncOrders({ fetchImpl } = {}) {
   if (await store.hasLock('poll')) return { ok: true, skipped: 'Опрос уже выполняется' };
   await store.setLock('poll', POLL_LOCK_MS);
   try {
-    const state = await store.getValue(KEY_SEEN, null, { fresh: true });
+    // staleOk: if Google Sheets hangs (all site jobs stall in the same minute), go on with this job's own last
+    // write from Runtime Cache instead of failing the whole poll.
+    const state = await store.getValue(KEY_SEEN, null, { fresh: true, staleOk: true });
     const snapshot = await client.fetchPendingOrders({ fetchImpl });
     const diff = diffOrders(state, snapshot);
     // Write the sheet only when something changed: most runs find the same queue, and every

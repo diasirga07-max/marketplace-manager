@@ -92,7 +92,7 @@
     },
     {
       "path": "/api/cards?op=kwb-auto-cron",
-      "schedule": "*/5 * * * *"
+      "schedule": "2-59/5 * * * *"
     }
   ]
 }
