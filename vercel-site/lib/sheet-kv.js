@@ -69,11 +69,14 @@ function createSheetStore({ tab, namespace, globalKey, tag, label = tab, cacheFi
     return sheets.configured();
   }
 
-  async function sheetIndex(force = false) {
+  // force: re-read unless this instance read the index within maxAgeMs (a write right after a read
+  // in the same run reuses it instead of asking the spreadsheet again). read: QUICK_READ or PATIENT.
+  async function sheetIndex(force = false, { read, maxAgeMs = 0 } = {}) {
     if (!sheets.configured()) return new Map();
-    if (!force && STATE.index && Date.now() - STATE.indexAt < 20_000) return STATE.index;
-    await sheets.ensureSheet(TAB, HEADER);
-    const rows = await sheets.getValues(TAB, 'A2:C200');
+    const age = Date.now() - STATE.indexAt;
+    if (STATE.index && (force ? age < maxAgeMs : age < 20_000)) return STATE.index;
+    await sheets.ensureSheet(TAB, HEADER, { read });
+    const rows = await sheets.getValues(TAB, 'A2:C200', read);
     const index = new Map();
     rows.forEach((row, i) => {
       if (row[0]) index.set(String(row[0]), { row: i + 2, savedAt: Number(row[1]) || 0, parts: Number(row[2]) || 0 });
@@ -111,15 +114,17 @@ function createSheetStore({ tab, namespace, globalKey, tag, label = tab, cacheFi
       return entry;
     }
     if (sheetCheck) STATE.checkedAt.set(key, Date.now());
+    // Cron jobs (fresh) and background checks wait for a slow spreadsheet; pages keep the quick limit.
+    const sheetRead = fresh || sheetCheck ? sheets.PATIENT : undefined;
     if (sheets.configured()) {
       const fromSheet = async () => {
-        const index = await sheetIndex(fresh);
+        const index = await sheetIndex(fresh, { read: sheetRead });
         const meta = index.get(key);
         if (meta && meta.parts > 0 && (!entry || meta.savedAt > entry.savedAt)) {
           const rowsNeeded = Math.ceil(meta.parts / MAX_PARTS);
           const metas = Array.from({ length: rowsNeeded }, (_, i) => index.get(rowKey(key, i)));
           if (metas.every(Boolean)) {
-            const values = await sheets.batchGetValues(TAB, metas.map((m) => `A${m.row}:Z${m.row}`));
+            const values = await sheets.batchGetValues(TAB, metas.map((m) => `A${m.row}:Z${m.row}`), sheetRead);
             let text = '';
             values.forEach((rows, i) => {
               const row = (rows && rows[0]) || [];
@@ -161,10 +166,13 @@ function createSheetStore({ tab, namespace, globalKey, tag, label = tab, cacheFi
     return entry ? entry.value : fallback;
   }
 
-  async function set(key, value) {
+  // cacheOnly: refresh memory + Runtime Cache only, leave the Google Sheet as it is (for a value that
+  // did not really change, e.g. the same pending orders fetched again — no need to rewrite the sheet).
+  async function set(key, value, { cacheOnly = false } = {}) {
     const entry = { savedAt: Date.now(), value };
     STATE.memory.set(key, { entry, readAt: Date.now() });
     await rcSet(`kv:${key}`, entry, 7 * 86_400);
+    if (cacheOnly) return { entry, persisted: false, cacheOnly: true, reason: 'сохранено только в кэш (значение не изменилось)' };
     if (!sheets.configured()) return { entry, persisted: false, reason: 'GOOGLE_SERVICE_ACCOUNT_JSON не настроен — сохранено только во временный кэш' };
     try {
       const text = pack(value);
@@ -172,7 +180,7 @@ function createSheetStore({ tab, namespace, globalKey, tag, label = tab, cacheFi
       for (let i = 0; i < text.length; i += CHUNK) parts.push(text.slice(i, i + CHUNK));
       const rowsNeeded = Math.max(1, Math.ceil(parts.length / MAX_PARTS));
       if (rowsNeeded > MAX_ROWS) throw new Error(`значение ${key} слишком большое (${parts.length} частей)`);
-      const index = await sheetIndex(true);
+      const index = await sheetIndex(true, { read: sheets.PATIENT, maxAgeMs: 5_000 });
       let next = Math.max(1, ...[...index.values()].map((m) => m.row)) + 1;
       // Continuation rows first, the head row (with savedAt) last.
       for (let i = rowsNeeded - 1; i >= 0; i -= 1) {

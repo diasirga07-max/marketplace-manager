@@ -9,6 +9,13 @@ const GOOGLE_TOKEN_URL = 'https://oauth2.googleapis.com/token';
 const GOOGLE_SCOPE = 'https://www.googleapis.com/auth/spreadsheets';
 const RETRYABLE_HTTP = new Set([408, 425, 429, 500, 502, 503, 504]);
 
+// Reads that someone is waiting for (the site's pages) are cut at 10 s and retried, so a page never hangs.
+// Cron jobs and writes read with PATIENT instead: the shared spreadsheet is big and in busy minutes
+// (several crons at once, Apps Script recalculation) one read can take 10–25 s. Cut at 10 s, such a read
+// failed all four tries, and from 9 Dec the Flip poll and the demping cron kept stopping on it.
+const QUICK_READ = Object.freeze({ timeoutMs: 10_000, attempts: 4 });
+const PATIENT = Object.freeze({ timeoutMs: 30_000, attempts: 2 });
+
 const SPREADSHEET_ID = String(
   process.env.KASPI_SHEET_ID ||
     process.env.GOOGLE_SHEET_ID ||
@@ -79,9 +86,18 @@ async function googleToken() {
   return STATE.token.value;
 }
 
-async function request(path, { method = 'GET', body, label = 'Google Sheets' } = {}) {
+function readLimits(options) {
+  const o = options || {};
+  const timeoutMs = Number(o.timeoutMs) > 0 ? Number(o.timeoutMs) : QUICK_READ.timeoutMs;
+  const attempts = Number(o.attempts) > 0 ? Math.min(6, Math.floor(Number(o.attempts))) : QUICK_READ.attempts;
+  return { timeoutMs, attempts };
+}
+
+async function request(path, { method = 'GET', body, label = 'Google Sheets', timeoutMs, attempts } = {}) {
+  const limits = readLimits({ timeoutMs, attempts });
+  const tries = method === 'GET' ? limits.attempts : 4;
   let lastError;
-  for (let attempt = 0; attempt < 4; attempt += 1) {
+  for (let attempt = 0; attempt < tries; attempt += 1) {
     try {
       const token = await googleToken();
       const response = await fetch(`https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(SPREADSHEET_ID)}${path}`, {
@@ -89,8 +105,9 @@ async function request(path, { method = 'GET', body, label = 'Google Sheets' } =
         headers: { Authorization: `Bearer ${token}`, 'content-type': 'application/json' },
         body: body == null ? undefined : JSON.stringify(body),
         cache: 'no-store',
-        // Reads never hang: a slow GET is cut at 10 s and retried. Writes keep no limit (not all are idempotent).
-        signal: method === 'GET' ? AbortSignal.timeout(10_000) : undefined,
+        // Reads never hang: a slow GET is cut (10 s by default, PATIENT for cron jobs) and retried.
+        // Writes keep no limit (not all are idempotent).
+        signal: method === 'GET' ? AbortSignal.timeout(limits.timeoutMs) : undefined,
       });
       const text = await response.text();
       if (response.ok) return text ? JSON.parse(text) : {};
@@ -100,7 +117,7 @@ async function request(path, { method = 'GET', body, label = 'Google Sheets' } =
     } catch (error) {
       lastError = error instanceof Error ? error : new Error(String(error));
       if (lastError.status && !RETRYABLE_HTTP.has(lastError.status)) throw lastError;
-      if (attempt === 3) throw lastError;
+      if (attempt === tries - 1) throw lastError;
     }
     await sleep(400 * 2 ** attempt + Math.floor(Math.random() * 200));
   }
@@ -111,11 +128,11 @@ function a1(sheet, range) {
   return `'${String(sheet).replace(/'/g, "''")}'!${range}`;
 }
 
-async function sheetTitles(force = false) {
+async function sheetTitles(force = false, readOptions) {
   if (!force && STATE.sheetTitles && Date.now() - STATE.sheetTitlesAt < 10 * 60_000) {
     return STATE.sheetTitles;
   }
-  const json = await request('?fields=sheets.properties.title', { label: 'Google Sheets meta' });
+  const json = await request('?fields=sheets.properties.title', { label: 'Google Sheets meta', ...readLimits(readOptions) });
   STATE.sheetTitles = new Set((json.sheets || []).map((sheet) => sheet.properties.title));
   STATE.sheetTitlesAt = Date.now();
   return STATE.sheetTitles;
@@ -123,8 +140,8 @@ async function sheetTitles(force = false) {
 
 // Creates the tab if it does not exist. Service tabs are hidden by default;
 // pass { hidden: false } for a tab people work with (e.g. «ДЕМПИНГ»).
-async function ensureSheet(title, header, { hidden = true, frozenRows = 0 } = {}) {
-  const titles = await sheetTitles();
+async function ensureSheet(title, header, { hidden = true, frozenRows = 0, read } = {}) {
+  const titles = await sheetTitles(false, read);
   if (titles.has(title)) return false;
   try {
     const properties = { title, hidden: Boolean(hidden) };
@@ -143,20 +160,21 @@ async function ensureSheet(title, header, { hidden = true, frozenRows = 0 } = {}
   return true;
 }
 
-async function getValues(sheet, range = 'A:Z') {
+// readOptions: { timeoutMs, attempts } — QUICK_READ by default, PATIENT for cron jobs and writes.
+async function getValues(sheet, range = 'A:Z', readOptions) {
   const json = await request(
     `/values/${encodeURIComponent(a1(sheet, range))}?majorDimension=ROWS&valueRenderOption=UNFORMATTED_VALUE`,
-    { label: 'Google Sheets GET' },
+    { label: 'Google Sheets GET', ...readLimits(readOptions) },
   );
   return Array.isArray(json.values) ? json.values : [];
 }
 
-async function batchGetValues(sheet, ranges) {
+async function batchGetValues(sheet, ranges, readOptions) {
   if (!ranges.length) return [];
   const query = ranges.map((range) => `ranges=${encodeURIComponent(a1(sheet, range))}`).join('&');
   const json = await request(
     `/values:batchGet?${query}&majorDimension=ROWS&valueRenderOption=UNFORMATTED_VALUE`,
-    { label: 'Google Sheets batchGet' },
+    { label: 'Google Sheets batchGet', ...readLimits(readOptions) },
   );
   return (json.valueRanges || []).map((range) => (Array.isArray(range.values) ? range.values : []));
 }
@@ -203,6 +221,8 @@ async function sheetId(title) {
 }
 
 module.exports = {
+  PATIENT,
+  QUICK_READ,
   SPREADSHEET_ID,
   batchUpdate,
   sheetId,
@@ -213,4 +233,5 @@ module.exports = {
   ensureSheet,
   getValues,
   putValues,
+  __test: { readLimits },
 };

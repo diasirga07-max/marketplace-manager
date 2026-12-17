@@ -18,7 +18,7 @@
 //   GET  op=history[&sku=…]                 история изменений цены
 //   GET  op=probe&sku=…|code=…[&transport=auto|all|relay|fetch|impit|proxy|wb-proxy#N]
 //                                           диагностика витрины Kaspi: HTTP-статус, структура ответа и транспорт
-//   GET  op=cron                            Vercel Cron, каждые 15 минут
+//   GET  op=cron                            Vercel Cron, каждые 15 минут (в :07, :22, :37, :52 — не в одну минуту с Flip и карточками)
 //   GET  op=feed                            {"ok":true,"mode":"live|test|off","updatedAt":"…","prices":{sku:price}}
 
 const crypto = require('node:crypto');
