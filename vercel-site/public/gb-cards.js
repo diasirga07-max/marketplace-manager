@@ -9,7 +9,7 @@ const API='/api/cards';
 const STANDALONE=Boolean(window.GB_CARDS_STANDALONE);
 const TABS=[['all','Все'],['draft','Черновик'],['review','На проверке Kaspi'],['published','Опубликован'],['error','Ошибка']];
 const ST={draft:['Черновик','muted'],pending:['На проверке Kaspi','warn'],review:['На проверке Kaspi','warn'],published:['Опубликован','ok'],error:['Ошибка','err']};
-const S={settings:null,sel:new Set(),pending:[],working:new Set(),results:[],batch:null,photoMenu:'',designStyle:null,open:false,view:'list',section:'kaspi',flip:{data:null,error:'',loading:false,selected:new Set(),draft:null,draftOrig:'',probe:null,tab:'all',urls:'',batch:null,busy:'',step:'',preview:null,cats:null},wb:{data:null,error:'',loading:false,draft:null,draftOrig:'',tab:'all',urls:'',batch:null,busy:'',step:'',preview:null,subjQ:'',subjList:null,subjBusy:false},tab:'all',page:1,q:'',list:null,loading:false,error:'',id:'',step:1,card:null,orig:'',cats:null,attrs:null,attrsFor:'',busy:'',errors:null,payload:null,overflow:'',menu:''};
+const S={settings:null,sel:new Set(),pending:[],working:new Set(),results:[],batch:null,photoMenu:'',designStyle:null,open:false,view:'list',section:'kaspi',flip:{data:null,error:'',loading:false,selected:new Set(),draft:null,draftOrig:'',probe:null,tab:'all',urls:'',batch:null,busy:'',step:'',preview:null,cats:null},wb:{data:null,error:'',loading:false,draft:null,draftOrig:'',tab:'all',urls:'',batch:null,busy:'',step:'',preview:null,subjQ:'',subjList:null,subjBusy:false,queue:null,running:false,queueError:''},tab:'all',page:1,q:'',list:null,loading:false,error:'',id:'',step:1,card:null,orig:'',cats:null,attrs:null,attrsFor:'',busy:'',errors:null,payload:null,overflow:'',menu:''};
 
 const $=(s,r=document)=>r.querySelector(s);
 const esc=v=>String(v==null?'':v).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -106,7 +106,7 @@ html[data-gb-theme=dark] #gbCards,html[data-gb-theme=dark] #gcBar,html[data-gb-t
 .gc-opts{display:grid;grid-template-columns:minmax(140px,40%) 1fr;gap:4px 12px;font-size:13px}.gc-opts div:nth-child(odd){color:var(--muted)}
 .gc-flip-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px;align-items:start}.gc-flip-stack{display:grid;gap:12px}.gc-flip-row{display:grid;grid-template-columns:24px 54px 1fr auto;gap:10px;align-items:center;padding:9px 0;border-bottom:1px solid var(--line)}.gc-flip-row:last-child{border-bottom:0}.gc-flip-thumb{width:48px;height:60px;border-radius:7px;object-fit:cover;background:var(--soft)}.gc-flip-editor{display:grid;grid-template-columns:minmax(0,1.3fr) minmax(0,.7fr);gap:14px;align-items:start}.gc-flip-fields{display:grid;gap:10px}.gc-flip-char{display:grid;grid-template-columns:minmax(120px,.8fr) 1.2fr auto;gap:6px;margin-bottom:6px}.gc-flip-badge{position:absolute;right:6px;bottom:6px;background:#b54708;color:#fff;font-size:10px;font-weight:800;padding:2px 6px;border-radius:6px}.gc-flip-pre{display:block}.gc-flip-preview{position:sticky;top:72px}.gc-flip-preview img{max-width:100%;max-height:300px;object-fit:contain;border-radius:12px;background:var(--soft)}.gc-flip-pre{font-size:12px;color:var(--muted)}@media(max-width:820px){.gc-flip-grid,.gc-flip-editor{grid-template-columns:1fr}.gc-flip-preview{position:static}}
 
-.gc-wb-char{display:grid;grid-template-columns:minmax(130px,.85fr) 1.15fr;gap:8px;align-items:center;margin-bottom:6px}.gc-wb-char label{font-size:12px;font-weight:700;color:var(--muted);overflow:hidden;text-overflow:ellipsis}.gc-wb-dims{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px}.gc-wb-subj{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px;max-height:220px;overflow:auto}@media(max-width:600px){.gc-wb-char{grid-template-columns:1fr;gap:3px;margin-bottom:8px}.gc-wb-dims{grid-template-columns:repeat(2,minmax(0,1fr))}}
+.gc-wb-char{display:grid;grid-template-columns:minmax(130px,.85fr) 1.15fr;gap:8px;align-items:center;margin-bottom:6px}.gc-wb-char label{font-size:12px;font-weight:700;color:var(--muted);overflow:hidden;text-overflow:ellipsis}.gc-wb-dims{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px}.gc-q-list{display:grid;gap:2px;max-height:420px;overflow:auto}.gc-q-row{display:grid;grid-template-columns:22px minmax(0,1fr) auto;gap:8px;align-items:center;padding:7px 0;border-bottom:1px solid var(--line);font-size:13px}.gc-q-row:last-child{border-bottom:0}.gc-q-t{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.gc-wb-subj{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px;max-height:220px;overflow:auto}@media(max-width:600px){.gc-q-row{grid-template-columns:22px minmax(0,1fr)}.gc-q-row>span:last-child{grid-column:2;justify-content:flex-start}.gc-wb-char{grid-template-columns:1fr;gap:3px;margin-bottom:8px}.gc-wb-dims{grid-template-columns:repeat(2,minmax(0,1fr))}}
 .gc-list{min-width:680px}
 /* ───── phone (iPhone mini 375 px and up to 600 px) ───── */
 @media(max-width:600px){
@@ -595,8 +595,61 @@ function wbMoney(n,cur){if(n==null||n==='')return '—';return Number(n).toLocal
 
 async function loadWbData(){
   const W=S.wb;W.loading=true;W.error='';
-  try{W.data=await api('kwb-data',{timeout:30000,label:'Черновики WB'})}catch(e){W.error=e.message}
-  finally{W.loading=false;if(S.view==='list'&&S.section==='wb'&&!W.draft)renderBody()}
+  try{const [d,q]=await Promise.all([api('kwb-data',{timeout:30000,label:'Черновики WB'}),api('kwb-queue',{timeout:30000,label:'Очередь WB'}).catch(()=>null)]);W.data=d;if(q)W.queue=q}catch(e){W.error=e.message}
+  finally{W.loading=false;if(S.view==='list'&&S.section==='wb'&&!W.draft)renderBody();if(W.queue&&W.queue.counts&&W.queue.counts.active&&!W.running)wbRunQueue()}
+}
+
+// ---------- очередь автодобавления ----------
+// Страница вызывает kwb-auto-step подряд, пока в очереди есть работа (каждый вызов — шаги до ~55 с на сервере).
+// Страницу можно закрыть: очередь продолжит Vercel Cron раз в 5 минут.
+const sleep=ms=>new Promise(r=>setTimeout(r,ms));
+const QICON={sent:'✅',ready:'🟢',attention:'⚠️',failed:'❌',skipped:'⏭'};
+async function wbRunQueue(){
+  const W=S.wb;if(W.running)return;W.running=true;W.queueError='';let errs=0;
+  const paint=()=>{if(S.view==='list'&&S.section==='wb'&&!W.draft)renderBody()};paint();
+  try{
+    for(;;){
+      let r;
+      try{r=await api('kwb-auto-step',{body:{},timeout:80000,label:'Автодобавление'});errs=0}
+      catch(e){errs++;W.queueError=e.message;paint();if(errs>=3)break;await sleep(5000);continue}
+      W.queue=r;W.queueError='';paint();
+      if(r.busy){await sleep(15000);continue}
+      if(r.idle||!r.counts||!r.counts.active)break;
+    }
+  }finally{
+    W.running=false;
+    try{W.data=await api('kwb-data',{timeout:30000})}catch{}
+    paint();
+    const c=(W.queue&&W.queue.counts)||{};if(!W.queueError&&(c.sent||c.attention||c.failed||c.ready))notice(`Очередь WB: отправлено ${c.sent||0}, готово ${c.ready||0}, нужно поправить ${c.attention||0}, ошибок ${c.failed||0}`,c.attention||c.failed?'warn':'ok');
+  }
+}
+
+async function wbEnqueue(urls){
+  const W=S.wb;
+  const list=[...new Set(urls.map(s=>String(s).trim()).filter(Boolean))];
+  if(!list.length){notice('Вставьте ссылки или коды товаров Kaspi','warn');return false}
+  if(list.length>100){notice('За раз — до 100 ссылок','warn');return false}
+  W.busy='queue';renderBody();
+  try{
+    const r=await api('kwb-enqueue',{body:{urls:list},timeout:45000,label:'Очередь WB'});W.queue=r;
+    const extra=[r.skipped&&r.skipped.length?`пропущено ${r.skipped.length} (${r.skipped[0].reason})`:'',r.invalid&&r.invalid.length?`не ссылки Kaspi: ${r.invalid.length}`:''].filter(Boolean).join(', ');
+    notice(`В очереди: ${r.added}${extra?' · '+extra:''}`,r.added?'ok':'warn');
+    if(r.added){W.urls=''}
+    return true;
+  }catch(e){notice(e.message,'err');return false}
+  finally{W.busy='';renderBody();if(W.queue&&W.queue.counts&&W.queue.counts.active)wbRunQueue()}
+}
+
+function wbQueueHtml(){
+  const W=S.wb,Q=W.queue;if(!Q||!Q.jobs||!Q.jobs.length)return W.queueError?`<div class="gc-card gc-note err">Очередь WB: ${esc(W.queueError)}</div>`:'';
+  const c=Q.counts||{};
+  const chips=[['active','в работе'],['sent','отправлено'],['ready','готово'],['attention','нужно поправить'],['failed','ошибки'],['skipped','пропущено']].filter(([k])=>c[k]).map(([k,t])=>`<span class="gc-pill ${k==='sent'||k==='ready'?'ok':k==='attention'?'warn':k==='failed'?'err':'muted'}">${esc(t)}: ${esc(c[k])}</span>`).join(' ');
+  const rows=Q.jobs.slice(0,100).map(j=>`<div class="gc-q-row"><span>${j.active?(W.running?'<span class="gc-spin"></span>':'⏳'):QICON[j.stage]||'•'}</span><div style="min-width:0"><b class="gc-q-t">${esc(j.title||j.url)}</b><div style="font-size:12px;color:${j.stage==='failed'?'var(--red)':j.stage==='attention'?'#b54708':'var(--muted)'}">${esc(j.stageRu||'')}${j.message&&j.message!==j.stageRu?' — '+esc(j.message):''}</div></div><span class="gc-row" style="flex-wrap:nowrap;gap:4px">${j.draftId?`<button class="gc-btn sm" data-act="kwb-edit" data-id="${esc(j.draftId)}">Открыть</button>`:''}${['attention','failed','ready'].includes(j.stage)?`<button class="gc-btn sm" data-act="kwb-q-retry" data-id="${esc(j.id)}" ${W.running?'disabled':''}>${j.stage==='ready'?'Проверить снова':'Повторить'}</button>`:''}</span></div>`).join('');
+  return `<div class="gc-card"><div class="gc-row"><b style="margin-right:auto">Автодобавление на WB</b>${W.running?'<span class="gc-pill warn"><span class="gc-spin" style="width:12px;height:12px"></span> идёт</span>':c.active?`<button class="gc-btn sm green" data-act="kwb-q-run">▶ Продолжить</button>`:''}<button class="gc-btn sm" data-act="kwb-q-clear" ${c.all>c.active?'':'disabled'}>Убрать завершённые</button></div>
+    <div class="gc-row" style="margin:8px 0">${chips}</div>
+    ${W.queueError?`<div class="gc-note err" style="margin-bottom:8px">${esc(W.queueError)}</div>`:''}
+    <div class="gc-q-list">${rows}</div>
+    <div class="gc-flip-pre" style="margin-top:8px">Каждая ссылка проходит: страница Kaspi → предмет WB → характеристики → название и описание → фото → проверка → отправка на WB. Пока эта страница открыта — работа идёт подряд; если закрыть, очередь продолжится на сервере раз в 5 минут.</div></div>`;
 }
 
 // /cards?wb-import=1: данные от закладки «→ WB» (postMessage с kaspi.kz) → черновик → предмет и характеристики.
@@ -614,25 +667,13 @@ function wbImportListen(){
     S.wb.batch=[x];renderBody();
     try{
       const r=await api('kwb-from-kaspi',{body:{url,html},timeout:45000,label:'Черновик из Kaspi'});
-      if(!r.existing)await wbAutoSteps(r.draft.id,m=>{x.msg=m;renderBody()});
       S.wb.batch=null;await loadWbData();
-      notice(r.existing?'Черновик для этого товара уже был — открыт он':'Черновик WB создан из страницы Kaspi','ok');openWbDraft(r.draft.id);
+      if(r.existing&&['sent','created'].includes(r.draft.status)){notice('Этот товар уже отправлен на WB — открыт его черновик','info');openWbDraft(r.draft.id);return}
+      // дальше — та же очередь, что и для ссылок: предмет, характеристики, фото и отправка без кнопок
+      if(!(await wbEnqueue([url])))openWbDraft(r.draft.id);
     }catch(err){S.wb.batch=[{url,state:'err',msg:err.message,manual:true}];renderBody()}
   });
   return true;
-}
-
-// Шаги 2–3 после создания черновика. Ошибка шага не удаляет черновик — предмет и характеристики можно выбрать в нём.
-async function wbAutoSteps(id,progress){
-  const D=S.wb.data;if(D&&D.wbApi&&D.wbApi.configured===false)return 'Черновик создан. Токен WB не задан — предмет и характеристики выберите позже';
-  try{
-    progress('WB: подбираем предмет…');
-    const r=await api('kwb-auto-subject',{body:{id},timeout:45000,label:'Предмет WB'});
-    if(!r.picked)return 'Черновик создан. Предмет WB не подобран — выберите его в черновике';
-    progress(`Предмет: ${r.draft.subjectName}. Заполняем характеристики…`);
-    const f=await api('kwb-autofill',{body:{id},timeout:45000,label:'Характеристики WB'});
-    return `Предмет: ${f.draft.subjectName} · характеристик заполнено ${filledN(f.draft.chars)} из ${f.draft.chars.length}${f.aiError?' (без AI)':''}`;
-  }catch(e){return `Черновик создан, но: ${e.message}`}
 }
 
 function wbHtml(){
@@ -648,14 +689,15 @@ function wbHtml(){
   const curOpts=[['','— выберите —'],['KZT','₸ тенге (KZT)'],['RUB','₽ рубли (RUB)']];if(cur&&!curOpts.some(o=>o[0]===cur))curOpts.push([cur,cur]);
   return flipSectionTabs()+`${tokenOk?'':`<div class="gc-card gc-note warn"><b>Токен WB не задан.</b> Создайте токен в кабинете продавца WB — <a class="gc-link" href="https://seller.wildberries.ru/supplier-settings/access-to-api" target="_blank" rel="noopener"><b>«Доступ к API» ↗</b></a> (создаёт владелец кабинета) — с категорией «Контент» и, по желанию, «Цены и скидки», чтобы валюта определялась сама. Добавьте его в Vercel → Settings → Environment Variables как <b>WB_CONTENT_TOKEN</b> и сделайте Redeploy. Без токена черновики создаются, но предмет, характеристики и отправка на WB недоступны.</div>`}
     ${W.error?`<div class="gc-card gc-note err">${esc(W.error)} <button class="gc-btn sm" data-act="kwb-reload">Повторить</button></div>`:''}
+    ${wbQueueHtml()}
     <div class="gc-flip-grid">
       <div class="gc-flip-stack">
-        ${bookmarkletHtml('wb')}
         <div class="gc-card"><b>Ссылки или коды товаров Kaspi</b>
-          <div class="gc-f" style="margin-top:8px"><textarea class="gc-ta" id="gwUrls" style="min-height:90px" placeholder="https://kaspi.kz/shop/p/…-123456789/  — до 10, по одной в строке">${esc(W.urls)}</textarea>
-          <div class="hint">Артикул и цена — из «Прайс KASPI» (колонка N + наценка WB). Предмет WB и характеристики подбираются сами — проверьте их в черновике. Kaspi часто не отвечает серверам — тогда используйте закладку «→ WB».</div></div>
-          ${relayOk?'':`<div class="gc-note warn" style="margin-top:8px">Ретранслятор Kaspi: ${esc(D.relay||'—')}. Без него Kaspi не отвечает серверу — используйте закладку «→ WB» или «Заполнить вручную».</div>`}
-          <div class="gc-row" style="justify-content:flex-end;margin-top:8px"><button class="gc-btn" data-act="kwb-manual">Заполнить вручную</button><button class="gc-btn green" data-act="kwb-from-kaspi" ${W.busy==='kaspi'?'disabled':''}>${W.busy==='kaspi'?'<span class="gc-spin"></span> Копируем…':'Скопировать с Kaspi'}</button></div>${run}</div>
+          <div class="gc-f" style="margin-top:8px"><textarea class="gc-ta" id="gwUrls" style="min-height:110px" placeholder="https://kaspi.kz/shop/p/…-123456789/  — до 100, по одной в строке">${esc(W.urls)}</textarea>
+          <div class="hint">${st.autoSend!==false?'Дальше всё само: артикул и цена из «Прайс KASPI», предмет WB, характеристики, название и описание, фото — и отправка на WB. Карточки с ошибками останутся черновиками с пометкой «Нужно поправить».':'Автоотправка выключена в настройках: карточки подготовятся и будут ждать кнопки «На WB».'}</div></div>
+          ${D.kaspiWorker||relayOk?'':`<div class="gc-note warn" style="margin-top:8px">Нет ни воркера Kaspi (KASPI_WORKER_URL), ни ретранслятора — Kaspi не отдаст серверу страницы товаров. Используйте закладку «→ WB».</div>`}
+          <div class="gc-row" style="justify-content:flex-end;margin-top:8px"><button class="gc-btn" data-act="kwb-manual">Заполнить вручную</button><button class="gc-btn green" data-act="kwb-enqueue" ${W.busy==='queue'?'disabled':''}>${W.busy==='queue'?'<span class="gc-spin"></span> Ставим в очередь…':st.autoSend!==false?'🚀 Добавить на WB':'Подготовить черновики'}</button></div>${run}</div>
+        ${bookmarkletHtml('wb')}
       </div>
       <div class="gc-flip-stack">
         <div class="gc-card"><div class="gc-row"><b style="margin-right:auto">Черновики WB</b><button class="gc-btn sm" data-act="kwb-reload">↻</button></div>${tabs}${W.loading&&!W.data?'<div class="gc-empty"><span class="gc-spin"></span></div>':rows||'<div class="gc-empty">Черновиков пока нет.</div>'}</div>
@@ -664,6 +706,7 @@ function wbHtml(){
             <div class="gc-f"><label>Валюта цен в кабинете WB *</label><select class="gc-in" id="gwCurrency">${curOpts.map(([v,t])=>`<option value="${esc(v)}" ${v===cur?'selected':''}>${esc(t)}</option>`).join('')}</select><button class="gc-btn sm" data-act="kwb-currency" style="justify-self:start" ${tokenOk?'':'disabled'}>Определить по кабинету WB</button></div></div>
           <div class="gc-f" id="gwRateBox" style="margin-top:8px;display:${cur&&cur!=='KZT'?'grid':'none'}"><label id="gwRateL">Курс: ₸ за 1 ${esc(cur||'RUB')}</label><input class="gc-in" id="gwRate" inputmode="decimal" value="${esc(st.rate||'')}" placeholder="например 6.2"><div class="hint">Цена на WB = цена в ₸ ÷ курс, вверх до целого.</div></div>
           <div class="gc-f" style="margin-top:8px"><label>Габариты и вес с упаковкой по умолчанию</label><div class="gc-wb-dims">${WB_DIMS.map(([k,l])=>`<input class="gc-in" id="gwDim-${k}" inputmode="decimal" placeholder="${esc(l)}" title="${esc(l)}" value="${esc(dims[k]==null?'':dims[k])}">`).join('')}</div><div class="hint">Подставляются в новые черновики, если на Kaspi нет габаритов. WB сверяет габариты на складе — указывайте реальные.</div></div>
+          <label class="gc-row" style="justify-content:flex-start;margin-top:8px"><input type="checkbox" id="gwAutoSend" ${st.autoSend!==false?'checked':''}> Отправлять на WB автоматически, если в карточке нет ошибок</label>
           <label class="gc-row" style="justify-content:flex-start;margin-top:8px"><input type="checkbox" id="gwCopyright" ${st.copyright?'checked':''}> Лист «Авторское право» последним фото (для WB)</label>
           <button class="gc-btn" style="margin-top:10px" data-act="kwb-save-settings">Сохранить настройки</button></div>
       </div>
@@ -792,28 +835,6 @@ async function wbSubmit(){
   finally{W.busy='';renderBody();renderBar()}
 }
 
-async function wbFromKaspi(){
-  const W=S.wb,ta=$('#gwUrls');W.urls=ta?ta.value:W.urls||'';
-  const urls=[...new Set(String(W.urls).split('\n').map(s=>s.trim()).filter(Boolean))];
-  if(!urls.length){notice('Вставьте ссылку или код товара Kaspi','warn');return}
-  if(urls.length>10){notice('За раз — до 10 ссылок','warn');return}
-  W.busy='kaspi';W.batch=urls.map(url=>({url,state:'wait'}));renderBody();
-  const ok=[];
-  for(const x of W.batch){
-    x.state='run';x.msg='Kaspi: страница товара…';renderBody();
-    try{
-      const r=await api('kwb-from-kaspi',{body:{url:x.url},timeout:58000,label:'Карточка Kaspi'});x.id=r.draft.id;
-      if(r.existing)x.msg='Черновик уже был — открыт существующий';
-      else x.msg=await wbAutoSteps(r.draft.id,m=>{x.msg=m;renderBody()});
-      x.state='ok';ok.push(r.draft);
-    }catch(e){x.state='err';x.msg=e.message;x.manual=['kaspi_unavailable','kaspi_parse','step_timeout'].includes(e.code)||/сервер не ответил/.test(e.message)}
-    renderBody();
-  }
-  W.busy='';W.urls=W.batch.filter(x=>x.state==='err').map(x=>x.url).join('\n');
-  await loadWbData();
-  if(ok.length===1&&W.batch.length===1){W.batch=null;openWbDraft(ok[0].id)}else renderBody();
-}
-
 function bindWbDnD(){
   const box=$('#gwPhotos');if(!box||box.dataset.dnd||wbLocked(S.wb.draft))return;box.dataset.dnd='1';let from=-1;
   box.addEventListener('dragstart',e=>{const ph=e.target.closest('.gc-ph[data-widx]');if(!ph){e.preventDefault();return}from=Number(ph.dataset.widx);ph.classList.add('drag');try{e.dataTransfer.setData('text/plain',String(from))}catch{}});
@@ -827,7 +848,10 @@ async function wbClick(act,t,e){
   switch(act){
     case 'kwb-reload':W.data=null;renderBody();loadWbData();return true;
     case 'kwb-tab':W.tab=t.dataset.tab;renderBody();return true;
-    case 'kwb-from-kaspi':wbFromKaspi();return true;
+    case 'kwb-enqueue':{const ta=$('#gwUrls');W.urls=ta?ta.value:W.urls||'';wbEnqueue(String(W.urls).split('\n'));return true}
+    case 'kwb-q-run':wbRunQueue();return true;
+    case 'kwb-q-retry':{try{W.queue=await api('kwb-queue-retry',{body:{id},label:'Повтор'})}catch(err){notice(err.message,'err');return true}renderBody();wbRunQueue();return true}
+    case 'kwb-q-clear':{try{W.queue=await api('kwb-queue-clear',{body:{},label:'Очередь'})}catch(err){notice(err.message,'err')}renderBody();return true}
     case 'kwb-manual':flipManualModal(t.dataset.url||'',t.dataset.url?((W.batch||[]).find(x=>x.url===t.dataset.url)||{}).msg||'':'','wb');return true;
     case 'kwb-edit':e.preventDefault();openWbDraft(id);return true;
     case 'kwb-back':if(wbDirty()&&!confirm('Есть несохранённые изменения. Выйти без сохранения?'))return true;setWbDraft(null);W.preview=null;W.subjList=null;render();loadWbData();return true;
@@ -851,7 +875,7 @@ async function wbClick(act,t,e){
     case 'kwb-photo-rm':d.images.splice(Number(t.dataset.idx),1);W.preview=null;renderBody();renderBar();return true;
     case 'kwb-photo-add':{const input=$('#gwPhotoUrl'),url=String(input&&input.value||'').trim();if(!/^https:\/\//i.test(url)){notice('Нужна ссылка на фото, начинающаяся с https://','warn');return true}d.images.push(url);W.preview=null;renderBody();renderBar();return true}
     case 'kwb-save-settings':{const v=x=>(($(x)||{}).value||'').trim();const dims={};WB_DIMS.forEach(([k])=>{dims[k]=v('#gwDim-'+k)});
-      try{await api('kwb-save-settings',{body:{markupPercent:Number(v('#gwMarkup')||0),currency:v('#gwCurrency'),rate:v('#gwRate'),dims,copyright:Boolean(($('#gwCopyright')||{}).checked)}});await loadWbData();notice('Настройки WB сохранены','ok')}catch(err){notice(err.message,'err')}return true}
+      try{await api('kwb-save-settings',{body:{markupPercent:Number(v('#gwMarkup')||0),currency:v('#gwCurrency'),rate:v('#gwRate'),dims,copyright:Boolean(($('#gwCopyright')||{}).checked),autoSend:Boolean(($('#gwAutoSend')||{}).checked)}});await loadWbData();notice('Настройки WB сохранены','ok')}catch(err){notice(err.message,'err')}return true}
     case 'kwb-currency':{try{const r=await api('kwb-currency',{body:{},timeout:30000,label:'Валюта WB'});if(r.currency){const sel=$('#gwCurrency');if(sel){if(![...sel.options].some(o=>o.value===r.currency))sel.insertAdjacentHTML('beforeend',`<option value="${esc(r.currency)}">${esc(r.currency)}</option>`);sel.value=r.currency;wbChange(sel)}notice(`Валюта кабинета WB: ${r.currency}. Нажмите «Сохранить настройки»`,'ok')}else notice(r.note||'Валюту определить не удалось — выберите вручную','warn')}catch(err){notice(err.message,'err')}return true}
     case 'kwb-bm':e.preventDefault();notice('Перетащите кнопку «🛍 → WB» на панель закладок, а нажимайте её на странице товара kaspi.kz','info');return true;
   }

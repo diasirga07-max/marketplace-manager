@@ -57,6 +57,8 @@
 //   POST op=kwb-submit {id}            POST /content/v2/cards/upload (refused when the vendorCode already exists on WB)
 //   POST op=kwb-check {id}             found by vendorCode → «Создана на WB» + photos (media/save); error list → «Ошибка»
 //   cron (op=cron) also checks «Отправлено на WB» drafts
+//   Автодобавление (очередь ссылок): GET op=kwb-queue · POST op=kwb-enqueue {urls} · POST op=kwb-auto-step (шаги, пока
+//   укладываются в 55 с) · POST op=kwb-queue-retry {id} · POST op=kwb-queue-clear · GET op=kwb-auto-cron (Vercel Cron, CRON_SECRET)
 
 const crypto = require('node:crypto');
 const store = require('./blob-store');
@@ -115,7 +117,7 @@ function origin(req) {
 
 const POST_OPS = new Set(['upload-url', 'design', 'design-text', 'parse', 'auto-category', 'auto-attributes', 'save-settings', 'settings-image', 'change-category', 'manual', 'save', 'autofill', 'ai-title', 'ai-description', 'ai-description-save', 'fix-skus', 'upload', 'validate', 'publish', 'check', 'duplicate', 'delete', 'price-add', 'xml-check', 'flip-from-kaspi', 'flip-create-drafts', 'flip-manual', 'flip-save-draft', 'flip-save-settings', 'flip-delete-draft', 'flip-price', 'flip-duplicates', 'flip-photos', 'flip-preview', 'flip-submit',
   'kwb-from-kaspi', 'kwb-manual', 'kwb-auto-subject', 'kwb-subject', 'kwb-autofill', 'kwb-ai-title', 'kwb-save', 'kwb-delete', 'kwb-save-settings',
-  'kwb-currency', 'kwb-price', 'kwb-photos', 'kwb-preview', 'kwb-submit', 'kwb-check']);
+  'kwb-currency', 'kwb-price', 'kwb-photos', 'kwb-preview', 'kwb-submit', 'kwb-check', 'kwb-enqueue', 'kwb-auto-step', 'kwb-queue-retry', 'kwb-queue-clear']);
 
 function statusFor(error) {
   if (error && error.code === 'flip_api_unconfirmed') return 409;
@@ -185,6 +187,11 @@ async function handler(req, res) {
       });
     }
     if (op === 'img') return img(req, res);
+    if (op === 'kwb-auto-cron') {
+      if (!cronAuthorized(req)) return send(res, 401, { ok: false, error: 'Unauthorized' });
+      const r = await kwb.autoStep(req, { origin: origin(req), budgetMs: 50_000 });
+      return send(res, 200, { ok: true, busy: r.busy, idle: Boolean(r.idle), steps: r.steps, counts: r.counts });
+    }
     if (op === 'cron') {
       if (!cronAuthorized(req)) return send(res, 401, { ok: false, error: 'Unauthorized' });
       const kaspiPart = await service.cron();
@@ -262,6 +269,11 @@ async function handler(req, res) {
       case 'kwb-preview': return send(res, 200, { ok: true, ...(await kwb.preview({ ...b, origin: origin(req) })) });
       case 'kwb-submit': return send(res, 200, { ok: true, ...(await kwb.submit({ ...b, origin: origin(req) })) });
       case 'kwb-check': return send(res, 200, { ok: true, ...(await kwb.check({ ...b, origin: origin(req) })) });
+      case 'kwb-queue': return send(res, 200, { ok: true, ...(await kwb.queueData()) });
+      case 'kwb-enqueue': return send(res, 200, { ok: true, ...(await kwb.enqueue(b)) });
+      case 'kwb-auto-step': return send(res, 200, { ok: true, ...(await kwb.autoStep(req, { origin: origin(req) })) });
+      case 'kwb-queue-retry': return send(res, 200, { ok: true, ...(await kwb.queueRetry(b)) });
+      case 'kwb-queue-clear': return send(res, 200, { ok: true, ...(await kwb.queueClear()) });
       default: return send(res, 400, { ok: false, error: `Неизвестная операция ${op}` });
     }
   } catch (error) {
@@ -272,7 +284,7 @@ async function handler(req, res) {
 
 function isPublic(req) {
   const op = String((req.query && req.query.op) || 'health');
-  return op === 'health' || op === 'cron' || op === 'img';
+  return op === 'health' || op === 'cron' || op === 'img' || op === 'kwb-auto-cron';
 }
 
 module.exports = { handler, isPublic, service, flip, kwb };

@@ -12,7 +12,7 @@ const wbContent = require('../lib/cards/wb-content');
 const imagesReal = require('../lib/cards/images');
 const kaspiCardReal = require('../lib/cards/kaspi-card');
 const {
-  createKaspiWbService, wbPrice, fitTitle, dimsFromSpecs, charValue, heuristicChars, priceWithMarkup,
+  createKaspiWbService, wbPrice, fitTitle, dimsFromSpecs, charValue, heuristicChars, priceWithMarkup, isbnBarcode,
 } = require('../lib/cards/kaspi-wb-service');
 
 const FIXTURE = fs.readFileSync(path.join(__dirname, 'fixtures/kaspi-product-166628759.html'), 'utf8');
@@ -144,7 +144,7 @@ test('клиент WB: без токена — понятная ошибка not
 
 // ---------- сервис ----------
 
-function setup({ records = {}, price = {}, wbCards = [], wbErrors = [], aiAnswer = null, configured = true } = {}) {
+function setup({ records = {}, price = {}, wbCards = [], wbErrors = [], aiAnswer = null, configured = true, aiImpl = null } = {}) {
   const db = { 'kwb-drafts': [], 'kwb-settings': { markupPercent: 10, copyright: false, currency: '', dims: {} }, 'kwb-learn': [], settings: {}, ...structuredClone(records) };
   const calls = { kaspi: 0, put: [], upload: [], media: [], subjects: [], charcs: 0, ai: 0, find: 0 };
   const store = {
@@ -169,7 +169,7 @@ function setup({ records = {}, price = {}, wbCards = [], wbErrors = [], aiAnswer
     putJpeg: async (name) => { calls.put.push(name); return `${BLOB}/${name}`; },
   };
   const fakeSharp = () => ({ rotate() { return this; }, metadata: async () => ({ width: 900, height: 1200 }) });
-  const ai = {
+  const ai = aiImpl || {
     chat: async (req, system) => { calls.ai += 1; if (/предмет/i.test(system)) return JSON.stringify({ id: 0 }); if (aiAnswer instanceof Error) throw aiAnswer; return JSON.stringify(aiAnswer || {}); },
     extractJson: (t) => JSON.parse(t),
   };
@@ -184,8 +184,9 @@ function setup({ records = {}, price = {}, wbCards = [], wbErrors = [], aiAnswer
     mediaSave: async (nmId, urls) => { calls.media.push({ nmId, urls }); return { error: false }; },
     currency: async () => 'KZT',
   };
-  const service = createKaspiWbService({ store, kaspiCard, priceBook, images, design: { downloadImage: async () => Buffer.from('ext') }, ai, wbApi, sharp: fakeSharp, now: () => 1_800_000_000_000 });
-  return { service, db, calls, wbApi };
+  const deps = { store, kaspiCard, priceBook, images, design: { downloadImage: async () => Buffer.from('ext') }, ai, wbApi, sharp: fakeSharp, now: () => 1_800_000_000_000 };
+  const service = createKaspiWbService(deps);
+  return { service, db, calls, wbApi, deps };
 }
 
 async function readyDraft(s) {
@@ -399,4 +400,111 @@ test('одинаковый артикул в двух черновиках: со
   await assert.rejects(s.service.save({ id, patch: { article: 'KITAPENT00099' } }), /уже в другом черновике/);
   const pv2 = await s.service.preview({ id, origin: 'https://site' });
   assert.deepEqual(pv2.errors, []);
+});
+
+test('штрихкод из ISBN: ISBN-13 как есть, верный ISBN-10 → EAN-13 978…, неверный — пусто', () => {
+  assert.equal(isbnBarcode('978-5-392-44861-6'), '9785392448616');
+  assert.equal(isbnBarcode('9965-07-369-4'), '9789965073694');
+  assert.equal(isbnBarcode('0-306-40615-2'), '9780306406157');
+  assert.equal(isbnBarcode('9965-07-369-5'), '', 'неверная контрольная цифра ISBN-10');
+  assert.equal(isbnBarcode('12345'), '');
+});
+
+// ---------- автодобавление ----------
+
+const LONG_TITLE_HTML = FIXTURE.replace(/Книга Лермонтов М\. Ю: Герой нашего времени/g, 'Сборник заданий И.П Рустюмова., С.Т Рустюмова: Математикадан ҰБТ дайындық тренажеры');
+
+function smartAi(calls = []) {
+  return {
+    chat: async (req, system) => {
+      calls.push(system.slice(0, 40));
+      if (/предмет/i.test(system)) return '{"id":0}';
+      if (/названия товаров/i.test(system)) return 'Математикадан ҰБТ дайындық тренажеры Рустюмова';
+      if (/описание товара/i.test(system)) return 'Сборник заданий для подготовки к ЕНТ по математике. '.repeat(8);
+      return JSON.stringify({ 7: ['классика'] });
+    },
+    extractJson: (t) => JSON.parse(t),
+  };
+}
+
+test('автодобавление: без валюты и габаритов очередь не принимает ссылки', async () => {
+  const s = setup();
+  await assert.rejects(s.service.enqueue({ urls: ['166628759'] }), /валюту цен и габариты/);
+  await s.service.saveSettings({ currency: 'KZT', dims: { length: 21, width: 14, height: 2, weightBrutto: 0.3 } });
+  const r = await s.service.enqueue({ urls: ['166628759', 'не ссылка', '166628759'] });
+  assert.equal(r.added, 1);
+  assert.deepEqual(r.invalid, ['не ссылка']);
+  assert.equal(r.skipped[0].reason, 'уже в очереди');
+  assert.equal(r.counts.active, 1);
+});
+
+test('автодобавление: ссылка → Kaspi → предмет → характеристики → AI-описание → фото → отправка на WB без единого клика', async () => {
+  const aiCalls = [];
+  const s = setup({ price: { 166628759: { sku: 'KITAPENT00010', basePrice: 2650 } }, aiImpl: smartAi(aiCalls) });
+  await s.service.saveSettings({ currency: 'KZT', dims: { length: 21, width: 14, height: 2, weightBrutto: 0.3 } });
+  await s.service.enqueue({ urls: ['https://kaspi.kz/shop/p/x-166628759/'] });
+  const r = await s.service.autoStep({}, { origin: 'https://site' });
+  assert.equal(r.busy, false);
+  assert.equal(r.steps, 6, 'fetch, subject, fill, finish, photos, send');
+  const job = r.jobs[0];
+  assert.equal(job.stage, 'sent', job.message);
+  assert.equal(s.calls.upload.length, 1);
+  const d = (await s.service.get({ id: job.draftId })).draft;
+  assert.equal(d.status, 'sent');
+  assert.match(d.description, /Сборник заданий для подготовки/);
+  assert.match(d.notes.description, /написал AI/);
+  assert.ok(d.images.every((u) => u.startsWith(BLOB)));
+  assert.equal(s.db['kwb-runner'].until, 0, 'аренда исполнителя снята');
+  const again = await s.service.autoStep({}, { origin: 'https://site' });
+  assert.equal(again.idle, true);
+  // тот же товар второй раз — не ставится, он уже на WB
+  const dup = await s.service.enqueue({ urls: ['166628759'] });
+  assert.equal(dup.added, 0);
+  assert.match(dup.skipped[0].reason, /уже отправлен/);
+});
+
+test('автодобавление: ошибка предпросмотра (нет артикула) — «Нужно поправить», после правки — «Повторить» и отправка', async () => {
+  const s = setup({ price: {}, aiImpl: smartAi() });
+  await s.service.saveSettings({ currency: 'KZT', dims: { length: 21, width: 14, height: 2, weightBrutto: 0.3 } });
+  await s.service.enqueue({ urls: ['166628759'] });
+  const r = await s.service.autoStep({}, { origin: 'https://site' });
+  const job = r.jobs[0];
+  assert.equal(job.stage, 'attention');
+  assert.match(job.message, /артикул/i, 'артикула нет в прайсе — без него не отправить');
+  assert.equal(s.calls.upload.length, 0);
+  await s.service.save({ id: job.draftId, patch: { article: 'KITAPENT00077', price: 3000 } });
+  const retry = await s.service.queueRetry({ id: job.id });
+  assert.equal(retry.job.stage, 'subject');
+  const r2 = await s.service.autoStep({}, { origin: 'https://site' });
+  assert.equal(r2.jobs[0].stage, 'sent', r2.jobs[0].message);
+  assert.equal(s.calls.upload[0][0].variants[0].vendorCode, 'KITAPENT00077');
+  const cleared = await s.service.queueClear();
+  assert.equal(cleared.counts.all, 0);
+});
+
+test('автодобавление: название длиннее 60 — AI-вариант вместо обрезанного', async () => {
+  const s = setup({ price: { 154037693: { sku: 'KITAPENT00088', basePrice: 3517 } }, aiImpl: smartAi() });
+  const { draft } = await s.service.fromKaspi({}, { url: '154037693', html: LONG_TITLE_HTML.replace(/166628759/g, '154037693') });
+  assert.equal(draft.title.length <= 60, true);
+  assert.match(draft.notes.title, /сокращено/);
+  const r = await s.service.autoFinish({}, { id: draft.id });
+  assert.equal(r.draft.title, 'Математикадан ҰБТ дайындық тренажеры Рустюмова');
+  assert.deepEqual(r.fixed.sort(), ['description', 'title']);
+});
+
+test('автодобавление: Kaspi не отдал страницу — 3 попытки, потом «Ошибка» с подсказкой про закладку; занятый исполнитель не мешает', async () => {
+  const s = setup({ aiImpl: smartAi() });
+  await s.service.saveSettings({ currency: 'KZT', dims: { length: 21, width: 14, height: 2, weightBrutto: 0.3 } });
+  await s.service.enqueue({ urls: ['166628759'] });
+  s.db['kwb-runner'] = { until: 1_800_000_000_000 + 10_000, by: 'other' };
+  const busy = await s.service.autoStep({}, {});
+  assert.equal(busy.busy, true);
+  s.db['kwb-runner'] = { until: 0 };
+  const err = Object.assign(new Error('Kaspi не отдал серверу страницу товара'), { code: 'kaspi_unavailable' });
+  const svc = createKaspiWbService({ ...s.deps, kaspiCard: { ...s.deps.kaspiCard, fetchProduct: async () => { throw err; } } });
+  let last;
+  for (let i = 0; i < 3; i += 1) last = await svc.autoStep({}, {});
+  const job = last.jobs[0];
+  assert.equal(job.stage, 'failed');
+  assert.match(job.message, /закладку «→ WB»/);
 });
