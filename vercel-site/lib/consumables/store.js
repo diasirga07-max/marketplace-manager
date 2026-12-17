@@ -289,6 +289,65 @@ async function stockBatch(input = {}) {
   return { state: next, entries };
 }
 
+// Правка одной ячейки со вкладки «Ячейки»: { item, fields: { name, packQty, packPrice, … } }.
+// Меняются только переданные поля; проверка и история цен — как при сохранении справочника.
+const ITEM_FIELDS = {
+  label: ['name', 'packQty', 'packPrice'],
+  stretch: ['name', 'lengthM', 'packPrice'],
+  bag: ['name', 'width', 'height', 'packQty', 'packPrice'],
+  tape: ['name', 'rollsPerPack', 'packPrice', 'lengthM'],
+};
+
+function patch(target, fields, allowed) {
+  for (const field of allowed) {
+    if (!Object.prototype.hasOwnProperty.call(fields, field)) continue;
+    const value = fields[field];
+    if (field === 'name') {
+      const name = String(value ?? '').trim();
+      if (!name) throw badRequest('Название не может быть пустым');
+      target.name = name;
+    } else {
+      target[field] = value;
+    }
+  }
+}
+
+async function saveItem(input = {}) {
+  const current = await getState(true);
+  const config = JSON.parse(JSON.stringify(current.config));
+  const item = String(input.item || '');
+  const fields = input.fields && typeof input.fields === 'object' ? input.fields : {};
+  if (item === 'label') patch(config.label, fields, ITEM_FIELDS.label);
+  else if (item === 'stretch') patch(config.stretch, fields, ITEM_FIELDS.stretch);
+  else if (item.startsWith('bag:') && config.bags.some((b) => `bag:${b.id}` === item)) patch(config.bags.find((b) => `bag:${b.id}` === item), fields, ITEM_FIELDS.bag);
+  else if (item.startsWith('tape:') && config.tapes.some((t) => `tape:${t.id}` === item)) patch(config.tapes.find((t) => `tape:${t.id}` === item), fields, ITEM_FIELDS.tape);
+  else throw badRequest('Неизвестная ячейка — обновите страницу');
+  return saveConfig({ config });
+}
+
+// Новая ячейка: курьерский пакет или скотч. Код штрихкода выдаётся автоматически.
+async function addItem(input = {}) {
+  const current = await getState(true);
+  const config = JSON.parse(JSON.stringify(current.config));
+  const fields = input.fields && typeof input.fields === 'object' ? input.fields : {};
+  const id = `${input.kind === 'tape' ? 'tape' : 'bag'}-${Date.now().toString(36)}`;
+  if (input.kind === 'tape') {
+    const tape = { id, name: `Скотч ${config.tapes.length + 1}`, packPrice: 0, mode: 'month', rollsPerMonth: 1, cmPerOrder: 50, lengthM: 100, rollsPerPack: 1 };
+    patch(tape, fields, ITEM_FIELDS.tape);
+    config.tapes.push(tape);
+  } else if (input.kind === 'bag') {
+    const bag = { id, name: `Пакет ${config.bags.length + 1}`, width: 0, height: 0, flap: 0, packPrice: 0, packQty: 100 };
+    patch(bag, fields, ITEM_FIELDS.bag);
+    config.bags.push(bag);
+  } else {
+    throw badRequest('Можно добавить курьерский пакет или скотч');
+  }
+  const result = await saveConfig({ config });
+  const key = `${input.kind === 'tape' ? 'tape' : 'bag'}:${id}`;
+  if (!calc.itemKeys(result.state.config).includes(key)) throw badRequest('Достигнут предел числа позиций');
+  return { ...result, item: key };
+}
+
 // Что означает 1 скан в ячейке: { cells: { 'bag:bag-a5': { per: 'pack' | 'base' } } }.
 async function saveCells(input = {}) {
   const current = await getState(true);
@@ -318,8 +377,10 @@ function __reset(value = null) {
 module.exports = {
   getState,
   onChange,
+  addItem,
   saveCells,
   saveConfig,
+  saveItem,
   stockBatch,
   stockOperation,
   storageStatus,

@@ -8,8 +8,8 @@ if(window.GB_CONSUMABLES_LOADED)return;
 window.GB_CONSUMABLES_LOADED=true;
 
 const API='/api/data';
-const TABS=[['now','Сейчас'],['scan','📷 Сканер'],['book','Справочник'],['prices','История цен'],['journal','Журнал']];
-const S={tab:'now',state:null,now:null,loading:false,nowLoading:false,open:false,draft:null,overflow:'',scan:null};
+const TABS=[['now','Сейчас'],['scan','📷 Сканер'],['cells','🏷 Ячейки'],['book','Справочник'],['prices','История цен'],['journal','Журнал']];
+const S={tab:'now',state:null,now:null,loading:false,nowLoading:false,open:false,draft:null,overflow:'',scan:null,cellDraft:{}};
 
 // ---------- utils ----------
 const $=(sel,root=document)=>root.querySelector(sel);
@@ -87,9 +87,13 @@ function style(){
 .gc-scanlast{margin-top:10px;border-radius:12px;padding:10px 14px;display:none;align-items:center;gap:12px;font-size:14px;line-height:1.35}.gc-scanlast.show{display:flex}.gc-scanlast.ok{background:var(--gc-good-bg);color:var(--gc-good)}.gc-scanlast.err{background:var(--gc-bad-bg);color:var(--gc-bad)}.gc-scanlast .gc-big{font-size:34px;font-weight:900;line-height:1;min-width:52px;text-align:center;font-variant-numeric:tabular-nums}.gc-scanlast.flash{animation:gcFlash .35s ease-out}@keyframes gcFlash{from{transform:scale(1.03)}to{transform:none}}
 .gc-scanlist{display:flex;flex-direction:column;gap:8px;margin-top:10px}.gc-si{display:grid;grid-template-columns:1fr auto auto;gap:6px 12px;align-items:center;border:1px solid var(--gc-line);border-radius:12px;padding:10px 12px}.gc-si.hit{border-color:#17b26a;background:#f6fef9}.gc-si-main{display:flex;flex-direction:column;gap:2px;min-width:0}.gc-si-sum{grid-column:1/-1;font-size:13px;color:#344054}
 .gc-stepper{display:flex;align-items:center;gap:4px}.gc-stepper .gc-btn{min-width:40px;font-size:18px;padding:4px 0}.gc-cnt{width:72px;text-align:center;font-weight:900;font-size:18px}
-.gc-labels{display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:10px;margin-top:10px}.gc-lbl{border:1px solid var(--gc-line);border-radius:12px;padding:10px;display:flex;flex-direction:column;gap:6px}.gc-lbl-top{display:flex;justify-content:space-between;align-items:center;gap:6px;font-size:12px;font-weight:700;color:#344054}.gc-lbl-top label{display:flex;gap:6px;align-items:center;cursor:pointer}.gc-bc svg{width:100%;height:auto;display:block;background:#fff}
+.gc-labels{display:grid;grid-template-columns:repeat(auto-fill,minmax(260px,1fr));gap:10px;margin-top:10px}.gc-lbl{border:1px solid var(--gc-line);border-radius:12px;padding:10px;display:flex;flex-direction:column;gap:6px}.gc-lbl-top{display:flex;justify-content:space-between;align-items:center;gap:6px;font-size:12px;font-weight:700;color:#344054}.gc-lbl-top label{display:flex;gap:6px;align-items:center;cursor:pointer}.gc-bc svg{width:100%;height:auto;display:block;background:#fff}
+.gc-cell.dirty{border-color:#2a78d6;box-shadow:0 0 0 2px #d1e9ff}.gc-cell.off .gc-bc{opacity:.45}.gc-cell-title{font-size:15px;line-height:1.25}
+.gc-cellform{display:grid;grid-template-columns:1fr 1fr;gap:8px}.gc-cellform label{display:flex;flex-direction:column;gap:3px;font-size:12px;font-weight:700;color:#344054;min-width:0}.gc-cellform label.wide{grid-column:1/-1}
+.gc-pcount{display:flex;align-items:center;gap:8px;justify-content:space-between;border-top:1px dashed var(--gc-line);padding-top:8px;margin-top:2px;font-weight:800;font-size:13px}
+.gc-printbar{position:sticky;bottom:0;z-index:5;margin-top:12px;background:#fff;border:1px solid var(--gc-line);border-radius:14px;padding:10px 12px;display:flex;gap:8px;align-items:flex-end;flex-wrap:wrap;box-shadow:0 -6px 18px rgba(16,24,40,.08)}.gc-printbar .gc-field{min-width:200px}.gc-printbar .gc-btn.primary{min-height:40px}
 .gc-cammodal{align-items:center;background:rgba(0,0,0,.85)}.gc-cam{background:#fff;border-radius:16px;max-width:520px;width:100%;padding:12px;display:flex;flex-direction:column;gap:10px}.gc-cam-head{display:flex;justify-content:space-between;gap:8px;align-items:center}.gc-cam-view{position:relative;background:#000;border-radius:12px;overflow:hidden;aspect-ratio:4/3}.gc-cam-view video{width:100%;height:100%;object-fit:cover;display:block}.gc-cam-aim{position:absolute;left:8%;right:8%;top:30%;bottom:30%;border:3px solid rgba(255,255,255,.9);border-radius:10px;box-shadow:0 0 0 999px rgba(0,0,0,.25);pointer-events:none}.gc-cam-status{font-weight:800;min-height:24px}.gc-cam-act{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
-@media(max-width:760px){#gbConsumables{inset:54px 0 0}.gc-cam{border-radius:0;min-height:100vh;max-width:none;justify-content:flex-start}.gc-si{grid-template-columns:1fr auto}.gc-si-main{grid-column:1/-1}.gc-scan-in{font-size:18px}.gc-head{position:static;padding:10px 16px 0}.gc-title{font-size:19px}.gc-body{padding:12px 16px}.gc-head .gc-btn{padding:6px 9px;font-size:12px}.gc-kpi b{font-size:20px}.gc-items{grid-template-columns:1fr}.gc-form{grid-template-columns:repeat(2,minmax(0,1fr))}.gc-modal{padding:0}.gc-dialog{border-radius:0;min-height:100vh;max-width:none}}
+@media(max-width:760px){#gbConsumables{inset:54px 0 0}.gc-cam{border-radius:0;min-height:100vh;max-width:none;justify-content:flex-start}.gc-si{grid-template-columns:1fr auto}.gc-si-main{grid-column:1/-1}.gc-printbar{padding:8px;gap:6px;border-radius:12px}.gc-printbar .gc-field{flex:1 1 40%;min-width:0;order:-2}.gc-pb-l{display:none}.gc-printbar .gc-sp{display:none}.gc-printbar .gc-btn.primary{order:-1;flex:0 0 auto}.gc-printbar .gc-btn.small{flex:1}.gc-scan-in{font-size:18px}.gc-head{position:static;padding:10px 16px 0}.gc-title{font-size:19px}.gc-body{padding:12px 16px}.gc-head .gc-btn{padding:6px 9px;font-size:12px}.gc-kpi b{font-size:20px}.gc-items{grid-template-columns:1fr}.gc-form{grid-template-columns:repeat(2,minmax(0,1fr))}.gc-modal{padding:0}.gc-dialog{border-radius:0;min-height:100vh;max-width:none}}
 `;
   document.head.appendChild(s);
 }
@@ -107,7 +111,7 @@ function build(){
   document.body.appendChild(root);
   $('#gcClose',root).onclick=close;
   $('#gcRefresh',root).onclick=()=>{loadState(true);if(S.tab==='now'||S.tab==='scan')loadNow(true)};
-  root.querySelectorAll('.gc-tab').forEach(b=>b.onclick=()=>{S.tab=b.dataset.t;setUrl(true);render();if((S.tab==='now'||S.tab==='scan')&&!S.now)loadNow()});
+  root.querySelectorAll('.gc-tab').forEach(b=>b.onclick=()=>{S.tab=b.dataset.t;setUrl(true);render();if(S.tab!=='book'&&S.tab!=='prices'&&S.tab!=='journal'&&!S.now)loadNow()});
   return root;
 }
 
@@ -130,7 +134,11 @@ function render(){
   const main=$('#gcMain',root);
   if(!S.state){main.innerHTML='<div class="gc-empty">'+(S.loading?'Загрузка…':'Нет данных')+'</div>';main.dataset.v='';return}
   // «Сканер» не перерисовывается целиком при обновлениях, чтобы поле ввода не теряло фокус.
-  if(S.tab==='scan'){if(main.dataset.v!==S.state.version||!$('#gcScanRoot',main)){main.innerHTML=renderScan();main.dataset.v=S.state.version;bindScan()}else updateScanUI();return}
+  if(S.tab==='scan'||S.tab==='cells'){
+    const v=S.tab+':'+S.state.version,scan=S.tab==='scan';
+    if(main.dataset.v!==v||!$(scan?'#gcScanRoot':'#gcCellsRoot',main)){main.innerHTML=scan?renderScan():renderCells();main.dataset.v=v;if(scan)bindScan();else bindCells()}
+    else if(scan)updateScanUI();else updateCellsUI();
+    return}
   main.dataset.v='';
   const head=statusAlert();
   if(S.tab==='now'){main.innerHTML=head+renderNow();bindNow();return}
@@ -221,7 +229,7 @@ const SCAN_KEY='gb_gc_scan_v1';
 const kb={buf:'',t:0}; // цифры сканера, набранные вне поля ввода
 const FINE_POINTER=(()=>{try{return matchMedia('(pointer:fine)').matches}catch{return true}})();
 const ZXING_URL='https://cdn.jsdelivr.net/npm/@zxing/library@0.21.3/umd/index.min.js';
-const PRINT_SIZES=[['75x120','75×120 мм — как накладные Kaspi'],['58x40','58×40 мм'],['a4','Лист A4 (3 в ряд)']];
+const PRINT_SIZES=[['75x120','75×120 мм'],['58x40','58×40 мм'],['a4','Лист A4']];
 function scanSession(){
   if(!S.scan){let v=null;try{v=JSON.parse(localStorage.getItem(SCAN_KEY)||'null')}catch{}v=v&&typeof v==='object'?v:{};
     S.scan={mode:v.mode==='receipt'?'receipt':'inventory',counts:v.counts&&typeof v.counts==='object'?v.counts:{},order:Array.isArray(v.order)?v.order:[],pick:v.pick&&typeof v.pick==='object'?v.pick:{},printSize:PRINT_SIZES.some(p=>p[0]===v.printSize)?v.printSize:'75x120',last:null}}
@@ -232,7 +240,7 @@ const cellList=()=>(S.state&&S.state.cells)||[];
 const cellOf=key=>cellList().find(c=>c.key===key)||null;
 const cellByCode=raw=>{const code=String(raw||'').replace(/\D/g,'');return code?cellList().find(c=>c.code===code)||null:null};
 const puOf=key=>((S.state.prices||{})[key]||{}).packUnits||0;
-function scanBase(c,n){return c.per==='base'&&c.unit==='pcs'?n:n*puOf(c.key)}
+function scanBase(c,n){return n*(Number(c.scanUnits)||0)} // сколько дают n сканов — по данным сервера
 function currentOf(key){const r=S.now&&S.now.rows?S.now.rows.find(x=>x.key===key):null;return r&&r.current!=null?r.current:null}
 function focusScan(){
   if(!FINE_POINTER)return;const i=$('#gcScanIn');
@@ -273,16 +281,8 @@ function renderScan(){
     <div class="gc-form"><label style="grid-column:1/-1">Комментарий<input class="gc-in" id="gcScanComment" maxlength="150" placeholder="необязательно"></label></div>
     <div class="gc-actions" style="margin-top:10px"><button class="gc-btn primary" type="button" id="gcScanSave">💾 Записать</button><span class="gc-note" id="gcScanSaveNote"></span></div>
   </div>
-  ${renderLabels(s)}
+  <div class="gc-section"><div class="gc-row"><div class="gc-note">Штрихкоды для печати, названия, количество в упаковке и цены ячеек — во вкладке «🏷 Ячейки».</div><div class="gc-sp"></div><button class="gc-btn small" type="button" data-goto="cells">🏷 Ячейки и штрихкоды →</button></div></div>
   </div>`;
-}
-function renderLabels(s){
-  const list=cellList();
-  if(!list.length)return '<div class="gc-section"><h3>🏷 Штрихкоды ячеек</h3><div class="gc-note">Обновите страницу — сервер ещё не выдал коды ячеек.</div></div>';
-  return `<div class="gc-section"><h3>🏷 Штрихкоды ячеек</h3><div class="gc-note">Распечатайте и наклейте на ячейки. Код ячейки постоянный: при переименовании позиции или смене цены наклейку менять не нужно. Новый размер пакета или скотч получит свой код после сохранения «Справочника».</div>
-  <div class="gc-labels">${list.map(c=>`<div class="gc-lbl"><div class="gc-lbl-top"><label><input type="checkbox" data-pick="${esc(c.key)}"${s.pick[c.key]===false?'':' checked'}> печатать</label><span class="gc-chip unknown">${esc(c.group)}</span></div><b>${esc(c.title)}</b><div class="gc-bc">${ean13Svg(c.code)}</div>${c.perOptions.length>1?`<select class="gc-sel" data-per="${esc(c.key)}" aria-label="Что означает 1 скан">${c.perOptions.map(o=>`<option value="${esc(o.value)}"${o.value===c.per?' selected':''}>1 скан = ${esc(o.label)}</option>`).join('')}</select>`:`<div class="gc-note">1 скан = ${esc(c.perText)}</div>`}</div>`).join('')}</div>
-  <div class="gc-form"><label>Размер наклейки<select class="gc-sel" id="gcPrintSize">${PRINT_SIZES.map(([v,l])=>`<option value="${v}"${v===s.printSize?' selected':''}>${l}</option>`).join('')}</select></label><label>Копий каждой<input class="gc-in" id="gcPrintCopies" inputmode="numeric" value="1"></label><div class="gc-field">&nbsp;<button class="gc-btn primary" type="button" id="gcPrintBtn">🖨 Печать штрихкодов</button></div></div>
-  <div class="gc-note" style="margin-top:6px">В окне печати можно выбрать термопринтер или «Сохранить как PDF».</div></div>`;
 }
 function updateScanUI(){
   const box=$('#gcScanRoot');if(!box||!S.state)return;
@@ -337,15 +337,8 @@ function bindScan(){
     if(d.length>=13){const k=el.closest('[data-k]').dataset.k;el.value=String(scanSession().counts[k]||0);el.blur();handleScan(d.slice(-13));}});
   list.addEventListener('change',e=>{const el=e.target.closest('[data-cnt]');if(!el)return;setCount(el.closest('[data-k]').dataset.k,el.value);el.blur();updateScanUI()});
   list.addEventListener('keydown',e=>{if(e.key==='Enter'&&e.target.matches('[data-cnt]')){e.preventDefault();e.target.blur()}});
-  box.querySelectorAll('[data-pick]').forEach(cb=>cb.onchange=()=>{const s=scanSession();s.pick[cb.dataset.pick]=cb.checked;saveScan()});
-  box.querySelectorAll('[data-per]').forEach(sel=>sel.onchange=async()=>{
-    sel.disabled=true;
-    try{S.state=await api('cells',{body:{cells:{[sel.dataset.per]:{per:sel.value}}}});const c=cellOf(sel.dataset.per);toast('Сохранено: «'+(c?c.title:'')+'» — 1 скан = '+(c?c.perText:''),'ok');render()}
-    catch(e){sel.disabled=false;toast('Не удалось сохранить: '+e.message,'err',0)}
-  });
-  $('#gcPrintSize',box).onchange=e=>{scanSession().printSize=e.target.value;saveScan()};
-  $('#gcPrintBtn',box).onclick=printLabels;
-  box.addEventListener('click',e=>{if(e.target.closest('input,select,textarea,label,.gc-labels'))return;setTimeout(focusScan,0)});
+  box.querySelectorAll('[data-goto]').forEach(b=>b.onclick=()=>goTab(b.dataset.goto));
+  box.addEventListener('click',e=>{if(e.target.closest('input,select,textarea,label,[data-goto]'))return;setTimeout(focusScan,0)});
   updateScanUI();
   setTimeout(focusScan,50);
 }
@@ -369,6 +362,139 @@ async function saveScanSession(){
   finally{S.scanSaving=false;render();if(!S.now)loadNow(true)}
 }
 
+// ---------- «🏷 Ячейки»: данные позиции, количество в упаковке, штрихкод и печать ----------
+function goTab(tab){S.tab=tab;setUrl(true);render();if(!S.now&&(tab==='now'||tab==='scan'||tab==='cells'))loadNow();const b=$('#gbConsumables .gc-body');if(b)b.scrollTop=0;if(root)root.scrollTop=0}
+function rebuild(){const m=$('#gcMain');if(m)m.dataset.v='';render()}
+// Сколько наклеек печатать для ячейки (по умолчанию 1; 0 — не печатать).
+function pickOf(key){const v=scanSession().pick[key];if(v===undefined||v===true)return 1;if(v===false)return 0;return Math.max(0,Math.min(99,Math.floor(Number(v)||0)))}
+function setPick(key,n){scanSession().pick[key]=Math.max(0,Math.min(99,Math.floor(Number(n)||0)));saveScan()}
+function cellFields(c){
+  const cf=S.state.config;
+  if(c.kind==='label')return [{f:'name',label:'Название',val:cf.label.name,text:1},{f:'packQty',label:'Этикеток в рулоне, шт',val:cf.label.packQty},{f:'packPrice',label:'Цена за рулон, ₸',val:cf.label.packPrice}];
+  if(c.kind==='stretch')return [{f:'name',label:'Название',val:cf.stretch.name||'Стрейч-плёнка',text:1},{f:'lengthM',label:'Метров в рулоне',val:cf.stretch.lengthM},{f:'packPrice',label:'Цена за рулон, ₸',val:cf.stretch.packPrice}];
+  if(c.kind==='bag'){const b=cf.bags.find(x=>'bag:'+x.id===c.key)||{};return [{f:'name',label:'Название',val:b.name,text:1},{f:'width',label:'Ширина, см',val:b.width},{f:'height',label:'Высота, см',val:b.height},{f:'packQty',label:'Шт в пачке',val:b.packQty},{f:'packPrice',label:'Цена за пачку, ₸',val:b.packPrice}]}
+  const t=cf.tapes.find(x=>'tape:'+x.id===c.key)||{};
+  const out=[{f:'name',label:'Название',val:t.name,text:1},{f:'rollsPerPack',label:'Рулонов в упаковке',val:t.rollsPerPack||1},{f:'packPrice',label:'Цена за рулон, ₸',val:t.packPrice}];
+  if(t.mode==='order')out.push({f:'lengthM',label:'Метров в рулоне',val:t.lengthM});
+  return out;
+}
+function fieldsHtml(fields,draftVals){return fields.map(x=>{const v=draftVals&&draftVals[x.f]!=null?draftVals[x.f]:x.val;return `<label class="${x.text?'wide':''}">${esc(x.label)}<input class="gc-in" data-cf="${x.f}" ${x.text?'maxlength="60"':'inputmode="decimal"'} value="${esc(v==null?'':v)}"></label>`}).join('')}
+function stockText(key){const cur=currentOf(key);return cur==null?(S.nowLoading?'считаю…':'—'):qtyText(key,cur,puOf(key))}
+function totalPick(){return cellList().reduce((n,c)=>n+pickOf(c.key),0)}
+function cellCard(c){
+  const d=S.cellDraft[c.key],dirty=!!(d&&Object.keys(d).length),n=pickOf(c.key);
+  return `<div class="gc-lbl gc-cell${dirty?' dirty':''}${n?'':' off'}" data-cell="${esc(c.key)}">
+  <div class="gc-lbl-top"><span class="gc-chip unknown">${esc(c.group)}</span><span class="gc-note">${esc(c.code)}</span></div>
+  <b class="gc-cell-title">${esc(c.title)}</b>
+  <div class="gc-bc">${ean13Svg(c.code)}</div>
+  <div class="gc-cellform">${fieldsHtml(cellFields(c),d)}</div>
+  ${c.perOptions.length>1?`<label class="gc-field">Что считать за 1 скан<select class="gc-sel" data-per="${esc(c.key)}">${c.perOptions.map(o=>`<option value="${esc(o.value)}"${o.value===c.per?' selected':''}>1 скан = ${esc(o.label)}</option>`).join('')}</select></label>`:`<div class="gc-note">1 скан = ${esc(c.perText)}</div>`}
+  <div class="gc-note">Сейчас в ячейке по учёту: <b data-stock="${esc(c.key)}">${stockText(c.key)}</b></div>
+  <div class="gc-actions"><button class="gc-btn small primary" type="button" data-save${dirty?'':' disabled'}>💾 Сохранить</button><button class="gc-btn small" type="button" data-undo${dirty?'':' hidden'}>Отменить</button></div>
+  <div class="gc-pcount"><span>🖨 Наклеек</span><div class="gc-stepper"><button type="button" class="gc-btn small" data-pminus aria-label="Меньше наклеек">−</button><input class="gc-in gc-cnt" data-pn inputmode="numeric" value="${n}" aria-label="Сколько наклеек печатать"><button type="button" class="gc-btn small" data-pplus aria-label="Больше наклеек">+</button></div></div>
+  </div>`;
+}
+function renderCells(){
+  const s=scanSession(),list=cellList();
+  if(!list.length)return '<div id="gcCellsRoot"><div class="gc-empty">Обновите страницу — сервер ещё не выдал коды ячеек.</div></div>';
+  return `<div id="gcCellsRoot">
+  <div class="gc-section"><div class="gc-row"><div><h3 style="margin:0">🏷 Ячейки и штрихкоды</h3><div class="gc-note">Меняйте название, количество в упаковке и цену прямо в карточке и нажмите «Сохранить». Штрихкод ячейки при этом не меняется — наклейку перепечатывать не нужно. Новая цена действует с сегодняшнего дня (другую дату можно задать в «Справочнике»).</div></div><div class="gc-sp"></div><button class="gc-btn small" type="button" data-add="bag">＋ Курьерский пакет</button><button class="gc-btn small" type="button" data-add="tape">＋ Скотч</button></div></div>
+  <div class="gc-labels">${list.map(cellCard).join('')}</div>
+  <div class="gc-printbar"><label class="gc-field"><span class="gc-pb-l">Размер наклейки</span><select class="gc-sel" id="gcPrintSize">${PRINT_SIZES.map(([v,l])=>`<option value="${v}"${v===s.printSize?' selected':''}>${l}</option>`).join('')}</select></label>
+    <button class="gc-btn small" type="button" id="gcPickAll">Всем по 1</button><button class="gc-btn small" type="button" id="gcPickNone">Никому</button><div class="gc-sp"></div>
+    <button class="gc-btn primary" type="button" id="gcPrintBtn">🖨 Печать</button></div>
+  <div class="gc-note" style="margin-top:6px">Количество наклеек задаётся в каждой карточке (0 — не печатать). 75×120 мм — те же термоэтикетки, что для накладных Kaspi; лист A4 — по 3 наклейки в ряд. В окне печати выберите термопринтер или «Сохранить как PDF».</div>
+  </div>`;
+}
+function updateCellsUI(){
+  const box=$('#gcCellsRoot');if(!box)return;
+  box.querySelectorAll('[data-stock]').forEach(el=>{el.textContent=stockText(el.dataset.stock)});
+  const total=totalPick(),btn=$('#gcPrintBtn',box);
+  if(btn){btn.textContent='🖨 Печать · '+nf0.format(total)+' '+(total%10===1&&total%100!==11?'наклейка':total%10>=2&&total%10<=4&&(total%100<12||total%100>14)?'наклейки':'наклеек');btn.disabled=!total}
+  box.querySelectorAll('[data-cell]').forEach(card=>{const n=pickOf(card.dataset.cell),inp=card.querySelector('[data-pn]');card.classList.toggle('off',!n);if(inp&&document.activeElement!==inp)inp.value=String(n)});
+}
+function readCellInputs(card){const out={};card.querySelectorAll('[data-cf]').forEach(el=>{out[el.dataset.cf]=el.value.trim()});return out}
+function cellDirty(card){
+  const key=card.dataset.cell,c=cellOf(key);if(!c)return;
+  const orig=Object.fromEntries(cellFields(c).map(x=>[x.f,String(x.val==null?'':x.val)])),cur=readCellInputs(card),d={};
+  for(const [f,v] of Object.entries(cur))if(v!==orig[f])d[f]=v;
+  if(Object.keys(d).length)S.cellDraft[key]=d;else delete S.cellDraft[key];
+  const dirty=!!S.cellDraft[key];card.classList.toggle('dirty',dirty);
+  card.querySelector('[data-save]').disabled=!dirty;card.querySelector('[data-undo]').hidden=!dirty;
+}
+function validFields(fields,card){
+  let ok=true;
+  for(const [f,v] of Object.entries(fields)){
+    const el=card&&card.querySelector(`[data-cf="${f}"]`);let bad=false;
+    if(f==='name')bad=!v;else{const n=parseNum(v);bad=!Number.isFinite(n)||n<0||((f==='packQty'||f==='rollsPerPack'||f==='lengthM')&&n<=0)}
+    if(el)el.classList.toggle('bad',bad);if(bad)ok=false;
+  }
+  return ok;
+}
+async function saveCell(card){
+  const key=card.dataset.cell,fields=S.cellDraft[key];if(!fields)return;
+  if(!validFields(fields,card))return toast('Проверьте поля, выделенные красным: название не пустое, количество в упаковке больше 0, цена ≥ 0','warn',6000);
+  const btn=card.querySelector('[data-save]');btn.disabled=true;btn.textContent='Сохраняю…';
+  try{
+    const r=await api('item',{body:{item:key,fields}});
+    S.state=r;delete S.cellDraft[key];S.draft=null;S.now=null;
+    const c=cellOf(key);toast('Сохранено: «'+(c?c.title:'')+'»'+(r.priceChanges&&r.priceChanges.length?' · цена за единицу обновлена с сегодняшнего дня':''),'ok',6000);
+    if(r.priceChanges&&r.priceChanges.length)changed();
+    render();loadNow(true);
+  }catch(e){btn.disabled=false;btn.textContent='💾 Сохранить';toast('Не удалось сохранить: '+e.message,'err',0)}
+}
+function openAddDialog(kind){
+  const bag=kind==='bag';
+  const fields=bag?[{f:'name',label:'Название',val:'Пакет курьерский',text:1},{f:'width',label:'Ширина, см',val:''},{f:'height',label:'Высота, см',val:''},{f:'packQty',label:'Шт в пачке',val:100},{f:'packPrice',label:'Цена за пачку, ₸',val:''}]
+    :[{f:'name',label:'Название',val:'Скотч',text:1},{f:'rollsPerPack',label:'Рулонов в упаковке',val:1},{f:'packPrice',label:'Цена за рулон, ₸',val:''}];
+  const m=document.createElement('div');m.className='gc-modal';
+  m.innerHTML=`<div class="gc-dialog" role="dialog" aria-modal="true"><h3>${bag?'Новый курьерский пакет':'Новый скотч'}</h3><div class="gc-note">Ячейка сразу получит свой штрихкод.${bag?'':' Скотч считается как «рулонов в месяц» (1 рулон) — режим можно поменять в «Справочнике».'}</div>
+  <div class="gc-cellform" style="margin-top:10px">${fieldsHtml(fields)}</div>
+  <div class="gc-actions" style="margin-top:12px"><button class="gc-btn primary" type="button" id="gcAddOk">Добавить</button><button class="gc-btn" type="button" id="gcAddCancel">Отмена</button></div></div>`;
+  document.body.appendChild(m);
+  const closeM=()=>m.remove();
+  m.addEventListener('click',e=>{if(e.target===m)closeM()});
+  $('#gcAddCancel',m).onclick=closeM;
+  $('#gcAddOk',m).onclick=async()=>{
+    const dlg=$('.gc-dialog',m),vals=readCellInputs(dlg),send={};
+    for(const [f,v] of Object.entries(vals))if(v!=='')send[f]=v;
+    if(!validFields({name:vals.name,...send},dlg))return;
+    const btn=$('#gcAddOk',m);btn.disabled=true;
+    try{const r=await api('addItem',{body:{kind,fields:send}});S.state=r;S.draft=null;closeM();const c=cellOf(r.item);toast('Ячейка добавлена: «'+(c?c.title:'')+'», штрихкод '+(c?c.code:''),'ok',7000);if(r.priceChanges&&r.priceChanges.length)changed();render();setTimeout(()=>{const card=r.item&&document.querySelector(`[data-cell="${CSS.escape(r.item)}"]`);if(card)card.scrollIntoView({block:'center',behavior:'smooth'})},50)}
+    catch(e){btn.disabled=false;toast('Не удалось добавить: '+e.message,'err',0)}
+  };
+  setTimeout(()=>{const i=m.querySelector('[data-cf="name"]');if(i&&!m.contains(document.activeElement)){i.focus();i.select()}},30);
+}
+function bindCells(){
+  const box=$('#gcCellsRoot');if(!box)return;
+  scanSession();
+  box.addEventListener('input',e=>{const el=e.target;const card=el.closest('[data-cell]');if(!card)return;
+    if(el.matches('[data-cf]')){el.classList.remove('bad');cellDirty(card)}
+    else if(el.matches('[data-pn]')){setPick(card.dataset.cell,el.value.replace(/\D/g,''));updateCellsUI()}});
+  box.addEventListener('change',e=>{if(e.target.matches('[data-pn]')){e.target.value=String(pickOf(e.target.closest('[data-cell]').dataset.cell))}});
+  box.addEventListener('keydown',e=>{if(e.key==='Enter'&&e.target.matches('[data-cf]')){e.preventDefault();const card=e.target.closest('[data-cell]');if(card&&S.cellDraft[card.dataset.cell])saveCell(card)}});
+  box.addEventListener('click',e=>{
+    const card=e.target.closest('[data-cell]');
+    if(card){const key=card.dataset.cell;
+      if(e.target.closest('[data-save]'))return saveCell(card);
+      if(e.target.closest('[data-undo]')){delete S.cellDraft[key];return rebuild()}
+      if(e.target.closest('[data-pplus]')){setPick(key,pickOf(key)+1);return updateCellsUI()}
+      if(e.target.closest('[data-pminus]')){setPick(key,pickOf(key)-1);return updateCellsUI()}
+    }
+    const add=e.target.closest('[data-add]');if(add)openAddDialog(add.dataset.add);
+  });
+  box.querySelectorAll('[data-per]').forEach(sel=>sel.onchange=async()=>{
+    sel.disabled=true;
+    try{S.state=await api('cells',{body:{cells:{[sel.dataset.per]:{per:sel.value}}}});const c=cellOf(sel.dataset.per);toast('Сохранено: «'+(c?c.title:'')+'» — 1 скан = '+(c?c.perText:''),'ok');render()}
+    catch(e){sel.disabled=false;toast('Не удалось сохранить: '+e.message,'err',0)}
+  });
+  $('#gcPrintSize',box).onchange=e=>{scanSession().printSize=e.target.value;saveScan()};
+  $('#gcPickAll',box).onclick=()=>{for(const c of cellList())setPick(c.key,1);updateCellsUI()};
+  $('#gcPickNone',box).onclick=()=>{for(const c of cellList())setPick(c.key,0);updateCellsUI()};
+  $('#gcPrintBtn',box).onclick=printLabels;
+  updateCellsUI();
+}
+
 // EAN-13 → SVG (белый фон, тихие зоны, цифры под штрихами).
 const EAN_L=['0001101','0011001','0010011','0111101','0100011','0110001','0101111','0111011','0110111','0001011'];
 const EAN_R=EAN_L.map(p=>[...p].map(b=>b==='1'?'0':'1').join(''));
@@ -389,9 +515,9 @@ function ean13Svg(code,bar=46){
 
 // Печать через сам документ (@media print): работает и в приложении на iPhone, где новое окно не открывается.
 function printLabels(){
-  const s=scanSession(),size=($('#gcPrintSize')||{}).value||s.printSize,copies=Math.min(20,Math.max(1,parseInt(($('#gcPrintCopies')||{}).value,10)||1));
-  const list=cellList().filter(c=>s.pick[c.key]!==false);
-  if(!list.length)return toast('Отметьте «печатать» хотя бы у одной ячейки','warn');
+  const s=scanSession(),size=($('#gcPrintSize')||{}).value||s.printSize;
+  const list=cellList().filter(c=>pickOf(c.key)>0);
+  if(!list.length)return toast('Укажите, сколько наклеек печатать, хотя бы у одной ячейки','warn');
   s.printSize=size;saveScan();
   const P={'75x120':{page:'75mm 120mm',margin:'0',bar:46},'58x40':{page:'58mm 40mm',margin:'0',bar:30},'a4':{page:'A4',margin:'8mm',bar:34}}[size]||{page:'75mm 120mm',margin:'0',bar:46};
   const one=c=>`<div class="gp-l"><div class="gp-g">${esc(c.group)} · ячейка</div><div class="gp-t">${esc(c.title)}</div><div class="gp-p">1 скан = ${esc(c.perText)}</div><div class="gp-b">${ean13Svg(c.code,P.bar)}</div></div>`;
@@ -416,7 +542,7 @@ body>*:not(#gcPrintArea){display:none!important}
 #gcPrintArea.s-a4 .gp-g{font-size:6.5pt}#gcPrintArea.s-a4 .gp-t{font-size:9.5pt;max-height:2.4em}#gcPrintArea.s-a4 .gp-p{font-size:7pt}#gcPrintArea.s-a4 .gp-b{width:92%}}`;
   let box=$('#gcPrintArea');if(!box){box=document.createElement('div');box.id='gcPrintArea';document.body.appendChild(box)}
   box.className='s-'+size;
-  box.innerHTML=list.flatMap(c=>Array.from({length:copies},()=>one(c))).join('');
+  box.innerHTML=list.flatMap(c=>Array.from({length:pickOf(c.key)},()=>one(c))).join('');
   setTimeout(()=>{try{window.print()}catch(e){toast('Печать недоступна: '+e.message,'err')}},60);
 }
 

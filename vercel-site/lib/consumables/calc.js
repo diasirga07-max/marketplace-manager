@@ -39,10 +39,10 @@ const DEFAULT_CONFIG = Object.freeze({
   ],
   defaultFormat: 'A5',
   skuFormat: {},
-  stretch: { packPrice: 800, lengthM: 300, widthCm: 30, cmPerUnit: 70, bySku: {} },
+  stretch: { name: 'Стрейч-плёнка', packPrice: 800, lengthM: 300, widthCm: 30, cmPerUnit: 70, bySku: {} },
   tapes: [
-    { id: 'tape-glass', name: 'Скотч «Осторожно стекло»', packPrice: 400, lengthM: 100, mode: 'month', cmPerOrder: 50, rollsPerMonth: 1 },
-    { id: 'tape-clear', name: 'Скотч прозрачный', packPrice: 500, lengthM: 100, mode: 'month', cmPerOrder: 50, rollsPerMonth: 1 },
+    { id: 'tape-glass', name: 'Скотч «Осторожно стекло»', packPrice: 400, lengthM: 100, mode: 'month', cmPerOrder: 50, rollsPerMonth: 1, rollsPerPack: 1 },
+    { id: 'tape-clear', name: 'Скотч прозрачный', packPrice: 500, lengthM: 100, mode: 'month', cmPerOrder: 50, rollsPerMonth: 1, rollsPerPack: 1 },
   ],
   stock: {},
   planDays: 30,
@@ -194,6 +194,7 @@ function normalizeConfig(input = {}, { strict = false } = {}) {
 
   const stretchIn = src.stretch || {};
   const stretch = {
+    name: String(stretchIn.name || d.stretch.name).trim().slice(0, 60) || d.stretch.name,
     packPrice: nonNegative(stretchIn.packPrice, 'Стрейч — цена за рулон', errors, d.stretch.packPrice),
     lengthM: positive(stretchIn.lengthM ?? d.stretch.lengthM, 'Стрейч — длина рулона', errors, d.stretch.lengthM),
     widthCm: nonNegative(stretchIn.widthCm ?? d.stretch.widthCm, 'Стрейч — ширина', errors, d.stretch.widthCm),
@@ -223,6 +224,8 @@ function normalizeConfig(input = {}, { strict = false } = {}) {
       mode,
       cmPerOrder: nonNegative(tape.cmPerOrder ?? 50, `${name} — см на заказ`, errors, 50),
       rollsPerMonth: nonNegative(tape.rollsPerMonth ?? 1, `${name} — рулонов в месяц`, errors, 1),
+      // рулонов в одной упаковке — только для сканера («1 скан = упаковка»)
+      rollsPerPack: Math.min(1000, Math.max(1, Math.round(positive(tape.rollsPerPack ?? 1, `${name} — рулонов в упаковке`, errors, 1)))),
     });
   });
 
@@ -270,7 +273,7 @@ function unitKind(config, key) {
 
 function itemTitle(config, key) {
   if (key === 'label') return config.label.name;
-  if (key === 'stretch') return 'Стрейч-плёнка';
+  if (key === 'stretch') return config.stretch.name || 'Стрейч-плёнка';
   const tape = findTape(config, key);
   if (tape) return tape.name;
   const bag = findBag(config, key);
@@ -888,8 +891,11 @@ function cellNumber(code) {
 }
 
 // 'pack' — 1 скан = пачка/рулон; 'base' — 1 скан = 1 шт (только для штучных позиций).
+// Скотч: 'pack' — упаковка из rollsPerPack рулонов, 'base' — 1 рулон (если в упаковке больше 1).
 function scanPerOptions(config, key) {
-  return unitKind(config, key) === 'pcs' ? ['pack', 'base'] : ['pack'];
+  if (unitKind(config, key) === 'pcs') return ['pack', 'base'];
+  const tape = findTape(config, key);
+  return tape && tape.rollsPerPack > 1 ? ['pack', 'base'] : ['pack'];
 }
 
 function normalizeCells(config, input, seqInput) {
@@ -941,6 +947,11 @@ function cellByCode(config, raw) {
 function scanQty(config, key, count, per = cellOf(config, key).per) {
   const n = Number(count) || 0;
   if (per === 'base' && unitKind(config, key) === 'pcs') return n;
+  const tape = findTape(config, key);
+  if (tape) {
+    const rolls = n * (per === 'base' ? 1 : tape.rollsPerPack || 1);
+    return round(tape.mode === 'month' ? rolls : rolls * tape.lengthM * 100, 4);
+  }
   return round(n * packUnits(config, key), 4);
 }
 
@@ -949,7 +960,10 @@ function scanUnitText(config, key, per = cellOf(config, key).per) {
   if (key === 'label') return `рулон (${config.label.packQty} шт)`;
   if (key === 'stretch') return `рулон (${config.stretch.lengthM} м)`;
   const tape = findTape(config, key);
-  if (tape) return tape.mode === 'month' ? 'рулон' : `рулон (${tape.lengthM} м)`;
+  if (tape) {
+    if (per !== 'base' && tape.rollsPerPack > 1) return `упаковка (${tape.rollsPerPack} рул.)`;
+    return tape.mode === 'month' ? 'рулон' : `рулон (${tape.lengthM} м)`;
+  }
   const bag = findBag(config, key);
   return bag ? `пачка (${bag.packQty} шт)` : '1 шт';
 }
@@ -963,8 +977,10 @@ function cellList(config) {
       code: cell.code,
       per: cell.per,
       perText: scanUnitText(config, key, cell.per),
+      scanUnits: scanQty(config, key, 1, cell.per), // базовых единиц (шт / см / рулонов) в одном скане
       perOptions: scanPerOptions(config, key).map((value) => ({ value, label: scanUnitText(config, key, value) })),
       unit: unitKind(config, key),
+      kind: key === 'label' ? 'label' : key === 'stretch' ? 'stretch' : key.startsWith('bag:') ? 'bag' : 'tape',
       group: key === 'label' ? 'Термоэтикетки' : key === 'stretch' ? 'Стрейч' : key.startsWith('bag:') ? 'Курьерские пакеты' : 'Скотч',
     };
   });
@@ -978,6 +994,8 @@ module.exports = {
   cellList,
   cellOf,
   ean13CheckDigit,
+  findBag,
+  findTape,
   isCellCode,
   scanPerOptions,
   scanQty,

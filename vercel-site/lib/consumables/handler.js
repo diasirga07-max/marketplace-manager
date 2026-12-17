@@ -7,6 +7,8 @@
 //   POST /api/data?module=consumables&op=stock              {item, type:'receipt'|'inventory', qty, unit:'pack'|'base', comment}
 //   POST /api/data?module=consumables&op=scan               {type:'inventory'|'receipt', lines:[{item, count}], comment} — вкладка «Сканер»
 //   POST /api/data?module=consumables&op=cells              {cells:{item:{per:'pack'|'base'}}} — что означает 1 скан ячейки
+//   POST /api/data?module=consumables&op=item               {item, fields:{name, packQty, packPrice, width, height, lengthM, rollsPerPack}} — вкладка «Ячейки»
+//   POST /api/data?module=consumables&op=addItem            {kind:'bag'|'tape', fields} — новая ячейка
 //   GET  /api/data?module=consumables&op=now&force=1        блок «Сейчас» (нужен токен Kaspi)
 //   POST /api/data?module=consumables&op=preview            {items:[{sku,qty}], date} → расшифровка стоимости заказа
 
@@ -82,6 +84,14 @@ async function handler(req, res) {
     if (op === 'scan' && req.method === 'POST') {
       const { state, entries } = await store.stockBatch(body(req));
       return send(res, 200, { ok: true, ...publicState(state), entries });
+    }
+    if (op === 'item' && req.method === 'POST') {
+      const { state, changes } = await store.saveItem(body(req));
+      return send(res, 200, { ok: true, ...publicState(state), priceChanges: changes });
+    }
+    if (op === 'addItem' && req.method === 'POST') {
+      const { state, changes, item } = await store.addItem(body(req));
+      return send(res, 200, { ok: true, ...publicState(state), priceChanges: changes, item });
     }
     if (op === 'cells' && req.method === 'POST') {
       const { state } = await store.saveCells(body(req));

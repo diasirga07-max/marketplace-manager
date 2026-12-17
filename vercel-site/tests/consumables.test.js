@@ -374,3 +374,67 @@ test('API op=scan: «Пересчёт» sets stock to the scanned count, «Пр�
   assert.equal(saved.json.config.cells['tape:tape-clear'].code, '2990000000224');
   store.__test.reset(null);
 });
+
+test('tape packs for the scanner: «1 скан = упаковка (6 рул.)» or 1 roll', () => {
+  const tapes = sampleConfig().tapes.map((t) => (t.id === 'tape-clear' ? { ...t, rollsPerPack: 6 } : t));
+  const config = calc.normalizeConfig({ ...sampleConfig(), tapes, stretch: { ...sampleConfig().stretch, name: 'Стрейч 500 мм' } }).config;
+  assert.equal(calc.scanQty(config, 'tape:tape-clear', 2), 12, '2 packs × 6 rolls');
+  assert.equal(calc.scanQty(config, 'tape:tape-clear', 2, 'base'), 2);
+  assert.equal(calc.scanUnitText(config, 'tape:tape-clear'), 'упаковка (6 рул.)');
+  assert.deepEqual(calc.scanPerOptions(config, 'tape:tape-clear'), ['pack', 'base']);
+  assert.deepEqual(calc.scanPerOptions(config, 'tape:tape-glass'), ['pack'], 'one roll per pack — nothing to choose');
+  assert.equal(calc.itemTitle(config, 'stretch'), 'Стрейч 500 мм');
+  // «см на заказ» tape: a scanned roll is stored in cm.
+  const order = calc.normalizeConfig({ ...sampleConfig(), tapes: [{ id: 'tape-x', name: 'X', mode: 'order', lengthM: 50, rollsPerPack: 4, packPrice: 300 }] }).config;
+  assert.equal(calc.scanQty(order, 'tape:tape-x', 1), 4 * 5000);
+  assert.throws(() => calc.normalizeConfig({ tapes: [{ name: 'X', rollsPerPack: 0 }] }, { strict: true }), /рулонов в упаковке/);
+});
+
+test('API op=item / op=addItem: edit name, pack quantity and price from the «Ячейки» tab', async () => {
+  const api = require('../api/data');
+  const store = require('../lib/consumables/store');
+  store.__test.reset({});
+  const call = (method, query, body) => new Promise((resolve) => {
+    const res = { statusCode: 200, setHeader() {}, end(text) { resolve({ status: this.statusCode, json: JSON.parse(text) }); } };
+    api({ method, query: { module: 'consumables', ...query }, headers: {}, body }, res);
+  });
+  const edited = await call('POST', { op: 'item' }, { item: 'bag:bag-a5', fields: { name: 'Пакет A5 с карманом', packQty: '50', packPrice: '900', width: 22, height: 42 } });
+  assert.equal(edited.status, 200);
+  const bag = edited.json.config.bags.find((b) => b.id === 'bag-a5');
+  assert.deepEqual([bag.name, bag.packQty, bag.packPrice, bag.width, bag.height], ['Пакет A5 с карманом', 50, 900, 22, 42]);
+  assert.equal(edited.json.cells.find((c) => c.key === 'bag:bag-a5').code, '2990000000118', 'code stays after renaming');
+  assert.equal(edited.json.cells.find((c) => c.key === 'bag:bag-a5').perText, 'пачка (50 шт)');
+  assert.ok(edited.json.priceChanges.some((c) => c.item === 'bag:bag-a5' && c.unitPrice === 18), 'unit price 900 / 50 from today');
+
+  const tape = await call('POST', { op: 'item' }, { item: 'tape:tape-clear', fields: { rollsPerPack: 6, name: 'Скотч прозрачный 48 мм' } });
+  assert.equal(tape.json.cells.find((c) => c.key === 'tape:tape-clear').perText, 'упаковка (6 рул.)');
+  const label = await call('POST', { op: 'item' }, { item: 'label', fields: { name: 'Термоэтикетка 58×40', packQty: 1000 } });
+  assert.equal(label.json.config.label.packQty, 1000);
+  const stretch = await call('POST', { op: 'item' }, { item: 'stretch', fields: { name: 'Стрейч 500 мм', lengthM: 200 } });
+  assert.equal(stretch.json.titles.stretch, 'Стрейч 500 мм');
+
+  assert.equal((await call('POST', { op: 'item' }, { item: 'bag:bag-a5', fields: { packQty: 0 } })).status, 400);
+  assert.equal((await call('POST', { op: 'item' }, { item: 'bag:bag-a5', fields: { name: '  ' } })).status, 400);
+  assert.equal((await call('POST', { op: 'item' }, { item: 'bag:nope', fields: { name: 'X' } })).status, 400);
+
+  const added = await call('POST', { op: 'addItem' }, { kind: 'bag', fields: { name: 'Пакет A3', width: 40, height: 50, packQty: 50, packPrice: 2000 } });
+  assert.equal(added.status, 200);
+  const cell = added.json.cells.find((c) => c.key === added.json.item);
+  assert.equal(cell.code, calc.cellCode(101));
+  assert.equal(cell.title, 'Пакет A3 40×50 см');
+  const addedTape = await call('POST', { op: 'addItem' }, { kind: 'tape', fields: { name: 'Скотч «Хрупкое»', rollsPerPack: 6, packPrice: 450 } });
+  assert.equal(addedTape.json.cells.find((c) => c.key === addedTape.json.item).code, calc.cellCode(102));
+  assert.equal((await call('POST', { op: 'addItem' }, { kind: 'stretch' })).status, 400);
+  // Scanning the new bag cell: 3 packs of 50.
+  const scan = await call('POST', { op: 'scan' }, { type: 'inventory', lines: [{ item: added.json.item, count: 3 }] });
+  assert.equal(scan.json.config.stock[added.json.item].qty, 150);
+  store.__test.reset(null);
+});
+
+test('cellList.scanUnits matches what op=scan stores for one scan', () => {
+  const tapes = sampleConfig().tapes.map((t) => (t.id === 'tape-clear' ? { ...t, rollsPerPack: 6 } : t));
+  const config = calc.normalizeConfig({ ...sampleConfig(), tapes }).config;
+  for (const cell of calc.cellList(config)) assert.equal(cell.scanUnits, calc.scanQty(config, cell.key, 1, cell.per), cell.key);
+  assert.equal(calc.cellList(config).find((c) => c.key === 'tape:tape-clear').scanUnits, 6);
+  assert.equal(calc.cellList(config).find((c) => c.key === 'bag:bag-a5').scanUnits, 100);
+});
