@@ -5,6 +5,10 @@
 //   GET  /api/data?module=consumables&op=state              справочник, история цен, журнал
 //   POST /api/data?module=consumables&op=config             {config, priceFrom:{item:'YYYY-MM-DD'}}
 //   POST /api/data?module=consumables&op=stock              {item, type:'receipt'|'inventory', qty, unit:'pack'|'base', comment}
+//   POST /api/data?module=consumables&op=scan               {type:'inventory'|'receipt', lines:[{item, count}], comment} — вкладка «Сканер»
+//   POST /api/data?module=consumables&op=cells              {cells:{item:{per:'pack'|'base'}}} — что означает 1 скан ячейки
+//   POST /api/data?module=consumables&op=item               {item, fields:{name, packQty, packPrice, width, height, lengthM, rollsPerPack}} — вкладка «Ячейки»
+//   POST /api/data?module=consumables&op=addItem            {kind:'bag'|'tape', fields} — новая ячейка
 //   GET  /api/data?module=consumables&op=now&force=1        блок «Сейчас» (нужен токен Kaspi)
 //   POST /api/data?module=consumables&op=preview            {items:[{sku,qty}], date} → расшифровка стоимости заказа
 
@@ -43,6 +47,7 @@ function publicState(state) {
     prices: calc.currentPrices(state.config),
     inForce,
     titles: Object.fromEntries(calc.itemKeys(state.config).map((key) => [key, calc.itemTitle(state.config, key)])),
+    cells: calc.cellList(state.config),
     status: calc.configStatus(state.config, state.history, today),
     version: state.version,
     today,
@@ -75,6 +80,22 @@ async function handler(req, res) {
     if (op === 'stock' && req.method === 'POST') {
       const { state, entry } = await store.stockOperation(body(req));
       return send(res, 200, { ok: true, ...publicState(state), entry });
+    }
+    if (op === 'scan' && req.method === 'POST') {
+      const { state, entries } = await store.stockBatch(body(req));
+      return send(res, 200, { ok: true, ...publicState(state), entries });
+    }
+    if (op === 'item' && req.method === 'POST') {
+      const { state, changes } = await store.saveItem(body(req));
+      return send(res, 200, { ok: true, ...publicState(state), priceChanges: changes });
+    }
+    if (op === 'addItem' && req.method === 'POST') {
+      const { state, changes, item } = await store.addItem(body(req));
+      return send(res, 200, { ok: true, ...publicState(state), priceChanges: changes, item });
+    }
+    if (op === 'cells' && req.method === 'POST') {
+      const { state } = await store.saveCells(body(req));
+      return send(res, 200, { ok: true, ...publicState(state) });
     }
     if (op === 'preview' && req.method === 'POST') {
       const input = body(req);

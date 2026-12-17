@@ -74,6 +74,9 @@ function settings() {
     checkMinutes: positive('KASPI_SESSION_CHECK_MINUTES', 15),
     codeWaitMinutes: positive('KASPI_CODE_WAIT_MINUTES', 3),
     maxLoginsPerHour: positive('KASPI_MAX_LOGINS_PER_HOUR', 3),
+    // Вкладка кабинета, открытая сутками, копит память (на Railway Trial лимит 1 ГБ) и падает.
+    // Раз в столько часов открываем её заново из сохранённой сессии — без повторного входа.
+    contextMaxAgeMs: positive('KASPI_TAB_REFRESH_HOURS', 6) * 3_600_000,
 
     // Почта: код подтверждения из Gmail и письма владельцу.
     gmailUser: env('GMAIL_USER', ''),

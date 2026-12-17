@@ -9,7 +9,7 @@ const API='/api/cards';
 const STANDALONE=Boolean(window.GB_CARDS_STANDALONE);
 const TABS=[['all','Все'],['draft','Черновик'],['review','На проверке Kaspi'],['published','Опубликован'],['error','Ошибка']];
 const ST={draft:['Черновик','muted'],pending:['На проверке Kaspi','warn'],review:['На проверке Kaspi','warn'],published:['Опубликован','ok'],error:['Ошибка','err']};
-const S={settings:null,sel:new Set(),pending:[],working:new Set(),results:[],batch:null,photoMenu:'',designStyle:null,open:false,view:'list',section:'kaspi',flip:{data:null,error:'',loading:false,selected:new Set(),draft:null,draftOrig:'',probe:null,tab:'all',urls:'',batch:null,busy:'',step:'',preview:null,cats:null},tab:'all',page:1,q:'',list:null,loading:false,error:'',id:'',step:1,card:null,orig:'',cats:null,attrs:null,attrsFor:'',busy:'',errors:null,payload:null,overflow:'',menu:''};
+const S={settings:null,sel:new Set(),pending:[],working:new Set(),results:[],batch:null,photoMenu:'',designStyle:null,open:false,view:'list',section:'kaspi',flip:{data:null,error:'',loading:false,selected:new Set(),draft:null,draftOrig:'',probe:null,tab:'all',urls:'',batch:null,busy:'',step:'',preview:null,cats:null},wb:{data:null,error:'',loading:false,draft:null,draftOrig:'',tab:'all',urls:'',batch:null,busy:'',step:'',preview:null,subjQ:'',subjList:null,subjBusy:false},tab:'all',page:1,q:'',list:null,loading:false,error:'',id:'',step:1,card:null,orig:'',cats:null,attrs:null,attrsFor:'',busy:'',errors:null,payload:null,overflow:'',menu:''};
 
 const $=(s,r=document)=>r.querySelector(s);
 const esc=v=>String(v==null?'':v).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -106,6 +106,7 @@ html[data-gb-theme=dark] #gbCards,html[data-gb-theme=dark] #gcBar,html[data-gb-t
 .gc-opts{display:grid;grid-template-columns:minmax(140px,40%) 1fr;gap:4px 12px;font-size:13px}.gc-opts div:nth-child(odd){color:var(--muted)}
 .gc-flip-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px;align-items:start}.gc-flip-stack{display:grid;gap:12px}.gc-flip-row{display:grid;grid-template-columns:24px 54px 1fr auto;gap:10px;align-items:center;padding:9px 0;border-bottom:1px solid var(--line)}.gc-flip-row:last-child{border-bottom:0}.gc-flip-thumb{width:48px;height:60px;border-radius:7px;object-fit:cover;background:var(--soft)}.gc-flip-editor{display:grid;grid-template-columns:minmax(0,1.3fr) minmax(0,.7fr);gap:14px;align-items:start}.gc-flip-fields{display:grid;gap:10px}.gc-flip-char{display:grid;grid-template-columns:minmax(120px,.8fr) 1.2fr auto;gap:6px;margin-bottom:6px}.gc-flip-badge{position:absolute;right:6px;bottom:6px;background:#b54708;color:#fff;font-size:10px;font-weight:800;padding:2px 6px;border-radius:6px}.gc-flip-pre{display:block}.gc-flip-preview{position:sticky;top:72px}.gc-flip-preview img{max-width:100%;max-height:300px;object-fit:contain;border-radius:12px;background:var(--soft)}.gc-flip-pre{font-size:12px;color:var(--muted)}@media(max-width:820px){.gc-flip-grid,.gc-flip-editor{grid-template-columns:1fr}.gc-flip-preview{position:static}}
 
+.gc-wb-char{display:grid;grid-template-columns:minmax(130px,.85fr) 1.15fr;gap:8px;align-items:center;margin-bottom:6px}.gc-wb-char label{font-size:12px;font-weight:700;color:var(--muted);overflow:hidden;text-overflow:ellipsis}.gc-wb-dims{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px}.gc-wb-subj{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px;max-height:220px;overflow:auto}@media(max-width:600px){.gc-wb-char{grid-template-columns:1fr;gap:3px;margin-bottom:8px}.gc-wb-dims{grid-template-columns:repeat(2,minmax(0,1fr))}}
 .gc-list{min-width:680px}
 /* ───── phone (iPhone mini 375 px and up to 600 px) ───── */
 @media(max-width:600px){
@@ -173,6 +174,7 @@ html[data-gb-theme=dark] #gbCards,html[data-gb-theme=dark] #gcBar,html[data-gb-t
   .gc-modal-box .gc-row[style*="flex-end"]>.gc-btn{flex:1 1 auto;justify-content:center;min-height:46px}
   #gcToast{left:10px!important;right:10px!important;bottom:calc(76px + env(safe-area-inset-bottom))!important}
   .gc-attrs,.gc-grid,.gc-pv,.gc-flip-grid{grid-template-columns:1fr!important}
+  .gc-flip-grid,.gc-flip-editor{grid-template-columns:minmax(0,1fr)!important}
   .gc-opts{grid-template-columns:1fr;gap:0 0}.gc-opts div:nth-child(odd){margin-top:6px}
 }
 `;document.head.appendChild(st);
@@ -201,9 +203,9 @@ function render(){renderHead();renderBody();renderBar()}
 function renderHead(){
   const h=$('#gcHead');if(!h)return;
   if(S.view==='list'){
-    const flip=S.section==='flip';
-    h.innerHTML=`<div class="gc-title">${flip?'📚 Kaspi → Flip':'📋 Копирование карточек с МП'}</div>
-      ${flip?`<button class="gc-btn" data-act="flip-reload">↻ Обновить</button><button class="gc-btn green" data-act="flip-manual">＋ Черновик вручную</button>`:`<input class="gc-in gc-search" id="gcSearch" placeholder="Поиск: название, SKU, артикул WB" style="max-width:280px" value="${esc(S.q)}"><div class="gc-tools"><button class="gc-btn" data-act="reload">↻ Обновить</button><button class="gc-btn" data-act="settings" title="Настройки раздела">⚙ Настройки</button><button class="gc-btn" data-act="bulk-desc" title="Переписать описания всех карточек через ИИ">✨ Описания ИИ</button></div><button class="gc-btn green gc-addfab" data-act="add">＋ Добавить карточки</button>`}
+    const flip=S.section==='flip',wbs=S.section==='wb';
+    h.innerHTML=`<div class="gc-title">${flip?'📚 Kaspi → Flip':wbs?'🛍 Kaspi → WB':'📋 Копирование карточек с МП'}</div>
+      ${flip?`<button class="gc-btn" data-act="flip-reload">↻ Обновить</button><button class="gc-btn green" data-act="flip-manual">＋ Черновик вручную</button>`:wbs?`<button class="gc-btn" data-act="kwb-reload">↻ Обновить</button><button class="gc-btn green" data-act="kwb-manual">＋ Черновик вручную</button>`:`<input class="gc-in gc-search" id="gcSearch" placeholder="Поиск: название, SKU, артикул WB" style="max-width:280px" value="${esc(S.q)}"><div class="gc-tools"><button class="gc-btn" data-act="reload">↻ Обновить</button><button class="gc-btn" data-act="settings" title="Настройки раздела">⚙ Настройки</button><button class="gc-btn" data-act="bulk-desc" title="Переписать описания всех карточек через ИИ">✨ Описания ИИ</button></div><button class="gc-btn green gc-addfab" data-act="add">＋ Добавить карточки</button>`}
       ${STANDALONE?'':'<button class="gc-btn" data-act="close">✕ Закрыть</button>'}`;
   }else{
     const c=S.card||{};
@@ -220,7 +222,7 @@ function pill(s){const x=ST[s]||[s,'muted'];return `<span class="gc-pill ${x[1]}
 
 function renderBody(){
   const b=$('#gcBody');if(!b)return;
-  if(S.view==='list'){b.innerHTML=S.section==='flip'?flipHtml():listHtml();if(S.section==='flip'&&S.flip.draft)bindFlipDnD()}
+  if(S.view==='list'){b.innerHTML=S.section==='flip'?flipHtml():S.section==='wb'?wbHtml():listHtml();if(S.section==='flip'&&S.flip.draft)bindFlipDnD();if(S.section==='wb'&&S.wb.draft)bindWbDnD()}
   else if(!S.card)b.innerHTML=`<div class="gc-card gc-empty">${S.error?esc(S.error):'<span class="gc-spin"></span> Загрузка карточки…'}</div>`;
   else b.innerHTML=S.step===1?step1Html():S.step===2?step2Html():step3Html();
 }
@@ -228,6 +230,7 @@ function renderBody(){
 function renderBar(){
   const bar=$('#gcBar');if(!bar)return;
   if(S.open&&S.view==='list'&&S.section==='flip'&&S.flip.draft){bar.style.display='flex';bar.innerHTML=flipBar();return}
+  if(S.open&&S.view==='list'&&S.section==='wb'&&S.wb.draft){bar.style.display='flex';bar.innerHTML=wbBar();return}
   if(!S.open||S.view!=='card'||!S.card){bar.style.display='none';return}
   bar.style.display='flex';
   const ready=canNext();
@@ -269,32 +272,33 @@ const FST={draft:['Черновик','muted'],sent:['Отправлено на F
 const FTABS=[['all','Все'],['draft','Черновик'],['sent','Отправлено'],['moderation','На модерации'],['published','Опубликован'],['error','Ошибка']];
 const CAT_BY={learned:'из вашего прошлого выбора для этой категории Kaspi',similar:'похожая на ваш прошлый выбор — проверьте',ai:'подобрано AI среди ваших прошлых категорий — проверьте',manual:'выбрано вручную'};
 function flipPill(s){const x=FST[s]||[s,'muted'];return `<span class="gc-pill ${x[1]}">${esc(x[0])}</span>`}
-function flipSectionTabs(){return `<div class="gc-tabs"><button class="gc-tab ${S.section==='kaspi'?'on':''}" data-act="flip-section" data-section="kaspi">WB → Kaspi</button><button class="gc-tab ${S.section==='flip'?'on':''}" data-act="flip-section" data-section="flip">Kaspi → Flip</button></div>`}
+function flipSectionTabs(){return `<div class="gc-tabs"><button class="gc-tab ${S.section==='kaspi'?'on':''}" data-act="flip-section" data-section="kaspi">WB → Kaspi</button><button class="gc-tab ${S.section==='flip'?'on':''}" data-act="flip-section" data-section="flip">Kaspi → Flip</button><button class="gc-tab ${S.section==='wb'?'on':''}" data-act="flip-section" data-section="wb">Kaspi → WB</button></div>`}
 const isBlobUrl=u=>/^https:\/\/[^/]+\.blob\.vercel-storage\.com\//i.test(String(u||''));
 
 // Закладка «→ Flip»: запускается на странице товара kaspi.kz в браузере пользователя (Kaspi не отвечает серверам).
 // Берёт BACKEND.components.item и JSON-LD, открывает /cards?flip-import=1 и передаёт данные через postMessage
 // (только на origin сайта). Ключей и кода доступа не содержит.
-function flipBookmarklet(){
-  const site=location.origin;
+function flipBookmarklet(kind='flip'){
+  const site=location.origin,label=kind==='wb'?'→ WB':'→ Flip',win=kind==='wb'?'gbWbImport':'gbFlipImport';
   const src=`(function(){var S=${JSON.stringify(site)};
-if(!/(^|\\.)kaspi\\.kz$/.test(location.hostname)||!/\\/shop\\/p\\//.test(location.pathname)){alert('Откройте страницу товара на kaspi.kz и нажмите «→ Flip» ещё раз');return}
+if(!/(^|\\.)kaspi\\.kz$/.test(location.hostname)||!/\\/shop\\/p\\//.test(location.pathname)){alert('Откройте страницу товара на kaspi.kz и нажмите «${label}» ещё раз');return}
 var B=typeof BACKEND!='undefined'?BACKEND:window.BACKEND,it=B&&B.components&&B.components.item,E='</scr'+'ipt>',h='<title>'+document.title.replace(/</g,'')+'</title>';
 document.querySelectorAll('script[type="application/ld+json"]').forEach(function(s){h+='<script type="application/ld+json">'+s.textContent.replace(/<\\/script/gi,'<\\\\/script')+E});
 if(it)h+='<script>BACKEND.components.item = '+JSON.stringify(it).replace(/<\\/script/gi,'<\\\\/script')+';'+E;
 else document.querySelectorAll('script:not([src])').forEach(function(s){if(s.textContent.indexOf('BACKEND.components.item')>=0)h+='<script>'+s.textContent+E});
 if(h.indexOf('BACKEND.components.item')<0&&h.indexOf('ld+json')<0){alert('На этой странице нет данных товара Kaspi — обновите страницу и попробуйте ещё раз');return}
-var w=window.open(S+'/cards?flip-import=1','gbFlipImport');if(!w){alert('Браузер заблокировал окно — разрешите всплывающие окна для kaspi.kz');return}
-var m={type:'gb-flip-import',url:location.href.split('#')[0],html:h},n=0,t=setInterval(function(){try{w.postMessage(m,S)}catch(e){}if(++n>120)clearInterval(t)},500);
-window.addEventListener('message',function(e){if(e.origin===S&&e.data==='gb-flip-received')clearInterval(t)});})();`;
+var w=window.open(S+'/cards?${kind}-import=1','${win}');if(!w){alert('Браузер заблокировал окно — разрешите всплывающие окна для kaspi.kz');return}
+var m={type:'gb-${kind}-import',url:location.href.split('#')[0],html:h},n=0,t=setInterval(function(){try{w.postMessage(m,S)}catch(e){}if(++n>120)clearInterval(t)},500);
+window.addEventListener('message',function(e){if(e.origin===S&&e.data==='gb-${kind}-received')clearInterval(t)});})();`;
   return 'javascript:'+encodeURIComponent(src.replace(/\n/g,''));
 }
 
-function bookmarkletHtml(){
-  return `<div class="gc-card"><div class="gc-row"><b style="margin-right:auto">Закладка «→ Flip» — копирование с Kaspi из браузера</b></div>
+function bookmarkletHtml(kind='flip'){
+  const wb=kind==='wb',name=wb?'🛍 → WB':'📚 → Flip',label=wb?'→ WB':'→ Flip';
+  return `<div class="gc-card"><div class="gc-row"><b style="margin-right:auto">Закладка «${label}» — копирование с Kaspi из браузера</b></div>
     <div class="gc-flip-pre" style="margin:6px 0 10px">Kaspi не отвечает серверам, а вашему браузеру отвечает. Закладка берёт данные прямо с открытой страницы товара: название, описание, бренд, категорию, все характеристики и фото в максимальном размере.</div>
-    <div class="gc-row" style="justify-content:flex-start;flex-wrap:nowrap"><a class="gc-btn green" href="${esc(flipBookmarklet())}" data-act="flip-bm" title="Перетащите на панель закладок" draggable="true">📚 → Flip</a><span class="gc-flip-pre">← перетащите эту кнопку на панель закладок (Ctrl/⌘ + Shift + B — показать панель)</span></div>
-    <ol class="gc-flip-pre" style="margin:10px 0 0 18px;padding:0;line-height:1.6"><li>Откройте товар на kaspi.kz.</li><li>Нажмите закладку «📚 → Flip».</li><li>Откроется эта вкладка с готовым черновиком Flip.</li></ol></div>`;
+    <div class="gc-row" style="justify-content:flex-start;flex-wrap:nowrap"><a class="gc-btn green" href="${esc(flipBookmarklet(kind))}" data-act="${wb?'kwb-bm':'flip-bm'}" title="Перетащите на панель закладок" draggable="true">${name}</a><span class="gc-flip-pre">← перетащите эту кнопку на панель закладок (Ctrl/⌘ + Shift + B — показать панель)</span></div>
+    <ol class="gc-flip-pre" style="margin:10px 0 0 18px;padding:0;line-height:1.6"><li>Откройте товар на kaspi.kz.</li><li>Нажмите закладку «${name}».</li><li>Откроется эта вкладка с готовым черновиком ${wb?'WB':'Flip'}.</li></ol></div>`;
 }
 
 // /cards?flip-import=1: ждём данные от закладки (postMessage с kaspi.kz) и создаём черновик.
@@ -480,9 +484,10 @@ async function flipFromKaspi(){
   if(ok.length===1&&F.batch.length===1){F.batch=null;openFlipDraft(ok[0].id)}else renderBody();
 }
 
-function flipManualModal(url='',error=''){
+function flipManualModal(url='',error='',kind='flip'){
+  const wbm=kind==='wb';
   const m=document.createElement('div');m.className='gc-modal';m.innerHTML=`<div class="gc-modal-box">
-    <div class="gc-row"><b style="font-size:18px;margin-right:auto">Черновик Flip вручную</b><button class="gc-btn sm" data-close>✕</button></div>
+    <div class="gc-row"><b style="font-size:18px;margin-right:auto">Черновик ${wbm?'WB':'Flip'} вручную</b><button class="gc-btn sm" data-close>✕</button></div>
     ${error?`<div class="gc-note err">${esc(error)}</div>`:'<div class="gc-note info">Скопируйте данные со страницы товара Kaspi. Артикул и цена подставятся из «Прайс KASPI», если найдутся.</div>'}
     <div class="gc-f"><label>Ссылка или код Kaspi</label><input class="gc-in" id="gmfUrl" value="${esc(url)}"></div>
     <div class="gc-f"><label>Название *</label><input class="gc-in" id="gmfTitle"></div>
@@ -497,9 +502,9 @@ function flipManualModal(url='',error=''){
   $('#gmfGo',m).onclick=async()=>{
     const btn=$('#gmfGo',m);btn.disabled=true;btn.innerHTML='<span class="gc-spin"></span> Создаём…';
     const v=id=>$(id,m).value;const code=v('#gmfIsbn').replace(/\D/g,'');
-    try{const r=await api('flip-manual',{label:'Черновик вручную',timeout:45000,body:{sourceUrl:v('#gmfUrl').trim(),title:v('#gmfTitle'),brand:v('#gmfBrand'),kaspiCategory:v('#gmfCat'),article:v('#gmfArticle'),
+    try{const r=await api(wbm?'kwb-manual':'flip-manual',{label:'Черновик вручную',timeout:45000,body:{sourceUrl:v('#gmfUrl').trim(),title:v('#gmfTitle'),brand:v('#gmfBrand'),kaspiCategory:v('#gmfCat'),article:v('#gmfArticle'),
       isbn:/^97[89]/.test(code)?v('#gmfIsbn').trim():'',barcode:/^97[89]/.test(code)?'':v('#gmfIsbn').trim(),description:v('#gmfDesc'),characteristics:v('#gmfChars'),images:v('#gmfImgs').split('\n').map(s=>s.trim()).filter(Boolean)}});
-      m.remove();await loadFlipData();openFlipDraft(r.draft.id)}
+      m.remove();if(wbm){await loadWbData();openWbDraft(r.draft.id)}else{await loadFlipData();openFlipDraft(r.draft.id)}}
     catch(e){btn.disabled=false;btn.textContent='Создать черновик';$('#gmfMsg',m).innerHTML=`<div class="gc-note err">${esc(e.message)}</div>`}
   };
   m.addEventListener('click',e=>{if(e.target===m||e.target.closest('[data-close]'))m.remove()});
@@ -529,7 +534,7 @@ function bindFlipDnD(){
 async function flipClick(act,t,e){
   const F=S.flip,id=t.dataset.id;
   switch(act){
-    case 'flip-section':if(S.section==='flip'&&F.draft&&flipDirty()&&!confirm('Есть несохранённые изменения. Выйти без сохранения?'))return true;S.section=t.dataset.section==='flip'?'flip':'kaspi';setFlipDraft(null);F.preview=null;render();loadList();return true;
+    case 'flip-section':{const unsaved=(S.section==='flip'&&F.draft&&flipDirty())||(S.section==='wb'&&S.wb.draft&&wbDirty());if(unsaved&&!confirm('Есть несохранённые изменения. Выйти без сохранения?'))return true;const sec=t.dataset.section;S.section=sec==='flip'||sec==='wb'?sec:'kaspi';setFlipDraft(null);F.preview=null;setWbDraft(null);S.wb.preview=null;S.wb.subjList=null;render();loadList();return true}
     case 'flip-reload':F.data=null;renderBody();loadFlipData();return true;
     case 'flip-tab':F.tab=t.dataset.tab;renderBody();return true;
     case 'flip-from-kaspi':flipFromKaspi();return true;
@@ -573,9 +578,312 @@ function flipChange(t){
 }
 
 
+// ---------- Kaspi → WB ----------
+// Черновики Wildberries из товаров Kaspi: сервер — lib/cards/kaspi-wb-service.js (ops kwb-*), API WB — lib/cards/wb-content.js.
+// Шаги после ссылки: kwb-from-kaspi (данные Kaspi + артикул и цена) → kwb-auto-subject (предмет WB) → kwb-autofill (AI-характеристики).
+const WST={draft:['Черновик','muted'],sent:['Отправлено на WB','warn'],created:['Создана на WB','ok'],error:['Ошибка','err']};
+const WTABS=[['all','Все'],['draft','Черновик'],['sent','Отправлено'],['created','Создана на WB'],['error','Ошибка']];
+const SUBJ_BY={learned:'из вашего прошлого выбора для этой категории Kaspi',search:'совпадает с категорией Kaspi',ai:'подобран AI — проверьте',similar:'похож по названию — проверьте',manual:'выбран вручную'};
+const WB_TITLE_MAX=60;
+const WB_DIMS=[['length','Длина, см'],['width','Ширина, см'],['height','Высота, см'],['weightBrutto','Вес, кг']];
+const CUR_SIGN={KZT:'₸',RUB:'₽'};
+function wbPill(s){const x=WST[s]||[s,'muted'];return `<span class="gc-pill ${x[1]}">${esc(x[0])}</span>`}
+const wbLocked=d=>Boolean(d)&&(d.status==='sent'||d.status==='created');
+const wbUrl=nm=>`https://www.wildberries.ru/catalog/${encodeURIComponent(nm)}/detail.aspx`;
+const filledN=list=>(list||[]).filter(c=>String(c.value||'').trim()).length;
+function wbMoney(n,cur){if(n==null||n==='')return '—';return Number(n).toLocaleString('ru-RU')+' '+(CUR_SIGN[cur]||cur||'')}
+
+async function loadWbData(){
+  const W=S.wb;W.loading=true;W.error='';
+  try{W.data=await api('kwb-data',{timeout:30000,label:'Черновики WB'})}catch(e){W.error=e.message}
+  finally{W.loading=false;if(S.view==='list'&&S.section==='wb'&&!W.draft)renderBody()}
+}
+
+// /cards?wb-import=1: данные от закладки «→ WB» (postMessage с kaspi.kz) → черновик → предмет и характеристики.
+function wbImportListen(){
+  const q=new URLSearchParams(location.search);if(q.get('wb-import')!=='1')return false;
+  q.delete('wb-import');try{history.replaceState(history.state,'','/cards'+(q.toString()?'?'+q:''))}catch{}
+  S.section='wb';
+  let done=false;
+  const stop=setTimeout(()=>{if(!done){notice('Данные с Kaspi не пришли — нажмите закладку «→ WB» на странице товара ещё раз','warn');renderBody()}},60000);
+  window.addEventListener('message',async e=>{
+    if(!/^https:\/\/([a-z0-9-]+\.)*kaspi\.kz$/i.test(e.origin)||!e.data||e.data.type!=='gb-wb-import')return;
+    try{e.source&&e.source.postMessage('gb-wb-received',e.origin)}catch{}
+    if(done)return;done=true;clearTimeout(stop);
+    const url=String(e.data.url||''),html=String(e.data.html||''),x={url,state:'run',msg:'Данные со страницы Kaspi получены — создаём черновик…'};
+    S.wb.batch=[x];renderBody();
+    try{
+      const r=await api('kwb-from-kaspi',{body:{url,html},timeout:45000,label:'Черновик из Kaspi'});
+      if(!r.existing)await wbAutoSteps(r.draft.id,m=>{x.msg=m;renderBody()});
+      S.wb.batch=null;await loadWbData();
+      notice(r.existing?'Черновик для этого товара уже был — открыт он':'Черновик WB создан из страницы Kaspi','ok');openWbDraft(r.draft.id);
+    }catch(err){S.wb.batch=[{url,state:'err',msg:err.message,manual:true}];renderBody()}
+  });
+  return true;
+}
+
+// Шаги 2–3 после создания черновика. Ошибка шага не удаляет черновик — предмет и характеристики можно выбрать в нём.
+async function wbAutoSteps(id,progress){
+  const D=S.wb.data;if(D&&D.wbApi&&D.wbApi.configured===false)return 'Черновик создан. Токен WB не задан — предмет и характеристики выберите позже';
+  try{
+    progress('WB: подбираем предмет…');
+    const r=await api('kwb-auto-subject',{body:{id},timeout:45000,label:'Предмет WB'});
+    if(!r.picked)return 'Черновик создан. Предмет WB не подобран — выберите его в черновике';
+    progress(`Предмет: ${r.draft.subjectName}. Заполняем характеристики…`);
+    const f=await api('kwb-autofill',{body:{id},timeout:45000,label:'Характеристики WB'});
+    return `Предмет: ${f.draft.subjectName} · характеристик заполнено ${filledN(f.draft.chars)} из ${f.draft.chars.length}${f.aiError?' (без AI)':''}`;
+  }catch(e){return `Черновик создан, но: ${e.message}`}
+}
+
+function wbHtml(){
+  const W=S.wb;
+  if(W.draft)return flipSectionTabs()+wbDraftHtml(W.draft);
+  const D=W.data||{},drafts=D.drafts||[],counts=D.counts||{},st=D.settings||{markupPercent:0,copyright:false,currency:'',rate:null,dims:{}},dims=st.dims||{};
+  const relayOk=D.relay==='настроен',tokenOk=!D.wbApi||D.wbApi.configured!==false;
+  const shown=W.tab==='all'?drafts:drafts.filter(d=>d.status===W.tab);
+  const rows=shown.map(d=>`<div class="gc-flip-row" style="grid-template-columns:54px 1fr auto"><img class="gc-flip-thumb" src="${esc(d.preview||'')}" alt="" loading="lazy"><span><a class="gc-link" href="#" data-act="kwb-edit" data-id="${esc(d.id)}"><b>${esc(d.title||'Без названия')}</b></a><span class="gc-flip-pre">${esc(d.article||'артикул не указан')} · ${esc(money(d.price))}${d.subjectName?' · '+esc(d.subjectName):' · предмет не выбран'}${d.nmId?` · <a class="gc-link" href="${esc(wbUrl(d.nmId))}" target="_blank" rel="noopener">WB ${esc(d.nmId)} ↗</a>`:''}${d.photos===false?' · фото ещё не загружены':''}</span>${d.status==='error'&&d.error?`<span class="gc-flip-pre" style="color:var(--red)">${esc(d.error.slice(0,180))}</span>`:''}</span><span style="display:grid;gap:4px;justify-items:end">${wbPill(d.status)}<button class="gc-btn sm" data-act="kwb-edit" data-id="${esc(d.id)}">Открыть</button></span></div>`).join('');
+  const tabs=`<div class="gc-tabs" style="margin:8px 0">${WTABS.map(([k,t])=>`<button class="gc-tab ${W.tab===k?'on':''}" data-act="kwb-tab" data-tab="${k}">${t}<small>${counts[k]!=null?counts[k]:''}</small></button>`).join('')}</div>`;
+  const run=W.batch?`<div class="gc-card" style="padding:10px 12px;display:grid;gap:6px;margin-top:10px">${W.batch.map(x=>`<div style="display:flex;gap:8px;font-size:13px"><span style="width:18px">${x.state==='ok'?'✅':x.state==='err'?'❌':x.state==='run'?'<span class="gc-spin"></span>':'⏳'}</span><div><b>${esc(x.url)}</b>${x.msg?`<div style="color:${x.state==='err'?'var(--red)':'var(--muted)'}">${esc(x.msg)}</div>`:''}${x.state==='err'&&x.manual?`<div style="color:var(--muted);margin-top:4px">Откройте этот товар на Kaspi и нажмите закладку «🛍 → WB» — она возьмёт данные из вашего браузера.</div><button class="gc-btn sm" style="margin-top:4px" data-act="kwb-manual" data-url="${esc(x.url)}">Заполнить вручную</button>`:''}${x.id?` <button class="gc-btn sm" data-act="kwb-edit" data-id="${esc(x.id)}">Открыть</button>`:''}</div></div>`).join('')}</div>`:'';
+  const cur=st.currency||'';
+  const curOpts=[['','— выберите —'],['KZT','₸ тенге (KZT)'],['RUB','₽ рубли (RUB)']];if(cur&&!curOpts.some(o=>o[0]===cur))curOpts.push([cur,cur]);
+  return flipSectionTabs()+`${tokenOk?'':`<div class="gc-card gc-note warn"><b>Токен WB не задан.</b> Создайте токен в кабинете продавца WB — <a class="gc-link" href="https://seller.wildberries.ru/supplier-settings/access-to-api" target="_blank" rel="noopener"><b>«Доступ к API» ↗</b></a> (создаёт владелец кабинета) — с категорией «Контент» и, по желанию, «Цены и скидки», чтобы валюта определялась сама. Добавьте его в Vercel → Settings → Environment Variables как <b>WB_CONTENT_TOKEN</b> и сделайте Redeploy. Без токена черновики создаются, но предмет, характеристики и отправка на WB недоступны.</div>`}
+    ${W.error?`<div class="gc-card gc-note err">${esc(W.error)} <button class="gc-btn sm" data-act="kwb-reload">Повторить</button></div>`:''}
+    <div class="gc-flip-grid">
+      <div class="gc-flip-stack">
+        ${bookmarkletHtml('wb')}
+        <div class="gc-card"><b>Ссылки или коды товаров Kaspi</b>
+          <div class="gc-f" style="margin-top:8px"><textarea class="gc-ta" id="gwUrls" style="min-height:90px" placeholder="https://kaspi.kz/shop/p/…-123456789/  — до 10, по одной в строке">${esc(W.urls)}</textarea>
+          <div class="hint">Артикул и цена — из «Прайс KASPI» (колонка N + наценка WB). Предмет WB и характеристики подбираются сами — проверьте их в черновике. Kaspi часто не отвечает серверам — тогда используйте закладку «→ WB».</div></div>
+          ${relayOk?'':`<div class="gc-note warn" style="margin-top:8px">Ретранслятор Kaspi: ${esc(D.relay||'—')}. Без него Kaspi не отвечает серверу — используйте закладку «→ WB» или «Заполнить вручную».</div>`}
+          <div class="gc-row" style="justify-content:flex-end;margin-top:8px"><button class="gc-btn" data-act="kwb-manual">Заполнить вручную</button><button class="gc-btn green" data-act="kwb-from-kaspi" ${W.busy==='kaspi'?'disabled':''}>${W.busy==='kaspi'?'<span class="gc-spin"></span> Копируем…':'Скопировать с Kaspi'}</button></div>${run}</div>
+      </div>
+      <div class="gc-flip-stack">
+        <div class="gc-card"><div class="gc-row"><b style="margin-right:auto">Черновики WB</b><button class="gc-btn sm" data-act="kwb-reload">↻</button></div>${tabs}${W.loading&&!W.data?'<div class="gc-empty"><span class="gc-spin"></span></div>':rows||'<div class="gc-empty">Черновиков пока нет.</div>'}</div>
+        <div class="gc-card"><b>Настройки WB</b>
+          <div class="gc-attrs" style="margin-top:10px"><div class="gc-f"><label>Наценка WB, %</label><input class="gc-in" type="number" min="0" max="500" step="1" id="gwMarkup" value="${esc(st.markupPercent||0)}"><div class="hint">Цена = «Прайс KASPI» (N) + наценка, вверх до 10 ₸. Для новых черновиков и кнопки «Цена из прайса».</div></div>
+            <div class="gc-f"><label>Валюта цен в кабинете WB *</label><select class="gc-in" id="gwCurrency">${curOpts.map(([v,t])=>`<option value="${esc(v)}" ${v===cur?'selected':''}>${esc(t)}</option>`).join('')}</select><button class="gc-btn sm" data-act="kwb-currency" style="justify-self:start" ${tokenOk?'':'disabled'}>Определить по кабинету WB</button></div></div>
+          <div class="gc-f" id="gwRateBox" style="margin-top:8px;display:${cur&&cur!=='KZT'?'grid':'none'}"><label id="gwRateL">Курс: ₸ за 1 ${esc(cur||'RUB')}</label><input class="gc-in" id="gwRate" inputmode="decimal" value="${esc(st.rate||'')}" placeholder="например 6.2"><div class="hint">Цена на WB = цена в ₸ ÷ курс, вверх до целого.</div></div>
+          <div class="gc-f" style="margin-top:8px"><label>Габариты и вес с упаковкой по умолчанию</label><div class="gc-wb-dims">${WB_DIMS.map(([k,l])=>`<input class="gc-in" id="gwDim-${k}" inputmode="decimal" placeholder="${esc(l)}" title="${esc(l)}" value="${esc(dims[k]==null?'':dims[k])}">`).join('')}</div><div class="hint">Подставляются в новые черновики, если на Kaspi нет габаритов. WB сверяет габариты на складе — указывайте реальные.</div></div>
+          <label class="gc-row" style="justify-content:flex-start;margin-top:8px"><input type="checkbox" id="gwCopyright" ${st.copyright?'checked':''}> Лист «Авторское право» последним фото (для WB)</label>
+          <button class="gc-btn" style="margin-top:10px" data-act="kwb-save-settings">Сохранить настройки</button></div>
+      </div>
+    </div>`;
+}
+
+function wbDraftHtml(d){
+  const W=S.wb,lock=wbLocked(d),dis=lock?'disabled':'',b=W.busy;
+  const st=(W.data&&W.data.settings)||{},cur=st.currency||'';
+  const notes=Object.entries(d.notes||{}).filter(([k,v])=>v&&!(k==='wait'&&d.status!=='sent')).map(([,v])=>v);
+  const kc=d.kaspiCategory||{},kpath=[...(kc.path||[]).filter(x=>x!==kc.title),kc.title].filter(Boolean).join(' / ');
+  const src=d.kaspiCode?`Kaspi <a class="gc-link" href="${esc(d.sourceUrl||('https://kaspi.kz/shop/p/-'+d.kaspiCode+'/'))}" target="_blank" rel="noopener">${esc(d.kaspiCode)} ↗</a>`:'введено вручную';
+  const req=d.chars.filter(c=>c.required),opt=d.chars.filter(c=>!c.required);
+  const charRow=c=>{const v=String(c.value||'');return `<div class="gc-wb-char"><label title="${esc(c.name)}">${esc(c.name)}${c.required?' *':''}${c.unit?` <span style="font-weight:500">(${esc(c.unit)})</span>`:''}</label><input class="gc-in${c.required&&!v.trim()?' gc-miss':''}" data-kwb-char="${esc(c.id)}" value="${esc(v)}" ${c.type==='number'?'inputmode="decimal" placeholder="число"':c.maxCount>1?`placeholder="до ${esc(c.maxCount)} значений через ;"`:''} ${dis}></div>`};
+  const charsHtml=!d.subjectId?'<div class="gc-flip-pre">Сначала выберите предмет WB — характеристики зависят от него.</div>':!d.chars.length?'<div class="gc-flip-pre">У предмета нет характеристик для заполнения.</div>':`${req.map(charRow).join('')}${opt.length?`<details ${req.length?'':'open'} style="margin-top:6px"><summary style="cursor:pointer;font-weight:700;font-size:13px">Необязательные (заполнено ${filledN(opt)} из ${opt.length})</summary><div style="margin-top:8px">${opt.map(charRow).join('')}</div></details>`:''}`;
+  const subjList=W.subjList?(W.subjList.length?`<div class="gc-wb-subj">${W.subjList.map(s=>`<button class="gc-btn sm" data-act="kwb-subj-pick" data-sid="${esc(s.id)}" data-name="${esc(s.name)}" data-parent="${esc(s.parentName)}" ${b?'disabled':''}><span style="color:var(--muted);font-weight:500">${esc(s.parentName)} /</span> ${esc(s.name)}</button>`).join('')}</div>`:'<div class="gc-flip-pre" style="margin-top:6px">Ничего не найдено — попробуйте другое слово (например «литература», «книги»).</div>'):'';
+  const sheet=d.copyright&&((S.settings&&S.settings.copyrightImage)||'/cards-copyright.jpg?v=2');
+  const tiles=(d.images||[]).map((u,i)=>`<div class="gc-ph" draggable="${lock?'false':'true'}" data-widx="${i}"><img src="${esc(u)}" alt="" loading="lazy"><span class="n">${i+1}</span>${i===0?'<span class="cover" style="top:auto;bottom:6px">ОБЛОЖКА</span>':''}${lock?'':`<button class="x" data-act="kwb-photo-rm" data-idx="${i}" title="Удалить">×</button>`}${isBlobUrl(u)?'':'<span class="gc-flip-badge" title="Перед предпросмотром фото скачается, станет JPG (не меньше 700×900) и загрузится в Vercel Blob">не в Blob</span>'}</div>`).join('');
+  const sheetTile=sheet?`<div class="gc-ph lock" title="Лист «Авторское право» — последнее фото"><img src="${esc(sheet)}" alt=""><span class="lockbadge">🔒 Авторское право</span></div>`:'';
+  const pv=W.preview;
+  const pvPrice=pv&&pv.price?(pv.price.wb?(pv.price.currency==='KZT'?wbMoney(pv.price.wb,'KZT'):`${wbMoney(pv.price.wb,pv.price.currency)} (${money(pv.price.kzt)})`):'—'):'—';
+  const pvCard=pv&&pv.payload&&pv.payload[0]&&pv.payload[0].variants[0];
+  const pvHtml=pv?`<div class="gc-card" id="gwPreview"><div class="gc-h">Предпросмотр для WB</div>
+    ${pv.errors.length?`<div class="gc-note err"><b>Нужно исправить:</b><ul style="margin:6px 0 0 18px;padding:0">${pv.errors.map(e=>`<li>${esc(e.message)}</li>`).join('')}</ul></div>`:'<div class="gc-note ok">Карточка готова к отправке на WB.</div>'}
+    ${pv.warnings.length?`<div class="gc-note warn" style="margin-top:6px"><ul style="margin:0 0 0 18px;padding:0">${pv.warnings.map(e=>`<li>${esc(e.message)}</li>`).join('')}</ul></div>`:''}
+    ${pvCard?`<div class="gc-pv" style="margin-top:10px"><div>${pv.photos[0]?`<img class="gc-pv-cover" src="${esc(pv.photos[0])}" alt="">`:'<div class="gc-pv-cover"></div>'}<div class="gc-pv-th">${pv.photos.slice(1).map(u=>`<img src="${esc(u)}" alt="" loading="lazy">`).join('')}</div><div class="gc-flip-pre" style="margin-top:6px">${pv.photos.length} фото — загрузятся на WB после создания карточки</div></div>
+      <div><div class="gc-flip-pre">${esc(d.parentName?d.parentName+' / ':'')}${esc(d.subjectName||'Предмет WB')} · ${esc(pvCard.vendorCode||'')}</div><h2 style="margin:6px 0 4px;font-size:22px;line-height:1.25">${esc(pvCard.title)}</h2><div style="color:var(--muted);margin-bottom:10px">${esc(pvCard.brand||'')}</div><div style="font-size:26px;font-weight:900;margin-bottom:10px">${esc(pvPrice)}</div>
+        <div class="gc-opts">${d.chars.filter(c=>String(c.value||'').trim()).map(c=>`<div>${esc(c.name)}</div><div>${esc(c.value)}</div>`).join('')}<div>Габариты</div><div>${esc(pvCard.dimensions.length)}×${esc(pvCard.dimensions.width)}×${esc(pvCard.dimensions.height)} см, ${esc(pvCard.dimensions.weightBrutto)} кг</div><div>Баркод</div><div>${esc((pvCard.sizes[0].skus||[])[0]||'WB создаст')}</div></div>
+        <div class="gc-desc" style="margin-top:10px;max-height:240px;overflow:auto;font-size:13px">${esc(pvCard.description)}</div></div></div>`:''}
+    <details style="margin-top:10px"><summary style="cursor:pointer;font-weight:800">Данные для WB (JSON, POST /content/v2/cards/upload)</summary><pre class="gc-json" style="margin-top:8px">${esc(JSON.stringify(pv.payload,null,2))}</pre></details>
+    ${lock?'':`<div class="gc-row" style="margin-top:10px"><button class="gc-btn green" data-act="kwb-submit" ${pv.ready&&!b?'':'disabled'}>${b==='submit'?'<span class="gc-spin"></span>':'🚀'} Отправить на WB</button><span class="gc-flip-pre" style="flex:1">${pv.ready?'Создаст новую карточку в вашем кабинете WB. Существующие карточки не меняются.':'Исправьте ошибки выше и нажмите «Предпросмотр» снова.'}</span></div>`}</div>`:'';
+  const statusHtml=d.status==='sent'?`<div class="gc-note warn"><b>Отправлено на WB</b> ${esc(fmt(d.submittedAt))}. WB создаёт карточку до 30 минут — статус проверяется автоматически каждые 15 минут. <button class="gc-btn sm" data-act="kwb-check" ${b?'disabled':''}>${b==='check'?'<span class="gc-spin"></span>':'↻'} Проверить статус</button></div>`
+    :d.status==='created'?`<div class="gc-note ok"><b>Карточка создана на WB</b> · артикул WB <a class="gc-link" href="${esc(wbUrl(d.nmId))}" target="_blank" rel="noopener"><b>${esc(d.nmId)} ↗</b></a> · ${d.photosAt?'фото загружены':'фото ещё не загружены'}. Остатки и цены дальше — в кабинете WB.${d.photosAt?'':` <button class="gc-btn sm" data-act="kwb-check" ${b?'disabled':''}>${b==='check'?'<span class="gc-spin"></span>':'↻'} Загрузить фото</button>`}</div>`
+    :d.status==='error'&&d.error?`<div class="gc-note err"><b>WB не создал карточку:</b> ${esc(d.error)}<div style="margin-top:4px">Исправьте поля, сохраните и отправьте снова.</div></div>`:'';
+  const priceHint=`${d.basePrice?`«Прайс KASPI» (N): ${esc(money(d.basePrice))}, наценка ${esc(d.markupPercent||0)} %`:'Цена в «Прайс KASPI» не найдена'}${d.priceBy==='manual'?' · изменена вручную':''}${cur&&cur!=='KZT'&&st.rate&&Number(d.price)>0?` · на WB: ${esc(wbMoney(Math.ceil(Number(d.price)/st.rate),cur))}`:''}${cur?'':' · <b>валюта WB не выбрана</b> (настройки раздела)'}`;
+  return `<div class="gc-row" style="margin-bottom:4px"><button class="gc-btn" data-act="kwb-back">← К черновикам</button><b style="margin-right:auto;font-size:16px">${esc(d.title||'Черновик WB')}</b>${wbPill(d.status)}<button class="gc-btn danger" data-act="kwb-delete" data-id="${esc(d.id)}">🗑 Удалить</button></div>
+    ${statusHtml}
+    ${notes.length?`<div class="gc-note warn">${notes.map(n=>`<div>• ${esc(n)}</div>`).join('')}</div>`:''}
+    <div class="gc-flip-editor"><div class="gc-flip-stack">
+      <div class="gc-card gc-flip-fields">
+        <div class="gc-flip-pre">Источник: ${src}${kpath?` · категория Kaspi: ${esc(kpath)}`:''}</div>
+        <div class="gc-f"><label>Название * <span id="gwTitleN" style="font-weight:500;${(d.title||'').length>WB_TITLE_MAX?'color:var(--red)':''}">(${esc((d.title||'').length)}/${WB_TITLE_MAX})</span></label><div class="gc-row" style="flex-wrap:nowrap"><input class="gc-in${d.title?'':' gc-miss'}" data-kwb="title" value="${esc(d.title)}" ${dis}>${lock?'':`<button class="gc-btn sm" data-act="kwb-ai-title" title="Название до 60 символов через AI" ${b?'disabled':''}>${b==='title'?'<span class="gc-spin"></span>':'✨'} AI</button>`}</div>${d.kaspi&&d.kaspi.title&&d.kaspi.title!==d.title?`<div class="hint">На Kaspi: ${esc(d.kaspi.title)}</div>`:''}</div>
+        <div class="gc-f"><label>Описание * <span id="gwDescN" style="font-weight:500">(${esc((d.description||'').length)} симв.)</span></label><textarea class="gc-ta${d.description?'':' gc-miss'}" data-kwb="description" style="min-height:150px" ${dis}>${esc(d.description)}</textarea><div class="hint">Без ссылок и e-mail. Лимит WB зависит от предмета: 1000–5000 символов.</div></div>
+        <div class="gc-attrs"><div class="gc-f"><label>Бренд / издательство</label><input class="gc-in" data-kwb="brand" value="${esc(d.brand)}" ${dis}></div>
+          <div class="gc-f"><label>Артикул продавца *</label><div class="gc-row" style="flex-wrap:nowrap"><input class="gc-in${d.article?'':' gc-miss'}" data-kwb="article" value="${esc(d.article)}" placeholder="KITAPENT00001" ${dis}>${lock?'':`<button class="gc-btn sm" data-act="kwb-price" title="Цена артикула из «Прайс KASPI» (N) + наценка WB" ${b?'disabled':''}>${b==='price'?'<span class="gc-spin"></span>':'₸'} Цена из прайса</button>`}</div></div></div>
+        <div class="gc-attrs"><div class="gc-f"><label>Цена, ₸ *</label><input class="gc-in${Number(d.price)>0?'':' gc-miss'}" type="number" min="1" step="1" data-kwb="price" value="${esc(d.price==null?'':d.price)}" ${dis}><div class="hint">${priceHint}</div></div>
+          <div class="gc-f"><label>Штрихкод</label><input class="gc-in" data-kwb="barcode" value="${esc(d.barcode)}" inputmode="numeric" ${dis}><div class="hint">Для книг — ISBN-13 без дефисов. Пусто — WB создаст баркод сам.</div></div></div>
+        <div class="gc-attrs"><div class="gc-f"><label>ISBN</label><input class="gc-in" data-kwb="isbn" value="${esc(d.isbn)}" ${dis}></div><div></div></div>
+      </div>
+      <div class="gc-card"><div class="gc-row" style="margin-bottom:6px"><div class="gc-h" style="margin:0;margin-right:auto">Предмет WB *</div>${lock||d.subjectId?'':`<button class="gc-btn sm" data-act="kwb-auto-subject" ${b?'disabled':''}>${b==='subject'?'<span class="gc-spin"></span> Подбираем…':'Подобрать автоматически'}</button>`}</div>
+        ${d.subjectId?`<div><b>${esc(d.parentName?d.parentName+' / ':'')}${esc(d.subjectName)}</b> <span style="font-size:12px;color:var(--muted)">· ID ${esc(d.subjectId)}${SUBJ_BY[d.subjectBy]?' · '+esc(SUBJ_BY[d.subjectBy]):''}</span></div>`:'<div class="gc-note warn">Предмет WB не выбран</div>'}
+        ${lock?'':`<div class="gc-row" style="margin-top:8px;flex-wrap:nowrap"><input class="gc-in" id="gwSubjQ" value="${esc(W.subjQ||kc.title||'')}" placeholder="Поиск предмета WB, например «Художественная литература»"><button class="gc-btn sm" data-act="kwb-subj-search" ${W.subjBusy?'disabled':''}>${W.subjBusy?'<span class="gc-spin"></span>':'Найти'}</button></div>${subjList}`}
+        <div class="gc-flip-pre" style="margin-top:6px">Выбор запомнится и подставится для этой категории Kaspi.</div></div>
+      <div class="gc-card"><div class="gc-row" style="margin-bottom:8px"><div class="gc-h" style="margin:0;margin-right:auto">Характеристики WB (${filledN(d.chars)} из ${d.chars.length})</div>${lock||!d.subjectId?'':`<button class="gc-btn sm" data-act="kwb-autofill" ${b?'disabled':''}>${b==='fill'?'<span class="gc-spin"></span> Заполняем…':'✨ Заполнить пустые (AI)'}</button>`}</div>${charsHtml}
+        ${d.kaspiSpecs.length?`<details style="margin-top:10px"><summary style="cursor:pointer;font-weight:700;font-size:13px">Характеристики с Kaspi (${d.kaspiSpecs.length})</summary><div class="gc-opts" style="margin-top:8px">${d.kaspiSpecs.map(s=>`<div>${esc(s.name)}</div><div>${esc(s.value)}</div>`).join('')}</div></details>`:''}</div>
+      <div class="gc-card"><div class="gc-h">Габариты и вес с упаковкой *</div><div class="gc-wb-dims">${WB_DIMS.map(([k,l])=>`<div class="gc-f"><label>${esc(l)}</label><input class="gc-in${Number(d.dims[k])>0?'':' gc-miss'}" inputmode="decimal" data-kwb-dim="${k}" value="${esc(d.dims[k]==null?'':d.dims[k])}" ${dis}></div>`).join('')}</div><div class="hint" style="font-size:12px;color:var(--muted);margin-top:6px">Длина, ширина, высота — целые сантиметры, вес — килограммы. WB сверяет их на складе.</div></div>
+      <div class="gc-card"><div class="gc-row" style="margin-bottom:8px"><div class="gc-h" style="margin:0">Фото (${(d.images||[]).length}${sheet?' + лист':''})</div><span class="gc-flip-pre">Первое — обложка, порядок — перетаскиванием. На WB фото уходят после создания карточки, до 30 штук, не меньше 700×900.</span></div>
+        <div class="gc-photos" id="gwPhotos">${tiles}${sheetTile}</div>
+        ${lock?'':`<div class="gc-row" style="margin-top:8px;flex-wrap:nowrap"><input class="gc-in" id="gwPhotoUrl" placeholder="https://… ссылка на фото"><button class="gc-btn sm" data-act="kwb-photo-add">＋ Фото по ссылке</button></div>
+        <label class="gc-row" style="justify-content:flex-start;margin-top:8px"><input type="checkbox" data-kwb="copyright" ${d.copyright?'checked':''}> Лист «Авторское право» последним фото</label>`}</div>
+      ${pvHtml}
+    </div>
+    <div class="gc-card gc-flip-preview"><b>Как увидит покупатель</b><div style="margin-top:12px">${d.images&&d.images[0]?`<img src="${esc(d.images[0])}" alt="">`:''}</div><h3 style="margin:10px 0 4px">${esc(d.title||'Название товара')}</h3><div class="gc-flip-pre">${esc(d.brand||'Бренд')} · ${esc(d.subjectName||'Предмет WB')}</div><div style="font-size:22px;font-weight:900;margin:8px 0">${esc(money(d.price))}</div><p class="gc-flip-pre">Артикул: ${esc(d.article||'—')}<br>Баркод: ${esc(d.barcode||'WB создаст')}${d.nmId?`<br>Артикул WB: ${esc(d.nmId)}`:''}</p><div class="gc-desc" style="max-height:260px;overflow:auto;font-size:13px">${esc(d.description||'Описание товара')}</div></div></div>`;
+}
+
+function wbBar(){
+  const W=S.wb,d=W.draft,b=W.busy;
+  if(wbLocked(d))return `<div class="gc-bar-in"><button class="gc-btn" data-act="kwb-back">← К черновикам</button><span class="sp"></span><button class="gc-btn green" data-act="kwb-check" ${b?'disabled':''}>${b==='check'?'<span class="gc-spin"></span>':'↻'} Проверить статус</button></div>`;
+  const ready=W.preview&&W.preview.ready&&!wbDirty();
+  return `<div class="gc-bar-in"><button class="gc-btn" data-act="kwb-back">← <span class="gc-lbl">К черновикам</span></button><span class="sp"></span>
+    <button class="gc-btn" data-act="kwb-save" ${b?'disabled':''}>${b==='save'?'<span class="gc-spin"></span>':'💾'} <span class="gc-lbl">Сохранить</span></button>
+    <button class="gc-btn green" data-act="kwb-preview" ${b?'disabled':''}>${b==='preview'?`<span class="gc-spin"></span> ${esc(W.step||'')}`:'👁 Предпросмотр'}</button>
+    <button class="gc-btn violet" data-act="kwb-submit" ${ready&&!b?'':'disabled'} title="${ready?'Создать карточку на WB':'Сначала «Предпросмотр» без ошибок'}">${b==='submit'?'<span class="gc-spin"></span>':'🚀'} <span class="gc-lbl">На WB</span></button></div>`;
+}
+
+const wbEditable=d=>({title:d.title,description:d.description,brand:d.brand,article:d.article,isbn:d.isbn,barcode:d.barcode,price:d.price,chars:(d.chars||[]).map(c=>({id:c.id,value:c.value})),dims:d.dims,images:d.images,copyright:d.copyright});
+function wbDirty(){const d=S.wb.draft;return Boolean(d)&&!wbLocked(d)&&JSON.stringify(wbEditable(d))!==S.wb.draftOrig}
+function setWbDraft(d){S.wb.draft=d?JSON.parse(JSON.stringify(d)):null;S.wb.draftOrig=d?JSON.stringify(wbEditable(d)):''}
+
+async function openWbDraft(id){
+  const W=S.wb;W.preview=null;W.busy='';W.subjList=null;W.subjQ='';
+  try{const r=await api('kwb-get',{params:{id},timeout:20000});setWbDraft(r.draft);if(!W.data)loadWbData();if(!S.settings)await loadSettings();render();const root=$('#gbCards');if(root)root.scrollTop=0}catch(e){notice(e.message,'err')}
+}
+
+async function saveWb(quiet=false){
+  const d=S.wb.draft;if(!d)return false;S.wb.busy='save';renderBar();
+  try{const r=await api('kwb-save',{body:{id:d.id,patch:wbEditable(d)},label:'Сохранение черновика WB'});setWbDraft(r.draft);if(!quiet)notice('Черновик сохранён','ok');return true}
+  catch(e){notice(e.message,'err');return false}
+  finally{S.wb.busy='';renderBody();renderBar()}
+}
+
+// Шаг с сохранением несохранённых правок: сервер берёт черновик из хранилища.
+async function wbStep(busy,op,body,label,timeout=45000){
+  const W=S.wb;if(wbDirty()&&!(await saveWb(true)))return null;
+  W.busy=busy;W.preview=null;renderBody();renderBar();
+  try{const r=await api(op,{body,timeout,label});if(r.draft)setWbDraft(r.draft);return r}
+  catch(e){notice(e.message,'err');return null}
+  finally{W.busy='';renderBody();renderBar()}
+}
+
+async function wbPreview(){
+  const W=S.wb;if(!W.draft)return;
+  if(wbDirty()&&!(await saveWb(true)))return;
+  W.busy='preview';W.preview=null;
+  try{
+    for(let i=0;i<15;i++){
+      const left=W.draft.images.filter(u=>!isBlobUrl(u)).length;if(!left)break;
+      W.step=`Фото → Blob: осталось ${left}`;renderBar();
+      const r=await api('kwb-photos',{body:{id:W.draft.id},timeout:45000,label:'Подготовка фото'});setWbDraft(r.draft);renderBody();
+      if(r.errors&&r.errors.length)notice(`Фото не подготовлено: ${r.errors[0].error}`,'warn');
+      if(!r.converted)break;
+    }
+    W.step='Проверка';renderBar();
+    W.preview=await api('kwb-preview',{body:{id:W.draft.id},timeout:30000,label:'Предпросмотр'});
+  }catch(e){notice(e.message,'err')}
+  finally{W.busy='';W.step='';renderBody();renderBar();const el=$('#gwPreview');if(el)el.scrollIntoView({behavior:'smooth',block:'start'})}
+}
+
+async function wbSubmit(){
+  const W=S.wb,d=W.draft;if(!d)return;
+  if(wbDirty()||!W.preview||!W.preview.ready){notice('Сначала сохраните и нажмите «Предпросмотр» — без ошибок','warn');return}
+  if(!confirm(`Создать карточку на Wildberries?\n\n${d.title}\nАртикул: ${d.article}\n\nОтменить создание нельзя — дальше карточка правится в кабинете WB.`))return;
+  W.busy='submit';renderBody();renderBar();
+  try{const r=await api('kwb-submit',{body:{id:d.id},timeout:58000,label:'Отправка на WB'});setWbDraft(r.draft);W.preview=null;notice('Отправлено на WB. Карточка появится в течение 30 минут — статус проверится сам','ok')}
+  catch(e){notice(e.message,'err');if(e.code==='wb_rejected'){try{setWbDraft((await api('kwb-get',{params:{id:d.id}})).draft)}catch{}}}
+  finally{W.busy='';renderBody();renderBar()}
+}
+
+async function wbFromKaspi(){
+  const W=S.wb,ta=$('#gwUrls');W.urls=ta?ta.value:W.urls||'';
+  const urls=[...new Set(String(W.urls).split('\n').map(s=>s.trim()).filter(Boolean))];
+  if(!urls.length){notice('Вставьте ссылку или код товара Kaspi','warn');return}
+  if(urls.length>10){notice('За раз — до 10 ссылок','warn');return}
+  W.busy='kaspi';W.batch=urls.map(url=>({url,state:'wait'}));renderBody();
+  const ok=[];
+  for(const x of W.batch){
+    x.state='run';x.msg='Kaspi: страница товара…';renderBody();
+    try{
+      const r=await api('kwb-from-kaspi',{body:{url:x.url},timeout:58000,label:'Карточка Kaspi'});x.id=r.draft.id;
+      if(r.existing)x.msg='Черновик уже был — открыт существующий';
+      else x.msg=await wbAutoSteps(r.draft.id,m=>{x.msg=m;renderBody()});
+      x.state='ok';ok.push(r.draft);
+    }catch(e){x.state='err';x.msg=e.message;x.manual=['kaspi_unavailable','kaspi_parse','step_timeout'].includes(e.code)||/сервер не ответил/.test(e.message)}
+    renderBody();
+  }
+  W.busy='';W.urls=W.batch.filter(x=>x.state==='err').map(x=>x.url).join('\n');
+  await loadWbData();
+  if(ok.length===1&&W.batch.length===1){W.batch=null;openWbDraft(ok[0].id)}else renderBody();
+}
+
+function bindWbDnD(){
+  const box=$('#gwPhotos');if(!box||box.dataset.dnd||wbLocked(S.wb.draft))return;box.dataset.dnd='1';let from=-1;
+  box.addEventListener('dragstart',e=>{const ph=e.target.closest('.gc-ph[data-widx]');if(!ph){e.preventDefault();return}from=Number(ph.dataset.widx);ph.classList.add('drag');try{e.dataTransfer.setData('text/plain',String(from))}catch{}});
+  box.addEventListener('dragover',e=>{const ph=e.target.closest('.gc-ph[data-widx]');if(!ph||from<0)return;e.preventDefault();box.querySelectorAll('.over').forEach(x=>x.classList.remove('over'));ph.classList.add('over')});
+  box.addEventListener('drop',e=>{const ph=e.target.closest('.gc-ph[data-widx]');if(!ph||from<0)return;e.preventDefault();const to=Number(ph.dataset.widx),a=S.wb.draft.images;const [x]=a.splice(from,1);a.splice(to,0,x);from=-1;S.wb.preview=null;renderBody();renderBar()});
+  box.addEventListener('dragend',()=>{from=-1;box.querySelectorAll('.drag,.over').forEach(x=>x.classList.remove('drag','over'))});
+}
+
+async function wbClick(act,t,e){
+  const W=S.wb,id=t.dataset.id,d=W.draft;
+  switch(act){
+    case 'kwb-reload':W.data=null;renderBody();loadWbData();return true;
+    case 'kwb-tab':W.tab=t.dataset.tab;renderBody();return true;
+    case 'kwb-from-kaspi':wbFromKaspi();return true;
+    case 'kwb-manual':flipManualModal(t.dataset.url||'',t.dataset.url?((W.batch||[]).find(x=>x.url===t.dataset.url)||{}).msg||'':'','wb');return true;
+    case 'kwb-edit':e.preventDefault();openWbDraft(id);return true;
+    case 'kwb-back':if(wbDirty()&&!confirm('Есть несохранённые изменения. Выйти без сохранения?'))return true;setWbDraft(null);W.preview=null;W.subjList=null;render();loadWbData();return true;
+    case 'kwb-save':saveWb();return true;
+    case 'kwb-preview':wbPreview();return true;
+    case 'kwb-submit':wbSubmit();return true;
+    case 'kwb-check':{if(!d)return true;W.busy='check';renderBody();renderBar();
+      try{const r=await api('kwb-check',{body:{id:d.id},timeout:58000,label:'Статус WB'});setWbDraft(r.draft);const x=r.draft;
+        notice(x.status==='created'?`Карточка создана на WB: ${x.nmId}${x.photosAt?', фото загружены':' — фото не загрузились, повторите'}`:x.status==='error'?`WB не создал карточку: ${x.error}`:'WB ещё создаёт карточку — проверим позже',x.status==='error'?'err':x.status==='created'?'ok':'info')}
+      catch(err){notice(err.message,'err')}W.busy='';renderBody();renderBar();return true}
+    case 'kwb-delete':if(!confirm(wbLocked(d)?'Удалить черновик с сайта? Карточка на WB останется.':'Удалить черновик WB? На WB ничего не удаляется.'))return true;try{await api('kwb-delete',{body:{id}});setWbDraft(null);W.preview=null;notice('Черновик удалён','ok');render();loadWbData()}catch(err){notice(err.message,'err')}return true;
+    case 'kwb-price':{W.busy='price';renderBody();try{const r=await api('kwb-price',{body:{id:d.id,article:d.article},label:'Цена из прайса'});d.article=r.article;d.basePrice=r.basePrice;d.markupPercent=r.markupPercent;d.price=r.price;d.priceBy='sheet';W.preview=null;notice(`Цена: ${money(r.price)} (N ${money(r.basePrice)} + ${r.markupPercent} %) — сохраните черновик`,'ok')}catch(err){notice(err.message,'err')}W.busy='';renderBody();renderBar();return true}
+    case 'kwb-ai-title':{W.busy='title';renderBody();try{const r=await api('kwb-ai-title',{body:{id:d.id},timeout:30000,label:'Название AI'});d.title=r.title;W.preview=null;notice('Название обновлено — проверьте и сохраните','ok')}catch(err){notice(err.message,'err')}W.busy='';renderBody();renderBar();return true}
+    case 'kwb-auto-subject':{const r=await wbStep('subject','kwb-auto-subject',{id:d.id},'Предмет WB');if(!r)return true;if(!r.picked){notice('Предмет WB не подобран — найдите его поиском','warn');return true}
+      const f=await wbStep('fill','kwb-autofill',{id:d.id},'Характеристики WB');if(f)notice(`Предмет: ${f.draft.subjectName}. Заполнено характеристик: ${filledN(f.draft.chars)} из ${f.draft.chars.length}`,'ok');return true}
+    case 'kwb-autofill':{const f=await wbStep('fill','kwb-autofill',{id:d.id},'Характеристики WB');if(f)notice(f.aiError?f.aiError:`AI заполнил характеристик: ${f.filled}`,f.aiError?'warn':'ok');return true}
+    case 'kwb-subj-search':{const q=String(($('#gwSubjQ')||{}).value||W.subjQ||'').trim();W.subjQ=q;if(q.length<2){notice('Введите хотя бы 2 буквы','warn');return true}
+      W.subjBusy=true;renderBody();try{W.subjList=(await api('kwb-subjects',{params:{q},timeout:20000,label:'Поиск предмета'})).subjects}catch(err){notice(err.message,'err')}W.subjBusy=false;renderBody();return true}
+    case 'kwb-subj-pick':{const r=await wbStep('subject','kwb-subject',{id:d.id,subjectId:Number(t.dataset.sid),subjectName:t.dataset.name||'',parentName:t.dataset.parent||''},'Предмет WB');if(!r)return true;W.subjList=null;
+      const f=await wbStep('fill','kwb-autofill',{id:d.id},'Характеристики WB');notice(`Предмет: ${(f||r).draft.subjectName}. Заполнено характеристик: ${filledN((f||r).draft.chars)} из ${(f||r).draft.chars.length}`,'ok');return true}
+    case 'kwb-photo-rm':d.images.splice(Number(t.dataset.idx),1);W.preview=null;renderBody();renderBar();return true;
+    case 'kwb-photo-add':{const input=$('#gwPhotoUrl'),url=String(input&&input.value||'').trim();if(!/^https:\/\//i.test(url)){notice('Нужна ссылка на фото, начинающаяся с https://','warn');return true}d.images.push(url);W.preview=null;renderBody();renderBar();return true}
+    case 'kwb-save-settings':{const v=x=>(($(x)||{}).value||'').trim();const dims={};WB_DIMS.forEach(([k])=>{dims[k]=v('#gwDim-'+k)});
+      try{await api('kwb-save-settings',{body:{markupPercent:Number(v('#gwMarkup')||0),currency:v('#gwCurrency'),rate:v('#gwRate'),dims,copyright:Boolean(($('#gwCopyright')||{}).checked)}});await loadWbData();notice('Настройки WB сохранены','ok')}catch(err){notice(err.message,'err')}return true}
+    case 'kwb-currency':{try{const r=await api('kwb-currency',{body:{},timeout:30000,label:'Валюта WB'});if(r.currency){const sel=$('#gwCurrency');if(sel){if(![...sel.options].some(o=>o.value===r.currency))sel.insertAdjacentHTML('beforeend',`<option value="${esc(r.currency)}">${esc(r.currency)}</option>`);sel.value=r.currency;wbChange(sel)}notice(`Валюта кабинета WB: ${r.currency}. Нажмите «Сохранить настройки»`,'ok')}else notice(r.note||'Валюту определить не удалось — выберите вручную','warn')}catch(err){notice(err.message,'err')}return true}
+    case 'kwb-bm':e.preventDefault();notice('Перетащите кнопку «🛍 → WB» на панель закладок, а нажимайте её на странице товара kaspi.kz','info');return true;
+  }
+  return false;
+}
+
+function wbInput(t){
+  const W=S.wb,d=W.draft;
+  if(t.id==='gwUrls'){W.urls=t.value;return true}
+  if(t.id==='gwSubjQ'){W.subjQ=t.value;return true}
+  if(!d||wbLocked(d))return false;
+  const touched=()=>{if(W.preview){W.preview=null;renderBar()}else renderBar()};
+  if(t.dataset.kwb&&t.dataset.kwb!=='copyright'){const f=t.dataset.kwb;d[f]=f==='price'?(t.value===''?null:Number(t.value)):f==='article'?t.value.toUpperCase():t.value;
+    if(f==='title'){const n=$('#gwTitleN');if(n){n.textContent=`(${t.value.length}/${WB_TITLE_MAX})`;n.style.color=t.value.length>WB_TITLE_MAX?'var(--red)':''}}
+    if(f==='description'){const n=$('#gwDescN');if(n)n.textContent=`(${t.value.length} симв.)`}
+    t.classList.toggle('gc-miss',(f==='price'&&!(Number(t.value)>0))||(['title','article','description'].includes(f)&&!t.value.trim())||(f==='title'&&t.value.length>WB_TITLE_MAX));touched();return true}
+  if(t.dataset.kwbChar!=null){const c=d.chars.find(x=>String(x.id)===t.dataset.kwbChar);if(c){c.value=t.value;if(c.required)t.classList.toggle('gc-miss',!t.value.trim())}touched();return true}
+  if(t.dataset.kwbDim){d.dims[t.dataset.kwbDim]=t.value===''?null:t.value;t.classList.toggle('gc-miss',!(Number(String(t.value).replace(',','.'))>0));touched();return true}
+  return false;
+}
+
+function wbChange(t){
+  if(t.id==='gwCurrency'){const box=$('#gwRateBox');if(box)box.style.display=t.value&&t.value!=='KZT'?'grid':'none';const l=$('#gwRateL');if(l)l.textContent=`Курс: ₸ за 1 ${t.value||'RUB'}`;return true}
+  const d=S.wb.draft;
+  if(d&&!wbLocked(d)&&t.dataset.kwb==='copyright'){d.copyright=t.checked;S.wb.preview=null;renderBody();renderBar();return true}
+  return false;
+}
+
 async function loadList(){
   S.nav=null;
   if(S.section==='flip')return loadFlipData();
+  if(S.section==='wb')return loadWbData();
   setTimeout(fixSkus,1500);
   S.loading=true;S.error='';
   try{S.list=await api('list',{params:{status:S.tab,page:S.page,q:S.q}})}catch(e){S.error=e.message}
@@ -584,7 +892,7 @@ async function loadList(){
 // Drafts left without an article (or with a broken WBBOOK234534576) get one — in the background, a few times per visit.
 let skuFixAt=0;
 async function fixSkus(){
-  if(S.section==='flip'||Date.now()-skuFixAt<60000)return;skuFixAt=Date.now();
+  if(S.section==='flip'||S.section==='wb'||Date.now()-skuFixAt<60000)return;skuFixAt=Date.now();
   try{const r=await api('fix-skus',{body:{},timeout:30000});if(r.fixed&&r.fixed.length){notice(`Артикул создан у карточек: ${r.fixed.length}`,'ok');if(S.view==='list')loadList()}}catch{}
 }
 
@@ -1309,6 +1617,7 @@ async function onClick(e){
   const act=t.dataset.act,id=t.dataset.id;
   if(t.tagName==='A'&&act==='open')e.preventDefault();
   if(act.startsWith('flip-')&&await flipClick(act,t,e))return;
+  if(act.startsWith('kwb-')&&await wbClick(act,t,e))return;
   switch(act){
     case 'close':return close();
     case 'reload':S.list=null;renderBody();return loadList();
@@ -1353,6 +1662,7 @@ let searchT=null;
 function onInput(e){
   const t=e.target;
   if(S.section==='flip'&&flipInput(t))return;
+  if(S.section==='wb'&&wbInput(t))return;
   if(t.id==='gcSearch'){clearTimeout(searchT);searchT=setTimeout(()=>{S.q=t.value;S.page=1;loadList()},350);return}
   if(t.id==='gcCat'){showCatList(t.value);return}
   if(!S.card)return;
@@ -1376,6 +1686,7 @@ function setAttr(t){
 function onChange(e){
   const t=e.target;
   if(S.section==='flip'&&flipChange(t))return;
+  if(S.section==='wb'&&wbChange(t))return;
   if(t.id==='gcFile'){const files=[...t.files];t.value='';if(files.length)addFiles(files);return}
   if(t.id==='gcBatchAction'){S.batchAction=t.value;return}
   if(t.dataset.sel!=null){const u=S.card.images[Number(t.dataset.sel)];if(u){if(t.checked)S.sel.add(u);else S.sel.delete(u)}renderBody();return}
@@ -1433,7 +1744,7 @@ renderBody=function(){_renderBody();if(S.view==='card'&&S.step===2)bindDnD()};
 if(STANDALONE){
   // /cards: own light page (public/cards.html) — the dashboard and its sales refresh are not loaded.
   addStyle();
-  const go=()=>{flipImportListen();open(fromUrl()||{})};
+  const go=()=>{if(!flipImportListen()&&!wbImportListen()&&new URLSearchParams(location.search).get('section')==='wb')S.section='wb';open(fromUrl()||{})};
   if(document.body)go();else document.addEventListener('DOMContentLoaded',go);
 }else{
   // Dashboard: only the menu button, which opens /cards.
@@ -1441,6 +1752,6 @@ if(STANDALONE){
 }
 window.addEventListener('keydown',e=>{if(e.key!=='Escape'||!S.open||document.querySelector('.gc-modal'))return;const cl=$('#gcCatList');if(cl)cl.remove()});
 document.addEventListener('keydown',e=>{if(!S.open||S.view!=='card'||!e.altKey)return;if(e.key==='ArrowLeft'){e.preventDefault();goNav(-1)}else if(e.key==='ArrowRight'){e.preventDefault();goNav(1)}});
-window.addEventListener('beforeunload',e=>{if(S.open&&dirty()){e.preventDefault();e.returnValue=''}});
+window.addEventListener('beforeunload',e=>{if(S.open&&(dirty()||(S.section==='wb'&&wbDirty()))){e.preventDefault();e.returnValue=''}});
 window.GBCards={open,close};
 })();

@@ -16,7 +16,7 @@
 const http = require('node:http');
 const crypto = require('node:crypto');
 const { isStorageState } = require('./session-store');
-const { log } = require('./log');
+const { log, redact } = require('./log');
 
 function sameSecret(given, expected) {
   const a = crypto.createHash('sha256').update(String(given)).digest();
@@ -99,7 +99,9 @@ function createServer({ secret, gate, onRelogin, onSession, routes = {}, now = (
       }
     } catch (error) {
       log.warn('server', route, error && error.message);
-      return send(res, error && error.status ? error.status : 500, { ok: false, error: error && error.status ? error.message : 'Ошибка воркера' });
+      // Первая строка причины (без логина, пароля и кодов) — чтобы на сайте было видно, что сломалось.
+      const reason = redact(String((error && error.message) || error || '').split('\n')[0]).slice(0, 200);
+      return send(res, error && error.status ? error.status : 500, { ok: false, error: error && error.status ? error.message : `Ошибка воркера${reason ? `: ${reason}` : ''}` });
     }
   });
 }

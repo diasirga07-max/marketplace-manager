@@ -255,3 +255,77 @@ test('в состоянии для сайта нет пароля и логин�
   assert.ok(!text.includes(PASSWORD));
   assert.ok(!text.includes(LOGIN));
 });
+
+// Вкладка Chromium упала: сессия пересоздаёт контекст из сохранённого файла, без логина и пароля.
+function crashSetup({ gotoThrowsOnce = false, config = cfg, clock = { t: 0 } } = {}) {
+  const t = setup({ sessionValid: true, saved: true });
+  const pages = [];
+  const contexts = [];
+  const browser = {
+    async newContext(opts) {
+      const ctx = {
+        opts,
+        closed: false,
+        async newPage() {
+          const page = { handlers: {}, on(ev, fn) { this.handlers[ev] = fn; }, isClosed: () => false };
+          pages.push(page);
+          return page;
+        },
+        storageState: async () => ({ cookies: [{ name: 'session' }], origins: [] }),
+        async close() { this.closed = true; },
+      };
+      contexts.push(ctx);
+      return ctx;
+    },
+  };
+  const { driver } = fakeKaspi({ sessionValid: true });
+  let throwNext = gotoThrowsOnce;
+  const wrapped = {
+    ...driver,
+    async goto(url) {
+      if (throwNext) { throwNext = false; throw new Error('page.goto: Page crashed\nCall log:\n  - navigating to "https://kaspi.kz/mc/"'); }
+      return driver.goto(url);
+    },
+  };
+  const store = { load: async () => ({ cookies: [{ name: 'old' }], origins: [] }), save: async () => ({ savedAt: 1 }) };
+  const session = createCabinetSession({ browser, gate: t.gate, store, cfg: config, credentials: creds, makeDriver: () => wrapped, now: () => clock.t });
+  return { session, pages, contexts, driver, clock };
+}
+
+test('вкладка упала (событие crash): getPage() не отдаёт её, ensure() открывает новую из сохранённой сессии', async () => {
+  const c = crashSetup();
+  assert.equal((await c.session.ensure()).ok, true);
+  assert.equal(c.session.getPage(), c.pages[0]);
+  c.pages[0].handlers.crash();
+  assert.equal(c.session.getPage(), null);
+  const again = await c.session.ensure();
+  assert.equal(again.ok, true);
+  assert.equal(again.reused, true);
+  assert.equal(c.contexts.length, 2);
+  assert.equal(c.contexts[0].closed, true);
+  assert.deepEqual(c.contexts[1].opts.storageState, { cookies: [{ name: 'old' }], origins: [] });
+  assert.equal(c.session.getPage(), c.pages[1]);
+});
+
+test('page.goto: Page crashed — вкладка пересоздаётся и вход проходит, без ввода пароля', async () => {
+  const c = crashSetup({ gotoThrowsOnce: true });
+  const result = await c.session.ensure();
+  assert.equal(result.ok, true);
+  assert.equal(result.reused, true);
+  assert.equal(c.contexts.length, 2);
+  assert.equal(c.contexts[0].closed, true);
+});
+
+test('раз в KASPI_TAB_REFRESH_HOURS вкладка открывается заново (против утечки памяти), без логина', async () => {
+  const c = crashSetup({ config: { ...cfg, contextMaxAgeMs: 6 * 3_600_000 } });
+  await c.session.ensure();
+  c.clock.t += 5 * 3_600_000;
+  await c.session.ensure();
+  assert.equal(c.contexts.length, 1);
+  c.clock.t += 1 * 3_600_000;
+  const r = await c.session.ensure();
+  assert.equal(r.ok, true);
+  assert.equal(r.reused, true);
+  assert.equal(c.contexts.length, 2);
+  assert.equal(c.contexts[0].closed, true);
+});
