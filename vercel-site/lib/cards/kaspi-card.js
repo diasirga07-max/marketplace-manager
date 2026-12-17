@@ -9,6 +9,9 @@
 // (KASPI_OFFERS_RELAY_URL, KASPI_RELAY_SECRET). Без ретранслятора — одна прямая попытка; не вышло → ошибка
 // kaspi_unavailable, и UI предлагает заполнить карточку вручную.
 //
+// Первым идёт воркер на Railway (kaspi-cabinet-worker, POST /kaspi-product): он открывает страницу в настоящем
+// Chromium — серверам Vercel и Google Kaspi отдаёт страницу без данных товара. Адрес — KASPI_WORKER_URL,
+// секрет — как у «Приёмки заказов» (lib/kaspi-worker-secret.js).
 // Разбор сверен с живой страницей (tests/fixtures/kaspi-product-166628759.html):
 //   <script> BACKEND.components.item = {
 //     card: { id, title, categoryId, price, promoConditions: { brand, categoryCodes: ['Fiction','Books',…] } },
@@ -22,12 +25,14 @@
 // Фото: самый большой размер — ссылка CDN без ?format (= gallery-large, 900×1200).
 
 const offers = require('../demping/offers');
+const { kaspiWorkerSecret } = require('../kaspi-worker-secret');
 
 const CDN = 'https://resources.cdn-kaspi.kz/img/m/p/';
 const IMAGE_RE = /^https:\/\/resources\.cdn-kaspi\.kz\/[^\s"'<>]+$/i;
 const USER_AGENT = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
 const RELAY_TIMEOUT_MS = 28_000; // один код: холодный старт Apps Script + ~2–3 с Kaspi
 const DIRECT_TIMEOUT_MS = 8_000;
+const WORKER_TIMEOUT_MS = 30_000; // открыть страницу в Chromium воркера: обычно 4–12 с
 const IMAGE_TIMEOUT_MS = 10_000;
 const MAX_IMAGE_BYTES = 12 * 1024 * 1024;
 
@@ -128,18 +133,26 @@ function htmlToText(s) {
 }
 
 // description: строка (возможно HTML) или null; descriptions: [] строк или объектов {title, text|value|description}.
+// Kaspi часто кладёт один и тот же текст и в description, и в descriptions [{title:'Описание', text}] —
+// повторы (в том числе текст, целиком входящий в другой блок) убираются, порядок блоков сохраняется.
 function descriptionOf(item, ld) {
   const parts = [];
-  if (typeof item.description === 'string') parts.push(htmlToText(item.description));
+  const norm = (t) => String(t || '').toLowerCase().replace(/\s+/g, ' ').trim();
+  const add = (body, title = '') => {
+    const n = norm(body);
+    if (!n) return;
+    if (parts.some((p) => norm(p.body).includes(n))) return;
+    const shorter = parts.findIndex((p) => n.includes(norm(p.body)));
+    const part = { body, text: title && !body.startsWith(title) ? `${title}\n${body}` : body };
+    if (shorter >= 0) parts[shorter] = part;
+    else parts.push(part);
+  };
+  if (typeof item.description === 'string') add(htmlToText(item.description));
   for (const d of Array.isArray(item.descriptions) ? item.descriptions : []) {
-    if (typeof d === 'string') parts.push(htmlToText(d));
-    else if (d && typeof d === 'object') {
-      const body = htmlToText(d.text || d.value || d.description || d.content || '');
-      const title = htmlToText(d.title || d.name || '');
-      if (body) parts.push(title && !body.startsWith(title) ? `${title}\n${body}` : body);
-    }
+    if (typeof d === 'string') add(htmlToText(d));
+    else if (d && typeof d === 'object') add(htmlToText(d.text || d.value || d.description || d.content || ''), htmlToText(d.title || d.name || ''));
   }
-  const text = parts.filter(Boolean).join('\n\n').trim();
+  const text = parts.map((p) => p.text).join('\n\n').trim();
   return text || htmlToText((ld && ld.description) || '');
 }
 
@@ -317,35 +330,109 @@ async function directPage(code, { fetchImpl = fetch, timeoutMs = DIRECT_TIMEOUT_
   return { status: response.status, body: await response.text().catch(() => '') };
 }
 
+// «Заголовок», N символов — чтобы по журналу было видно, что отдал Kaspi (капча, выбор города, пустая страница).
+function pageSummary(html) {
+  const text = String(html || '');
+  const title = shortText(decodeEntities((text.match(/<title[^>]*>([^<]*)/i) || [])[1] || ''), 80);
+  return `${title ? `«${title}», ` : 'без заголовка, '}${text.length} симв.`;
+}
+
 function pageError(status, how) {
   if (status === 404) return new KaspiCardError(`Товар не найден на Kaspi (404, ${how})`, 'kaspi_not_found', 404);
   return new KaspiCardError(`Kaspi ответил HTTP ${status} (${how})`, 'kaspi_unavailable', status);
 }
 
-// Код → разобранная карточка. Сначала ретранслятор, затем одна прямая попытка.
-async function fetchProduct(input, { relay = offers.relayConfig(), fetchImpl = fetch, relayFetchImpl, timeoutMs } = {}) {
+function workerConfig(env = process.env) {
+  const url = String(env.KASPI_WORKER_URL || '').trim().replace(/\/+$/, '');
+  const secret = kaspiWorkerSecret(env);
+  return url && secret && /^https?:\/\//i.test(url) ? { url, secret } : null;
+}
+
+function workerConfigured() {
+  return Boolean(workerConfig());
+}
+
+// Страница товара через воркер → { status, found, body, error }. Секрет не попадает в ошибки и журнал.
+async function workerPage(code, { config, fetchImpl = fetch, timeoutMs = WORKER_TIMEOUT_MS } = {}) {
+  let response;
+  let json = null;
+  try {
+    response = await fetchImpl(`${config.url}/kaspi-product`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${config.secret}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ code }),
+      cache: 'no-store',
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+    json = await response.json().catch(() => null);
+  } catch (error) {
+    const timeout = error && (error.name === 'TimeoutError' || error.name === 'AbortError');
+    return { status: 0, found: false, body: '', error: timeout ? `не ответил за ${Math.round(timeoutMs / 1000)} с` : `недоступен — ${shortText(error && error.message, 100)}` };
+  }
+  if (response.status === 401) return { status: 0, found: false, body: '', error: 'не принял секрет сайта — проверьте GB_ACCESS_CODE на воркере и на Vercel' };
+  if (response.status === 404 && (!json || json.error === 'Not found')) return { status: 0, found: false, body: '', error: 'старая версия без /kaspi-product — обновите воркер на Railway (Redeploy)' };
+  if (!response.ok || !json || json.ok === false) return { status: 0, found: false, body: '', error: shortText((json && json.error) || `HTTP ${response.status}`, 160) };
+  const status = Number(json.status) || 0;
+  const found = Boolean(json.found);
+  return { status, found, body: String(json.html || ''), error: found ? '' : String(json.error || `страница без данных товара (${json.captcha ? 'проверка «я не робот»' : `«${shortText(json.title, 60)}»`})`) };
+}
+
+// Код → разобранная карточка. Воркер (настоящий браузер) → ретранслятор → одна прямая попытка,
+// всё вместе — не дольше budgetMs (запрос сайта ограничен 60 с).
+async function fetchProduct(input, { worker = workerConfig(), relay = offers.relayConfig(), fetchImpl = fetch, relayFetchImpl, workerFetchImpl, timeoutMs, budgetMs = 30_000 } = {}) {
   const code = parseCode(input);
   if (!code) throw new KaspiCardError('Нужна ссылка вида kaspi.kz/shop/p/…-123456789/ или код товара Kaspi', 'bad_request');
+  const started = Date.now();
+  const left = () => budgetMs - (Date.now() - started);
   const problems = [];
-  if (relay) {
+  if (worker) {
+    const w = await workerPage(code, { config: worker, fetchImpl: workerFetchImpl || fetchImpl, timeoutMs: Math.max(5_000, Math.min(WORKER_TIMEOUT_MS, left() - 8_000)) });
+    if (w.found) {
+      try {
+        return { ...parseHtml(w.body, { code }), via: 'worker' };
+      } catch (error) {
+        if (!(error instanceof KaspiCardError) || error.code !== 'kaspi_parse') throw error;
+        problems.push(`воркер: страница без данных товара (${pageSummary(w.body)})`);
+      }
+    } else if (w.status === 404) throw pageError(404, 'через воркер');
+    else problems.push(`воркер ${w.error}`);
+  }
+  if (relay && left() < 8_000) problems.push('ретранслятор пропущен — не хватило времени');
+  else if (relay) {
     try {
-      const [item] = await relayCall({ action: 'product', codes: [code] }, { config: relay, fetchImpl: relayFetchImpl || fetchImpl, timeoutMs });
+      const [item] = await relayCall({ action: 'product', codes: [code] }, { config: relay, fetchImpl: relayFetchImpl || fetchImpl, timeoutMs: Math.min(timeoutMs || RELAY_TIMEOUT_MS, left() - 3_000) });
       if (!item || item.skipped) problems.push('ретранслятор не успел запросить Kaspi');
-      else if (Number(item.status) === 200) return { ...parseHtml(item.body, { code }), via: 'relay' };
-      else if (Number(item.status) === 404) throw pageError(404, 'через ретранслятор');
+      else if (Number(item.status) === 200) {
+        // Kaspi может отдать серверу (Google) служебную страницу без данных товара с HTTP 200, хотя браузеру отдаёт
+        // обычную. Тогда — прямая попытка ниже, а в журнал — что именно пришло (заголовок и длина, без тела).
+        try {
+          return { ...parseHtml(item.body, { code }), via: 'relay' };
+        } catch (error) {
+          if (!(error instanceof KaspiCardError) || error.code !== 'kaspi_parse') throw error;
+          const page = pageSummary(item.body);
+          console.warn(`[cards] Kaspi ${code}: ретранслятор получил HTTP 200 без данных товара — ${page}`);
+          problems.push(`Kaspi отдал ретранслятору страницу без данных товара (${page})`);
+        }
+      } else if (Number(item.status) === 404) throw pageError(404, 'через ретранслятор');
       else problems.push(`Kaspi ответил ретранслятору HTTP ${Number(item.status) || 0}${item.error ? ` (${shortText(item.error, 80)})` : ''}`);
     } catch (error) {
       if (error instanceof KaspiCardError) throw error;
       problems.push(error.message);
     }
-  } else {
+  } else if (!worker) {
     problems.push(`ретранслятор ${relayStatus()} (KASPI_OFFERS_RELAY_URL, KASPI_RELAY_SECRET)`);
   }
-  const direct = await directPage(code, { fetchImpl });
-  if (direct.status === 200 && /BACKEND\.components\.item|application\/ld\+json/.test(direct.body || '')) return { ...parseHtml(direct.body, { code }), via: 'direct' };
-  if (direct.status === 404) throw pageError(404, 'напрямую');
-  problems.push(`напрямую Kaspi ${direct.status ? `ответил HTTP ${direct.status}` : direct.error || 'не ответил'}`);
-  throw new KaspiCardError(`Не удалось получить карточку Kaspi: ${problems.join('; ')}. Заполните данные вручную`, 'kaspi_unavailable');
+  const direct = left() > 2_000 ? await directPage(code, { fetchImpl, timeoutMs: Math.min(DIRECT_TIMEOUT_MS, left() - 1_000) }) : { status: 0, error: 'пропущено — не хватило времени' };
+  if (direct.status === 200 && /BACKEND\.components\.item|application\/ld\+json/.test(direct.body || '')) {
+    try {
+      return { ...parseHtml(direct.body, { code }), via: 'direct' };
+    } catch (error) {
+      if (!(error instanceof KaspiCardError) || error.code !== 'kaspi_parse') throw error;
+      problems.push(`напрямую — страница без данных товара (${pageSummary(direct.body)})`);
+    }
+  } else if (direct.status === 404) throw pageError(404, 'напрямую');
+  else problems.push(`напрямую Kaspi ${direct.status ? `ответил HTTP ${direct.status}` : direct.error || 'не ответил'}`);
+  throw new KaspiCardError(`Kaspi не отдал серверу страницу товара: ${problems.join('; ')}. Откройте товар на kaspi.kz и нажмите закладку сайта — она возьмёт данные из вашего браузера; или заполните вручную`, 'kaspi_unavailable');
 }
 
 // ---------- фото ----------
@@ -407,5 +494,6 @@ module.exports = {
   parseHtml,
   productUrl,
   relayStatus,
+  workerConfigured,
   __test: { jsonAfter, ldProduct, fieldsOf, relayCall },
 };

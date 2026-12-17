@@ -12,6 +12,7 @@
 //   POST /release {name}    снова отвечать покупателю, чей чат был остановлен из-за возврата
 //   POST /postpone/dates {codes}           «Приёмка заказов»: на какие даты Kaspi даёт перенести прибытие
 //   POST /postpone {code, days, date}      перенести «Планируемую дату прибытия» предзаказа
+//   POST /kaspi-product {code}             данные товара со страницы витрины (для «Копирования карточек»)
 
 const http = require('node:http');
 const crypto = require('node:crypto');
