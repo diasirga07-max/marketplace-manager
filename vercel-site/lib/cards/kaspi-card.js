@@ -128,18 +128,26 @@ function htmlToText(s) {
 }
 
 // description: строка (возможно HTML) или null; descriptions: [] строк или объектов {title, text|value|description}.
+// Kaspi часто кладёт один и тот же текст и в description, и в descriptions [{title:'Описание', text}] —
+// повторы (в том числе текст, целиком входящий в другой блок) убираются, порядок блоков сохраняется.
 function descriptionOf(item, ld) {
   const parts = [];
-  if (typeof item.description === 'string') parts.push(htmlToText(item.description));
+  const norm = (t) => String(t || '').toLowerCase().replace(/\s+/g, ' ').trim();
+  const add = (body, title = '') => {
+    const n = norm(body);
+    if (!n) return;
+    if (parts.some((p) => norm(p.body).includes(n))) return;
+    const shorter = parts.findIndex((p) => n.includes(norm(p.body)));
+    const part = { body, text: title && !body.startsWith(title) ? `${title}\n${body}` : body };
+    if (shorter >= 0) parts[shorter] = part;
+    else parts.push(part);
+  };
+  if (typeof item.description === 'string') add(htmlToText(item.description));
   for (const d of Array.isArray(item.descriptions) ? item.descriptions : []) {
-    if (typeof d === 'string') parts.push(htmlToText(d));
-    else if (d && typeof d === 'object') {
-      const body = htmlToText(d.text || d.value || d.description || d.content || '');
-      const title = htmlToText(d.title || d.name || '');
-      if (body) parts.push(title && !body.startsWith(title) ? `${title}\n${body}` : body);
-    }
+    if (typeof d === 'string') add(htmlToText(d));
+    else if (d && typeof d === 'object') add(htmlToText(d.text || d.value || d.description || d.content || ''), htmlToText(d.title || d.name || ''));
   }
-  const text = parts.filter(Boolean).join('\n\n').trim();
+  const text = parts.map((p) => p.text).join('\n\n').trim();
   return text || htmlToText((ld && ld.description) || '');
 }
 

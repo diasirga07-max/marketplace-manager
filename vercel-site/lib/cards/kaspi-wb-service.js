@@ -46,6 +46,18 @@ const digits = (s) => String(s == null ? '' : s).replace(/\D/g, '');
 const isBlob = (u) => /^https:\/\/[^/]+\.blob\.vercel-storage\.com\//i.test(String(u || ''));
 const upper = (s) => String(s || '').trim().toUpperCase();
 
+// Штрихкод книги: ISBN-13 (978/979…) как есть; верный ISBN-10 → EAN-13 «978» + 9 цифр + контрольная.
+function isbnBarcode(isbn) {
+  const raw = String(isbn == null ? '' : isbn).toUpperCase().replace(/[^0-9X]/g, '');
+  if (/^97[89]\d{10}$/.test(raw)) return raw;
+  if (!/^\d{9}[\dX]$/.test(raw)) return '';
+  const sum10 = raw.split('').reduce((s, ch, i) => s + (ch === 'X' ? 10 : Number(ch)) * (10 - i), 0);
+  if (sum10 % 11 !== 0) return '';
+  const body = `978${raw.slice(0, 9)}`;
+  const sum = body.split('').reduce((s, ch, i) => s + Number(ch) * (i % 2 ? 3 : 1), 0);
+  return body + ((10 - (sum % 10)) % 10);
+}
+
 function priceWithMarkup(base, markupPercent) {
   const b = Number(base);
   if (!(b > 0)) return null;
@@ -451,8 +463,7 @@ function createKaspiWbService({ store, kaspiCard, priceBook, images, design, ai,
   // ---------- создание ----------
   function draftFromKaspi(k, code, settings) {
     const specs = normalizeSpecs(k.specs.map((s) => ({ name: s.name, value: s.value })));
-    const isbn = digits(k.fields.isbn).length >= 10 ? String(k.fields.isbn) : '';
-    const isbn13 = digits(isbn);
+    const isbn = String(k.fields.isbn || '').toUpperCase().replace(/[^0-9X]/g, '').length >= 10 ? String(k.fields.isbn) : '';
     const title = fitTitle(k.title);
     const d = baseDraft({
       source: 'kaspi',
@@ -465,7 +476,7 @@ function createKaspiWbService({ store, kaspiCard, priceBook, images, design, ai,
       kaspiSpecs: specs,
       images: k.images.slice(0, MAX_IMAGES),
       isbn,
-      barcode: /^97[89]\d{10}$/.test(isbn13) ? isbn13 : digits(k.fields.barcode).slice(0, 14),
+      barcode: isbnBarcode(isbn) || digits(k.fields.barcode).slice(0, 14),
       dims: { ...settings.dims, ...dimsFromSpecs(k.specs) },
       kaspi: { price: k.price, title: k.title, via: k.via },
     }, settings);
@@ -509,7 +520,7 @@ function createKaspiWbService({ store, kaspiCard, priceBook, images, design, ai,
       images: (Array.isArray(body.images) ? body.images : String(body.images || '').split('\n')).map((u) => String(u).trim()).filter((u) => /^https:\/\//i.test(u)).slice(0, MAX_IMAGES),
       article: upper(str(body.article, 72)),
       isbn,
-      barcode: /^97[89]\d{10}$/.test(digits(isbn)) ? digits(isbn) : digits(body.barcode).slice(0, 14),
+      barcode: isbnBarcode(isbn) || digits(body.barcode).slice(0, 14),
     }, settings);
     if (!d.title) throw bad('Укажите название товара');
     if (d.article && !SKU_RE.test(d.article)) throw bad('Артикул: только латиница, цифры, «-» и «_»');
@@ -985,5 +996,5 @@ function createKaspiWbService({ store, kaspiCard, priceBook, images, design, ai,
 
 module.exports = {
   createKaspiWbService, STATUSES, STATUS_RU, TITLE_MAX,
-  priceWithMarkup, wbPrice, fitTitle, cleanDescription, dimsFromSpecs, heuristicChars, charValue, mergeChars, normalizeDims,
+  priceWithMarkup, wbPrice, fitTitle, isbnBarcode, cleanDescription, dimsFromSpecs, heuristicChars, charValue, mergeChars, normalizeDims,
 };

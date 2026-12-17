@@ -12,7 +12,7 @@ const wbContent = require('../lib/cards/wb-content');
 const imagesReal = require('../lib/cards/images');
 const kaspiCardReal = require('../lib/cards/kaspi-card');
 const {
-  createKaspiWbService, wbPrice, fitTitle, dimsFromSpecs, charValue, heuristicChars, priceWithMarkup,
+  createKaspiWbService, wbPrice, fitTitle, dimsFromSpecs, charValue, heuristicChars, priceWithMarkup, isbnBarcode,
 } = require('../lib/cards/kaspi-wb-service');
 
 const FIXTURE = fs.readFileSync(path.join(__dirname, 'fixtures/kaspi-product-166628759.html'), 'utf8');
@@ -399,4 +399,12 @@ test('одинаковый артикул в двух черновиках: со
   await assert.rejects(s.service.save({ id, patch: { article: 'KITAPENT00099' } }), /уже в другом черновике/);
   const pv2 = await s.service.preview({ id, origin: 'https://site' });
   assert.deepEqual(pv2.errors, []);
+});
+
+test('штрихкод из ISBN: ISBN-13 как есть, верный ISBN-10 → EAN-13 978…, неверный — пусто', () => {
+  assert.equal(isbnBarcode('978-5-392-44861-6'), '9785392448616');
+  assert.equal(isbnBarcode('9965-07-369-4'), '9789965073694');
+  assert.equal(isbnBarcode('0-306-40615-2'), '9780306406157');
+  assert.equal(isbnBarcode('9965-07-369-5'), '', 'неверная контрольная цифра ISBN-10');
+  assert.equal(isbnBarcode('12345'), '');
 });

@@ -90,6 +90,17 @@ test('описание: строка с HTML и массив абзацев', ()
   assert.equal(kc.maxImageUrl('https://resources.cdn-kaspi.kz/img/m/p/a.jpg?format=gallery-medium'), 'https://resources.cdn-kaspi.kz/img/m/p/a.jpg');
 });
 
+test('описание: одинаковый текст в description и descriptions не повторяется', () => {
+  const text = 'Назар аударыңыз! Кітаптың сапасы орташа.\nОбратите внимание! Качество книги — среднее.';
+  const page = FIXTURE.replace('"description":null', `"description":${JSON.stringify(text.replace('\n', '<br>'))}`)
+    .replace('"descriptions":[]', `"descriptions":${JSON.stringify([{ title: 'Описание', text: text.replace('\n', '<br>') }, { title: 'Состав', text: 'Сборник заданий' }])}`);
+  assert.ok(FIXTURE.includes('"description":null'));
+  assert.equal(kc.parseHtml(page).description, `${text}\n\nСостав\nСборник заданий`);
+  // короткий блок, целиком входящий в длинный, заменяется длинным
+  const page2 = FIXTURE.replace('"description":null', '"description":"Кратко"').replace('"descriptions":[]', '"descriptions":["Кратко. А подробнее — здесь."]');
+  assert.equal(kc.parseHtml(page2).description, 'Кратко. А подробнее — здесь.');
+});
+
 test('fetchProduct: через ретранслятор (режим product), секрет не в журнале', async () => {
   const relay = loadRelay({ kaspi: (url) => (url === 'https://kaspi.kz/shop/p/-166628759/' ? { status: 200, body: FIXTURE } : { status: 404 }) });
   const seen = [];
