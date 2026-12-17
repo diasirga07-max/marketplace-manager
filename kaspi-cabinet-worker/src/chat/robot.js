@@ -16,6 +16,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 function createChatRobot({ cfg, state, site, notify, log, kc = defaultKc, productInfo, now = () => Date.now() }) {
   let lastProbeAt = 0;
+  let pausedUntil = 0; // после сбоя открытия чатов не долбим тот же список каждые 2 минуты
   let status = { lastRunAt: 0, listFound: null, listSelector: '', lastError: '', checked: 0 };
 
   async function saveProbe(page, why) {
@@ -152,6 +153,7 @@ function createChatRobot({ cfg, state, site, notify, log, kc = defaultKc, produc
     status = { ...status, lastRunAt: now(), lastError: '' };
     const clock = R.almatyNow(now());
     if (!R.inWindow(clock.minutes, cfg.workFrom, cfg.workUntil)) return { skipped: 'вне часов работы' };
+    if (now() < pausedUntil) return { skipped: 'пауза после сбоя открытия чатов' };
 
     const opened = await kc(page, 'openList');
     status.listFound = Boolean(opened.ok);
@@ -164,10 +166,18 @@ function createChatRobot({ cfg, state, site, notify, log, kc = defaultKc, produc
 
     const done = new Set();
     let checked = 0;
+    let failedOpens = 0;
     for (let round = 0; round < cfg.chatsPerRun; round += 1) {
       const list = await kc(page, 'listChats');
       if (!list.ok) break;
-      const next = list.chats.find((c) => {
+      const chats = list.chats.filter((c) => !R.isCabinetTab(c.lines));
+      if (round === 0 && list.chats.length && !chats.length) {
+        status.listFound = false;
+        status.lastError = 'Вместо списка чатов найдены вкладки кабинета';
+        await saveProbe(page, status.lastError);
+        return { error: status.lastError };
+      }
+      const next = chats.find((c) => {
         const s = sig(c.lines);
         if (done.has(s)) return false;
         const name = R.buyerName(c.lines);
@@ -180,11 +190,31 @@ function createChatRobot({ cfg, state, site, notify, log, kc = defaultKc, produc
       const listName = R.buyerName(next.lines);
       checked += 1;
       let outcome;
+      let openFailed = false;
       try {
         const open = await kc(page, 'openChatAt', { index: next.index });
+        openFailed = !open.ok;
         outcome = open.ok ? await handleOpenChat(page, listName) : { result: 'error', note: open.error };
       } catch (error) {
+        openFailed = /Execution context was destroyed|navigation|Target (page|closed)/i.test(error.message);
         outcome = { result: 'error', note: error.message };
+      }
+      if (openFailed) {
+        // Клик не открыл чат (или увёл страницу): список, скорее всего, не тот.
+        // Одна запись об ошибке, снимок разметки и пауза, а не ошибка на каждый пункт каждые 2 минуты.
+        failedOpens += 1;
+        const navigated = /Execution context was destroyed|navigation/i.test(outcome.note || '');
+        if (navigated || failedOpens >= 2) {
+          day.errors += 1;
+          status.lastError = `Чаты не открываются (${outcome.note || 'ошибка'}), пауза ${cfg.pauseAfterOpenFailMinutes || 30} мин`;
+          state.note(status.lastError);
+          pausedUntil = now() + (cfg.pauseAfterOpenFailMinutes || 30) * 60_000;
+          await saveProbe(page, status.lastError);
+          state.save();
+          await kc(page, 'back').catch(() => false);
+          status.checked = checked;
+          return { checked, error: status.lastError };
+        }
       }
       const name = outcome.name || listName;
       const memo = state.chat(listName || name || s);
