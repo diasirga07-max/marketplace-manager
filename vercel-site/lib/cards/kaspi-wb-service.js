@@ -14,6 +14,11 @@
 // карточка нашлась по артикулу → «Создана на WB» и загрузка фото (POST /content/v3/media/save);
 // артикул попал в список несозданных → «Ошибка» с текстом WB.
 // Карточку с уже существующим на WB артикулом раздел не создаёт и существующие карточки WB не меняет.
+//
+// Автодобавление (очередь 'kwb-queue'): вставили ссылки → каждая проходит шаги fetch → subject → fill → finish →
+// photos → send. Шаги выполняет op=kwb-auto-step (страница раздела вызывает его подряд, пока открыта) и
+// op=kwb-auto-cron (Vercel Cron, когда страница закрыта). Один исполнитель за раз (аренда 'kwb-runner').
+// Без ошибок предпросмотра и с «Отправлять автоматически» карточка уходит на WB сама; иначе — «Нужно поправить».
 
 const crypto = require('node:crypto');
 const cr = require('./copyright');
@@ -30,7 +35,7 @@ const MAX_PAGE_CHARS = 3_000_000;
 const SKU_RE = /^[A-Za-z0-9_-]{1,72}$/;
 const CURRENCY_RE = /^[A-Z]{3}$/;
 const DIM_KEYS = ['length', 'width', 'height', 'weightBrutto'];
-const DEFAULT_SETTINGS = Object.freeze({ markupPercent: 0, copyright: false, currency: '', rate: null, dims: { length: null, width: null, height: null, weightBrutto: null } });
+const DEFAULT_SETTINGS = Object.freeze({ markupPercent: 0, copyright: false, currency: '', rate: null, autoSend: true, dims: { length: null, width: null, height: null, weightBrutto: null } });
 const CRON_BATCH = 5;
 const MIN_W = 700;
 const MIN_H = 900;
@@ -103,7 +108,7 @@ function normalizeSpecs(value) {
     if (!x) continue;
     const name = str(x.name, 120).trim();
     const v = str(Array.isArray(x.value) ? x.value.join(', ') : x.value, 1000).trim();
-    if (!name || !v || seen.has(name.toLowerCase())) continue;
+    if (!name || !v || seen.has(name.toLowerCase()) || /^код товара/i.test(name)) continue;
     seen.add(name.toLowerCase());
     out.push({ name, value: v });
   }
@@ -303,6 +308,7 @@ function createKaspiWbService({ store, kaspiCard, priceBook, images, design, ai,
     return {
       markupPercent: Number(s.markupPercent) || 0,
       copyright: s.copyright === true,
+      autoSend: s.autoSend !== false,
       currency: CURRENCY_RE.test(String(s.currency || '')) ? String(s.currency) : '',
       rate: Number(s.rate) > 0 ? Number(s.rate) : null,
       dims: normalizeDims(s.dims || {}),
@@ -495,7 +501,7 @@ function createKaspiWbService({ store, kaspiCard, priceBook, images, design, ai,
     if (html != null && (typeof html !== 'string' || html.length > MAX_PAGE_CHARS)) throw bad('Данные страницы Kaspi слишком большие или повреждены');
     const k = html
       ? { ...kaspiCard.parseHtml(html, { code }), via: 'browser' }
-      : await timed('Kaspi: страница товара', () => kaspiCard.fetchProduct(code), { budget: 32000, detail: (r) => `${r.via} specs=${r.specs.length} фото=${r.images.length}` });
+      : await timed('Kaspi: страница товара', () => kaspiCard.fetchProduct(code, { budgetMs: 44000 }), { budget: 46000, detail: (r) => `${r.via} specs=${r.specs.length} фото=${r.images.length}` });
     if (html && k.code && k.code !== code) throw bad(`Данные страницы (товар ${k.code}) не совпадают со ссылкой (${code}) — откройте товар заново и нажмите «→ WB»`);
     const settings = await getSettings();
     const d = draftFromKaspi(k, code, settings);
@@ -622,6 +628,231 @@ function createKaspiWbService({ store, kaspiCard, priceBook, images, design, ai,
     return { title: fitTitle(String(out || '').replace(/^["«]|["»]$/g, '')) || d.title };
   }
 
+
+  // ---------- AI: описание, когда на Kaspi его нет ----------
+  async function aiWriteDescription(req, d) {
+    const out = await timed('AI описание WB', () => ai.chat(req,
+      'Ты пишешь описание товара для карточки Wildberries. По-русски, 600–1500 символов, 2–4 абзаца, только по данным ниже — '
+      + 'без выдуманных фактов, без ссылок, цен, e-mail и эмодзи, без слов «хит», «скидка». Ответь только текстом описания.',
+      [`Товар: ${d.title}`, `Название на Kaspi: ${(d.kaspi && d.kaspi.title) || '—'}`, `Бренд: ${d.brand || '—'}`,
+        `Характеристики:\n${d.kaspiSpecs.map((x) => `${x.name}: ${x.value}`).join('\n').slice(0, 2500)}`].join('\n'), { maxTokens: 1500 }), { budget: 20000 });
+    const text = cleanDescription(out).slice(0, DESC_MAX);
+    if (text.length < 100) throw new Error('AI вернул слишком короткое описание');
+    return text;
+  }
+
+  // Шаг автодобавления: название до 60 символов через AI (если Kaspi-название пришлось обрезать) и описание через AI
+  // (если на Kaspi его нет). Без AI — обрезанное название остаётся, пустое описание — «Нужно поправить».
+  async function autoFinish(req, { id }) {
+    const d0 = await find(id);
+    const fixes = {};
+    const problems = [];
+    if (d0.notes.title || d0.title.length > TITLE_MAX) {
+      try {
+        const r = await aiTitle(req, { id });
+        if (r.title && r.title.length <= TITLE_MAX) fixes.title = r.title;
+      } catch (error) { problems.push(error.message); }
+    }
+    if (!d0.description) {
+      try { fixes.description = await aiWriteDescription(req, d0); } catch (error) { problems.push(error.message); }
+    }
+    const d = await patch(id, (x) => {
+      if (fixes.title) { x.title = fixes.title; x.notes.title = 'Название сокращено AI до 60 символов — проверьте'; }
+      if (fixes.description) { x.description = fixes.description; x.notes.description = 'На Kaspi не было описания — его написал AI, проверьте'; }
+    });
+    return { draft: d, fixed: Object.keys(fixes), problems };
+  }
+
+  // ---------- очередь автодобавления ----------
+  const AUTO_STAGES = ['fetch', 'subject', 'fill', 'finish', 'photos', 'send'];
+  const FINAL_STAGES = ['sent', 'ready', 'attention', 'failed', 'skipped'];
+  // Сколько может длиться шаг (с) — новый шаг в том же запросе начинается, только если успевает до конца 60 с.
+  const STAGE_MAX_MS = { fetch: 58_000, subject: 50_000, fill: 22_000, finish: 40_000, photos: 22_000, send: 52_000 };
+  const STAGE_RU = {
+    fetch: 'В очереди: страница Kaspi', subject: 'Предмет WB', fill: 'Характеристики (AI)', finish: 'Название и описание',
+    photos: 'Фото', send: 'Проверка и отправка на WB', sent: 'Отправлено на WB', ready: 'Готово к отправке',
+    attention: 'Нужно поправить', failed: 'Ошибка', skipped: 'Пропущено',
+  };
+  const MAX_ENQUEUE = 100;
+  const MAX_QUEUE = 400;
+  const MAX_TRIES = 3;
+  const LEASE_MS = 75_000;
+
+  async function queue(fresh = false) {
+    const v = await store.getValue('kwb-queue', [], { fresh });
+    return Array.isArray(v) ? v : [];
+  }
+
+  async function mutateQueue(fn) {
+    const list = await queue(true);
+    const result = await fn(list);
+    await store.set('kwb-queue', list.slice(-MAX_QUEUE));
+    return result;
+  }
+
+  async function updateJob(jobId, fields) {
+    return mutateQueue((list) => {
+      const j = list.find((x) => x.id === jobId);
+      if (j) Object.assign(j, fields, { updatedAt: now() });
+      return j;
+    });
+  }
+
+  function queueView(list) {
+    const counts = { all: list.length, active: 0 };
+    FINAL_STAGES.forEach((k) => { counts[k] = 0; });
+    for (const j of list) {
+      if (AUTO_STAGES.includes(j.stage)) counts.active += 1;
+      else counts[j.stage] = (counts[j.stage] || 0) + 1;
+    }
+    return {
+      jobs: list.slice().reverse().slice(0, 200).map((j) => ({ ...j, stageRu: STAGE_RU[j.stage] || j.stage, active: AUTO_STAGES.includes(j.stage) })),
+      counts,
+      stages: STAGE_RU,
+    };
+  }
+
+  async function queueData() {
+    return queueView(await queue());
+  }
+
+  async function enqueue({ urls } = {}) {
+    const lines = (Array.isArray(urls) ? urls : String(urls || '').split('\n')).map((u) => String(u).trim()).filter(Boolean);
+    if (!lines.length) throw bad('Вставьте ссылки или коды товаров Kaspi');
+    if (lines.length > MAX_ENQUEUE) throw bad(`За раз — до ${MAX_ENQUEUE} ссылок`);
+    const settings = await getSettings();
+    if (settings.autoSend && (!settings.currency || DIM_KEYS.some((k) => !(Number(settings.dims[k]) > 0)))) {
+      throw bad('Сначала заполните «Настройки WB»: валюту цен и габариты с весом по умолчанию — без них карточки не отправятся');
+    }
+    if (!wbApi.configured()) throw bad('Токен WB не задан (WB_CONTENT_TOKEN в Vercel)', 'not_configured');
+    const list0 = await drafts();
+    const invalid = [];
+    const skipped = [];
+    const added = await mutateQueue((list) => {
+      const out = [];
+      const activeCodes = new Set(list.filter((j) => AUTO_STAGES.includes(j.stage)).map((j) => j.code));
+      for (const url of lines) {
+        const code = kaspiCard.parseCode(url);
+        if (!code) { invalid.push(url); continue; }
+        if (activeCodes.has(code)) { skipped.push({ url, reason: 'уже в очереди' }); continue; }
+        const sentDraft = list0.find((x) => x.kaspiCode === code && ['sent', 'created'].includes(x.status));
+        if (sentDraft) { skipped.push({ url, reason: sentDraft.status === 'created' ? 'уже создан на WB' : 'уже отправлен на WB', draftId: sentDraft.id }); continue; }
+        activeCodes.add(code);
+        const t = now();
+        const job = { id: crypto.randomUUID(), url, code, stage: 'fetch', draftId: '', title: '', message: STAGE_RU.fetch, tries: 0, lockUntil: 0, addedAt: t, updatedAt: t };
+        list.push(job);
+        out.push(job);
+      }
+      return out;
+    });
+    return { added: added.length, skipped, invalid, ...queueView(await queue()) };
+  }
+
+  async function queueRetry({ id }) {
+    const job = await mutateQueue((list) => {
+      const j = list.find((x) => x.id === String(id || ''));
+      if (!j) throw bad('Задание не найдено');
+      if (!['attention', 'failed', 'ready'].includes(j.stage)) throw bad('Задание ещё выполняется');
+      Object.assign(j, { stage: j.draftId ? 'subject' : 'fetch', tries: 0, lockUntil: 0, message: 'Повтор', updatedAt: now() });
+      return j;
+    });
+    return { job, ...queueView(await queue()) };
+  }
+
+  async function queueClear() {
+    await mutateQueue((list) => {
+      const keep = list.filter((j) => AUTO_STAGES.includes(j.stage));
+      list.splice(0, list.length, ...keep);
+    });
+    return queueView(await queue());
+  }
+
+  // Один шаг одного задания → { stage, message, draftId?, title? }
+  async function runStage(req, job, origin) {
+    const id = job.draftId;
+    switch (job.stage) {
+      case 'fetch': {
+        const r = await fromKaspi(req, { url: job.code });
+        const d = r.draft;
+        if (['sent', 'created'].includes(d.status)) return { stage: 'skipped', message: 'Этот товар уже отправлен на WB', draftId: d.id, title: d.title };
+        return { stage: 'subject', message: `Скопировано с Kaspi: фото ${d.images.length}, характеристик ${d.kaspiSpecs.length}`, draftId: d.id, title: d.title };
+      }
+      case 'subject': {
+        const d0 = await find(id);
+        if (d0.subjectId && d0.chars.length) return { stage: 'fill', message: `Предмет: ${d0.subjectName}` };
+        const r = await autoSubject(req, { id });
+        if (!r.picked) return { stage: 'attention', message: 'Предмет WB не подобран — откройте черновик и выберите предмет, затем «Повторить»' };
+        return { stage: 'fill', message: `Предмет: ${r.draft.subjectName}` };
+      }
+      case 'fill': {
+        const r = await autofill(req, { id });
+        return { stage: 'finish', message: `Характеристик заполнено: ${r.draft.chars.filter((c) => String(c.value || '').trim()).length} из ${r.draft.chars.length}` };
+      }
+      case 'finish': {
+        const r = await autoFinish(req, { id });
+        return { stage: 'photos', message: r.fixed.length ? `AI: ${r.fixed.map((f) => (f === 'title' ? 'название' : 'описание')).join(' и ')}` : 'Название и описание в порядке', title: r.draft.title };
+      }
+      case 'photos': {
+        const r = await photos({ id });
+        if (r.left > 0 && !r.converted) throw Object.assign(new Error(r.errors[0] ? `Фото не подготовлены: ${r.errors[0].error}` : 'Фото не подготовлены'), { code: 'photos' });
+        return r.left > 0 ? { stage: 'photos', message: `Фото: осталось ${r.left}` } : { stage: 'send', message: 'Фото готовы' };
+      }
+      case 'send': {
+        const p = await preview({ id, origin });
+        if (!p.ready) return { stage: 'attention', message: p.errors.map((e) => e.message).join('; ') };
+        const settings = await getSettings();
+        if (!settings.autoSend) return { stage: 'ready', message: 'проверьте черновик и нажмите «На WB»' };
+        try {
+          await submit({ id, origin });
+        } catch (error) {
+          if (['wb_exists', 'wb_rejected', 'bad_request'].includes(error.code) || error.status === 400) return { stage: 'attention', message: error.message };
+          throw error;
+        }
+        return { stage: 'sent', message: 'карточка появится на WB в течение 30 минут' };
+      }
+      default:
+        return { stage: job.stage, message: job.message };
+    }
+  }
+
+  // Выполняет шаги очереди, пока укладывается в budgetMs. Один исполнитель за раз: страница и крон не мешают друг другу.
+  async function autoStep(req, { origin, budgetMs = 55_000 } = {}) {
+    const started = now();
+    const runner = crypto.randomUUID();
+    const waiting = (await queue(true)).some((j) => AUTO_STAGES.includes(j.stage));
+    if (!waiting) return { busy: false, idle: true, steps: 0, ...queueView(await queue()) };
+    const lease = await store.getValue('kwb-runner', {}, { fresh: true }).catch(() => ({}));
+    if (lease && Number(lease.until) > now()) return { busy: true, steps: 0, ...queueView(await queue()) };
+    await store.set('kwb-runner', { until: now() + LEASE_MS, by: runner });
+    let steps = 0;
+    try {
+      for (;;) {
+        const list = await queue(true);
+        const job = list.find((j) => AUTO_STAGES.includes(j.stage) && !(Number(j.lockUntil) > now()));
+        if (!job) break;
+        if (steps && (now() - started) + STAGE_MAX_MS[job.stage] > budgetMs) break;
+        await updateJob(job.id, { lockUntil: now() + LEASE_MS });
+        let next;
+        try {
+          next = await runStage(req, job, origin);
+          next.tries = next.stage === job.stage ? job.tries : 0;
+        } catch (error) {
+          const tries = (Number(job.tries) || 0) + 1;
+          const hint = error.code === 'kaspi_unavailable' ? ' Можно открыть товар на Kaspi и нажать закладку «→ WB».' : '';
+          next = tries >= MAX_TRIES
+            ? { stage: job.draftId ? 'attention' : 'failed', message: `${error.message}${hint}`, tries }
+            : { stage: job.stage, message: `Повтор ${tries} из ${MAX_TRIES - 1}: ${error.message}`, tries };
+        }
+        await updateJob(job.id, { ...next, lockUntil: 0 });
+        steps += 1;
+        if (now() - started > budgetMs - 5_000) break;
+      }
+    } finally {
+      await store.set('kwb-runner', { until: 0, by: runner }).catch(() => {});
+    }
+    return { busy: false, steps, ...queueView(await queue()) };
+  }
+
   // ---------- список и настройки ----------
   function summary(d) {
     return {
@@ -640,6 +871,7 @@ function createKaspiWbService({ store, kaspiCard, priceBook, images, design, ai,
       counts,
       settings,
       relay: kaspiCard.relayStatus(),
+      kaspiWorker: typeof kaspiCard.workerConfigured === 'function' && kaspiCard.workerConfigured(),
       wbApi: { configured: wbApi.configured(), status: wbApi.status() },
       blob: images.blobConfigured(),
       statuses: STATUS_RU,
@@ -663,6 +895,7 @@ function createKaspiWbService({ store, kaspiCard, priceBook, images, design, ai,
     const settings = {
       markupPercent,
       copyright: input.copyright == null ? prev.copyright : Boolean(input.copyright),
+      autoSend: input.autoSend == null ? prev.autoSend : Boolean(input.autoSend),
       currency,
       rate,
       dims: input.dims ? normalizeDims(input.dims, prev.dims) : prev.dims,
@@ -988,8 +1221,8 @@ function createKaspiWbService({ store, kaspiCard, priceBook, images, design, ai,
   }
 
   return {
-    aiTitle, autofill, autoSubject, check, chooseSubject, cron, data, detectCurrency, fromKaspi, get, manual, photos, preview, priceFor,
-    remove, save, saveSettings, submit, subjectsSearch,
+    aiTitle, autoFinish, autoStep, autofill, autoSubject, check, chooseSubject, cron, data, detectCurrency, enqueue, fromKaspi, get, manual,
+    photos, preview, priceFor, queueClear, queueData, queueRetry, remove, save, saveSettings, submit, subjectsSearch,
     __test: { payloadOf, checks, wbJpeg },
   };
 }

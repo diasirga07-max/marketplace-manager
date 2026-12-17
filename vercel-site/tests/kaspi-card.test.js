@@ -113,6 +113,34 @@ test('fetchProduct: через ретранслятор (режим product), с
   assert.ok(relay.calls.console.every((l) => !l.includes(RELAY.secret)));
 });
 
+test('fetchProduct: сначала воркер (настоящий браузер) — с секретом, без ретранслятора; 404 и ошибки воркера', async () => {
+  const WORKER = { url: 'https://worker.example', secret: 'w-secret' };
+  const seen = [];
+  const workerFetchImpl = async (url, init) => {
+    seen.push({ url: String(url), auth: init.headers.Authorization, body: JSON.parse(init.body) });
+    const code = JSON.parse(init.body).code;
+    if (code === '166628759') return new Response(JSON.stringify({ ok: true, code, status: 200, found: true, html: FIXTURE, title: 'x' }), { status: 200 });
+    if (code === '404404') return new Response(JSON.stringify({ ok: true, code, status: 404, found: false, error: 'Товар не найден на Kaspi (404)' }), { status: 200 });
+    return new Response(JSON.stringify({ ok: false, error: 'Not found' }), { status: 404 });
+  };
+  const noRelay = async () => { throw new Error('ретранслятор не нужен'); };
+  const p = await kc.fetchProduct('https://kaspi.kz/shop/p/x-166628759/', { worker: WORKER, workerFetchImpl, relay: RELAY, relayFetchImpl: noRelay, fetchImpl: noRelay });
+  assert.equal(p.via, 'worker');
+  assert.equal(p.title, 'Книга Лермонтов М. Ю: Герой нашего времени');
+  assert.deepEqual(seen[0], { url: 'https://worker.example/kaspi-product', auth: 'Bearer w-secret', body: { code: '166628759' } });
+  await assert.rejects(kc.fetchProduct('404404', { worker: WORKER, workerFetchImpl, relay: null, fetchImpl: noRelay }), (e) => e.code === 'kaspi_not_found');
+  // старый воркер без /kaspi-product → ретранслятор, а в ошибке — подсказка обновить воркер
+  const relay = loadRelay({ kaspi: () => ({ status: 200, body: FIXTURE }) });
+  const viaR = await kc.fetchProduct('777777', { worker: WORKER, workerFetchImpl, relay: RELAY, relayFetchImpl: viaRelay(relay, []), fetchImpl: noRelay });
+  assert.equal(viaR.via, 'relay');
+  await assert.rejects(kc.fetchProduct('777777', { worker: WORKER, workerFetchImpl, relay: null, fetchImpl: async () => new Response('', { status: 429 }) }), (e) => {
+    assert.equal(e.code, 'kaspi_unavailable');
+    assert.match(e.message, /обновите воркер на Railway/);
+    assert.doesNotMatch(e.message, /w-secret/);
+    return true;
+  });
+});
+
 test('fetchProduct: ретранслятор получил HTTP 200 без данных товара — прямая попытка, затем понятная ошибка с закладкой', async () => {
   const stub = '<html><head><title>Kaspi.kz — проверка</title></head><body>подождите…</body></html>';
   const relay = loadRelay({ kaspi: () => ({ status: 200, body: stub }) });

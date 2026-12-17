@@ -9,6 +9,9 @@
 // (KASPI_OFFERS_RELAY_URL, KASPI_RELAY_SECRET). Без ретранслятора — одна прямая попытка; не вышло → ошибка
 // kaspi_unavailable, и UI предлагает заполнить карточку вручную.
 //
+// Первым идёт воркер на Railway (kaspi-cabinet-worker, POST /kaspi-product): он открывает страницу в настоящем
+// Chromium — серверам Vercel и Google Kaspi отдаёт страницу без данных товара. Адрес — KASPI_WORKER_URL,
+// секрет — как у «Приёмки заказов» (lib/kaspi-worker-secret.js).
 // Разбор сверен с живой страницей (tests/fixtures/kaspi-product-166628759.html):
 //   <script> BACKEND.components.item = {
 //     card: { id, title, categoryId, price, promoConditions: { brand, categoryCodes: ['Fiction','Books',…] } },
@@ -22,12 +25,14 @@
 // Фото: самый большой размер — ссылка CDN без ?format (= gallery-large, 900×1200).
 
 const offers = require('../demping/offers');
+const { kaspiWorkerSecret } = require('../kaspi-worker-secret');
 
 const CDN = 'https://resources.cdn-kaspi.kz/img/m/p/';
 const IMAGE_RE = /^https:\/\/resources\.cdn-kaspi\.kz\/[^\s"'<>]+$/i;
 const USER_AGENT = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
 const RELAY_TIMEOUT_MS = 28_000; // один код: холодный старт Apps Script + ~2–3 с Kaspi
 const DIRECT_TIMEOUT_MS = 8_000;
+const WORKER_TIMEOUT_MS = 30_000; // открыть страницу в Chromium воркера: обычно 4–12 с
 const IMAGE_TIMEOUT_MS = 10_000;
 const MAX_IMAGE_BYTES = 12 * 1024 * 1024;
 
@@ -337,14 +342,65 @@ function pageError(status, how) {
   return new KaspiCardError(`Kaspi ответил HTTP ${status} (${how})`, 'kaspi_unavailable', status);
 }
 
-// Код → разобранная карточка. Сначала ретранслятор, затем одна прямая попытка.
-async function fetchProduct(input, { relay = offers.relayConfig(), fetchImpl = fetch, relayFetchImpl, timeoutMs } = {}) {
+function workerConfig(env = process.env) {
+  const url = String(env.KASPI_WORKER_URL || '').trim().replace(/\/+$/, '');
+  const secret = kaspiWorkerSecret(env);
+  return url && secret && /^https?:\/\//i.test(url) ? { url, secret } : null;
+}
+
+function workerConfigured() {
+  return Boolean(workerConfig());
+}
+
+// Страница товара через воркер → { status, found, body, error }. Секрет не попадает в ошибки и журнал.
+async function workerPage(code, { config, fetchImpl = fetch, timeoutMs = WORKER_TIMEOUT_MS } = {}) {
+  let response;
+  let json = null;
+  try {
+    response = await fetchImpl(`${config.url}/kaspi-product`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${config.secret}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ code }),
+      cache: 'no-store',
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+    json = await response.json().catch(() => null);
+  } catch (error) {
+    const timeout = error && (error.name === 'TimeoutError' || error.name === 'AbortError');
+    return { status: 0, found: false, body: '', error: timeout ? `не ответил за ${Math.round(timeoutMs / 1000)} с` : `недоступен — ${shortText(error && error.message, 100)}` };
+  }
+  if (response.status === 401) return { status: 0, found: false, body: '', error: 'не принял секрет сайта — проверьте GB_ACCESS_CODE на воркере и на Vercel' };
+  if (response.status === 404 && (!json || json.error === 'Not found')) return { status: 0, found: false, body: '', error: 'старая версия без /kaspi-product — обновите воркер на Railway (Redeploy)' };
+  if (!response.ok || !json || json.ok === false) return { status: 0, found: false, body: '', error: shortText((json && json.error) || `HTTP ${response.status}`, 160) };
+  const status = Number(json.status) || 0;
+  const found = Boolean(json.found);
+  return { status, found, body: String(json.html || ''), error: found ? '' : String(json.error || `страница без данных товара (${json.captcha ? 'проверка «я не робот»' : `«${shortText(json.title, 60)}»`})`) };
+}
+
+// Код → разобранная карточка. Воркер (настоящий браузер) → ретранслятор → одна прямая попытка,
+// всё вместе — не дольше budgetMs (запрос сайта ограничен 60 с).
+async function fetchProduct(input, { worker = workerConfig(), relay = offers.relayConfig(), fetchImpl = fetch, relayFetchImpl, workerFetchImpl, timeoutMs, budgetMs = 30_000 } = {}) {
   const code = parseCode(input);
   if (!code) throw new KaspiCardError('Нужна ссылка вида kaspi.kz/shop/p/…-123456789/ или код товара Kaspi', 'bad_request');
+  const started = Date.now();
+  const left = () => budgetMs - (Date.now() - started);
   const problems = [];
-  if (relay) {
+  if (worker) {
+    const w = await workerPage(code, { config: worker, fetchImpl: workerFetchImpl || fetchImpl, timeoutMs: Math.max(5_000, Math.min(WORKER_TIMEOUT_MS, left() - 8_000)) });
+    if (w.found) {
+      try {
+        return { ...parseHtml(w.body, { code }), via: 'worker' };
+      } catch (error) {
+        if (!(error instanceof KaspiCardError) || error.code !== 'kaspi_parse') throw error;
+        problems.push(`воркер: страница без данных товара (${pageSummary(w.body)})`);
+      }
+    } else if (w.status === 404) throw pageError(404, 'через воркер');
+    else problems.push(`воркер ${w.error}`);
+  }
+  if (relay && left() < 8_000) problems.push('ретранслятор пропущен — не хватило времени');
+  else if (relay) {
     try {
-      const [item] = await relayCall({ action: 'product', codes: [code] }, { config: relay, fetchImpl: relayFetchImpl || fetchImpl, timeoutMs });
+      const [item] = await relayCall({ action: 'product', codes: [code] }, { config: relay, fetchImpl: relayFetchImpl || fetchImpl, timeoutMs: Math.min(timeoutMs || RELAY_TIMEOUT_MS, left() - 3_000) });
       if (!item || item.skipped) problems.push('ретранслятор не успел запросить Kaspi');
       else if (Number(item.status) === 200) {
         // Kaspi может отдать серверу (Google) служебную страницу без данных товара с HTTP 200, хотя браузеру отдаёт
@@ -363,10 +419,10 @@ async function fetchProduct(input, { relay = offers.relayConfig(), fetchImpl = f
       if (error instanceof KaspiCardError) throw error;
       problems.push(error.message);
     }
-  } else {
+  } else if (!worker) {
     problems.push(`ретранслятор ${relayStatus()} (KASPI_OFFERS_RELAY_URL, KASPI_RELAY_SECRET)`);
   }
-  const direct = await directPage(code, { fetchImpl });
+  const direct = left() > 2_000 ? await directPage(code, { fetchImpl, timeoutMs: Math.min(DIRECT_TIMEOUT_MS, left() - 1_000) }) : { status: 0, error: 'пропущено — не хватило времени' };
   if (direct.status === 200 && /BACKEND\.components\.item|application\/ld\+json/.test(direct.body || '')) {
     try {
       return { ...parseHtml(direct.body, { code }), via: 'direct' };
@@ -438,5 +494,6 @@ module.exports = {
   parseHtml,
   productUrl,
   relayStatus,
+  workerConfigured,
   __test: { jsonAfter, ldProduct, fieldsOf, relayCall },
 };

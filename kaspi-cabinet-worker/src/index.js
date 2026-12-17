@@ -27,6 +27,7 @@ const { createReviewsRobot } = require('./reviews-robot');
 const { createProductInfo } = require('./product-info');
 const { createSummary } = require('./summary');
 const { createPostpone } = require('./postpone');
+const { createProductPage } = require('./product-page');
 const fs = require('node:fs');
 
 const BLOCK_TEXT = {
@@ -126,6 +127,13 @@ async function main() {
     log,
   });
 
+  // «Копирование карточек» сайта: страница товара витрины Kaspi в настоящем браузере (серверам Kaspi её не отдаёт).
+  const productPage = createProductPage({
+    getContext: () => { const p = session.getPage(); return p ? p.context() : null; },
+    newContext: () => browser.newContext({ locale: 'ru-RU' }),
+    log,
+  });
+
   const server = createServer({
     secret: cfg.workerSecret,
     gate,
@@ -150,6 +158,7 @@ async function main() {
           return { probe: null };
         }
       },
+      'POST /kaspi-product': async (body) => productPage(body),
       'POST /postpone/dates': async (body) => postpone.dates(body),
       'POST /postpone': async (body) => postpone.postpone(body),
       'POST /release': async (body) => {
