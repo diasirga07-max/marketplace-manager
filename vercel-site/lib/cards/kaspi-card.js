@@ -317,6 +317,13 @@ async function directPage(code, { fetchImpl = fetch, timeoutMs = DIRECT_TIMEOUT_
   return { status: response.status, body: await response.text().catch(() => '') };
 }
 
+// «Заголовок», N символов — чтобы по журналу было видно, что отдал Kaspi (капча, выбор города, пустая страница).
+function pageSummary(html) {
+  const text = String(html || '');
+  const title = shortText(decodeEntities((text.match(/<title[^>]*>([^<]*)/i) || [])[1] || ''), 80);
+  return `${title ? `«${title}», ` : 'без заголовка, '}${text.length} симв.`;
+}
+
 function pageError(status, how) {
   if (status === 404) return new KaspiCardError(`Товар не найден на Kaspi (404, ${how})`, 'kaspi_not_found', 404);
   return new KaspiCardError(`Kaspi ответил HTTP ${status} (${how})`, 'kaspi_unavailable', status);
@@ -331,8 +338,18 @@ async function fetchProduct(input, { relay = offers.relayConfig(), fetchImpl = f
     try {
       const [item] = await relayCall({ action: 'product', codes: [code] }, { config: relay, fetchImpl: relayFetchImpl || fetchImpl, timeoutMs });
       if (!item || item.skipped) problems.push('ретранслятор не успел запросить Kaspi');
-      else if (Number(item.status) === 200) return { ...parseHtml(item.body, { code }), via: 'relay' };
-      else if (Number(item.status) === 404) throw pageError(404, 'через ретранслятор');
+      else if (Number(item.status) === 200) {
+        // Kaspi может отдать серверу (Google) служебную страницу без данных товара с HTTP 200, хотя браузеру отдаёт
+        // обычную. Тогда — прямая попытка ниже, а в журнал — что именно пришло (заголовок и длина, без тела).
+        try {
+          return { ...parseHtml(item.body, { code }), via: 'relay' };
+        } catch (error) {
+          if (!(error instanceof KaspiCardError) || error.code !== 'kaspi_parse') throw error;
+          const page = pageSummary(item.body);
+          console.warn(`[cards] Kaspi ${code}: ретранслятор получил HTTP 200 без данных товара — ${page}`);
+          problems.push(`Kaspi отдал ретранслятору страницу без данных товара (${page})`);
+        }
+      } else if (Number(item.status) === 404) throw pageError(404, 'через ретранслятор');
       else problems.push(`Kaspi ответил ретранслятору HTTP ${Number(item.status) || 0}${item.error ? ` (${shortText(item.error, 80)})` : ''}`);
     } catch (error) {
       if (error instanceof KaspiCardError) throw error;
@@ -342,10 +359,16 @@ async function fetchProduct(input, { relay = offers.relayConfig(), fetchImpl = f
     problems.push(`ретранслятор ${relayStatus()} (KASPI_OFFERS_RELAY_URL, KASPI_RELAY_SECRET)`);
   }
   const direct = await directPage(code, { fetchImpl });
-  if (direct.status === 200 && /BACKEND\.components\.item|application\/ld\+json/.test(direct.body || '')) return { ...parseHtml(direct.body, { code }), via: 'direct' };
-  if (direct.status === 404) throw pageError(404, 'напрямую');
-  problems.push(`напрямую Kaspi ${direct.status ? `ответил HTTP ${direct.status}` : direct.error || 'не ответил'}`);
-  throw new KaspiCardError(`Не удалось получить карточку Kaspi: ${problems.join('; ')}. Заполните данные вручную`, 'kaspi_unavailable');
+  if (direct.status === 200 && /BACKEND\.components\.item|application\/ld\+json/.test(direct.body || '')) {
+    try {
+      return { ...parseHtml(direct.body, { code }), via: 'direct' };
+    } catch (error) {
+      if (!(error instanceof KaspiCardError) || error.code !== 'kaspi_parse') throw error;
+      problems.push(`напрямую — страница без данных товара (${pageSummary(direct.body)})`);
+    }
+  } else if (direct.status === 404) throw pageError(404, 'напрямую');
+  else problems.push(`напрямую Kaspi ${direct.status ? `ответил HTTP ${direct.status}` : direct.error || 'не ответил'}`);
+  throw new KaspiCardError(`Kaspi не отдал серверу страницу товара: ${problems.join('; ')}. Откройте товар на kaspi.kz и нажмите закладку сайта — она возьмёт данные из вашего браузера; или заполните вручную`, 'kaspi_unavailable');
 }
 
 // ---------- фото ----------

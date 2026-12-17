@@ -102,6 +102,32 @@ test('fetchProduct: через ретранслятор (режим product), с
   assert.ok(relay.calls.console.every((l) => !l.includes(RELAY.secret)));
 });
 
+test('fetchProduct: ретранслятор получил HTTP 200 без данных товара — прямая попытка, затем понятная ошибка с закладкой', async () => {
+  const stub = '<html><head><title>Kaspi.kz — проверка</title></head><body>подождите…</body></html>';
+  const relay = loadRelay({ kaspi: () => ({ status: 200, body: stub }) });
+  const warn = console.warn;
+  const logged = [];
+  console.warn = (line) => logged.push(String(line));
+  try {
+    let direct = 0;
+    await assert.rejects(kc.fetchProduct('154037693', { relay: RELAY, relayFetchImpl: viaRelay(relay, []), fetchImpl: async () => { direct += 1; return new Response('', { status: 429 }); } }), (e) => {
+      assert.equal(e.code, 'kaspi_unavailable');
+      assert.match(e.message, /без данных товара \(«Kaspi\.kz — проверка», \d+ симв\.\)/);
+      assert.match(e.message, /HTTP 429/);
+      assert.match(e.message, /закладку/);
+      return true;
+    });
+    assert.equal(direct, 1, 'после пустой страницы — одна прямая попытка');
+    assert.ok(logged.some((l) => /154037693.*без данных товара.*«Kaspi\.kz — проверка»/.test(l)));
+    // прямая попытка удалась — карточка есть
+    const ok = await kc.fetchProduct('166628759', { relay: RELAY, relayFetchImpl: viaRelay(relay, []), fetchImpl: async () => new Response(FIXTURE, { status: 200 }) });
+    assert.equal(ok.via, 'direct');
+    assert.equal(ok.title, 'Книга Лермонтов М. Ю: Герой нашего времени');
+  } finally {
+    console.warn = warn;
+  }
+});
+
 test('fetchProduct: ретранслятор не настроен и Kaspi не отвечает — понятная ошибка для ручного ввода', async () => {
   await assert.rejects(kc.fetchProduct('166628759', { relay: null, fetchImpl: async () => new Response('', { status: 403 }) }), (e) => {
     assert.equal(e.code, 'kaspi_unavailable');
