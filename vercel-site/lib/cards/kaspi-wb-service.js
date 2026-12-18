@@ -15,6 +15,8 @@
 // карточка нашлась по артикулу → «Создана на WB» и загрузка фото (POST /content/v3/media/save);
 // артикул попал в список несозданных → «Ошибка» с текстом WB.
 // Карточку с уже существующим на WB артикулом раздел не создаёт и существующие карточки WB не меняет.
+// Бренд: если WB ответил «Бренд «X» не найден», карточка сама уходит заново без бренда (поле brand необязательное),
+// а бренд запоминается ('kwb-brand-missing') — следующие товары с ним сразу идут без бренда.
 //
 // Автодобавление (очередь 'kwb-queue'): вставили ссылки → каждая проходит шаги fetch → subject → fill → finish →
 // photos → send. Шаги выполняет op=kwb-auto-step (страница раздела вызывает его подряд, пока открыта) и
@@ -62,6 +64,11 @@ function isbnBarcode(isbn) {
   const body = `978${raw.slice(0, 9)}`;
   const sum = body.split('').reduce((s, ch, i) => s + Number(ch) * (i % 2 ? 3 : 1), 0);
   return body + ((10 - (sum % 10)) % 10);
+}
+
+// «Бренд «Clever» не найден» — ответ WB для бренда, которого нет в справочнике WB.
+function brandMissing(text) {
+  return /бренд[^;]{0,120}?не\s+найден|brand[^;]{0,120}?not\s+found/i.test(String(text || ''));
 }
 
 function priceWithMarkup(base, markupPercent) {
@@ -467,6 +474,30 @@ function createKaspiWbService({ store, kaspiCard, priceBook, images, design, ai,
     return d;
   }
 
+  // ---------- бренды, которых нет на WB ----------
+  const brandKey = (b) => String(b || '').trim().toLowerCase().replace(/ё/g, 'е');
+
+  async function missingBrands() {
+    const v = await store.getValue('kwb-brand-missing', []).catch(() => []);
+    return new Set((Array.isArray(v) ? v : []).map(brandKey));
+  }
+
+  async function rememberMissingBrand(brand) {
+    const key = brandKey(brand);
+    if (!key) return;
+    const list = await store.getValue('kwb-brand-missing', [], { fresh: true }).catch(() => []);
+    const next = [key, ...(Array.isArray(list) ? list : []).map(brandKey).filter((b) => b && b !== key)].slice(0, 1000);
+    await store.set('kwb-brand-missing', next);
+  }
+
+  // Бренд уже известен как отсутствующий на WB → черновик сразу без бренда (бренд Kaspi остаётся в kaspiBrand).
+  async function dropKnownMissingBrand(d) {
+    if (!d.brand || !(await missingBrands()).has(brandKey(d.brand))) return;
+    d.kaspiBrand = d.brand;
+    d.brand = '';
+    d.notes.brand = `Бренда «${d.kaspiBrand}» нет на WB — карточка пойдёт без бренда`;
+  }
+
   // ---------- создание ----------
   function draftFromKaspi(k, code, settings) {
     const specs = normalizeSpecs(k.specs.map((s) => ({ name: s.name, value: s.value })));
@@ -507,6 +538,7 @@ function createKaspiWbService({ store, kaspiCard, priceBook, images, design, ai,
     if (html && k.code && k.code !== code) throw bad(`Данные страницы (товар ${k.code}) не совпадают со ссылкой (${code}) — откройте товар заново и нажмите «→ WB»`);
     const settings = await getSettings();
     const d = draftFromKaspi(k, code, settings);
+    await dropKnownMissingBrand(d);
     applyPrice(d, await lookupPrice({ kaspiCode: d.kaspiCode }), settings);
     await mutate((list) => { list.push(d); });
     return { draft: d, existing: false };
@@ -534,6 +566,7 @@ function createKaspiWbService({ store, kaspiCard, priceBook, images, design, ai,
     if (d.article && !SKU_RE.test(d.article)) throw bad('Артикул: только латиница, цифры, «-» и «_»');
     d.dims = { ...d.dims, ...dimsFromSpecs(d.kaspiSpecs) };
     if (DIM_KEYS.some((k) => Number(d.dims[k]) > 0)) d.dimsBy = 'kaspi';
+    await dropKnownMissingBrand(d);
     applyPrice(d, await lookupPrice(d.article ? { sku: d.article } : { kaspiCode: code }), settings, { keepArticle: true });
     await mutate((list) => { list.push(d); });
     return { draft: d };
@@ -1147,7 +1180,7 @@ function createKaspiWbService({ store, kaspiCard, priceBook, images, design, ai,
     if (!d.description) errors.push({ field: 'description', message: 'Добавьте описание' });
     else if (d.description.length > DESC_MAX) errors.push({ field: 'description', message: `Описание длиннее ${DESC_MAX} символов (${d.description.length})` });
     else if (d.description.length > DESC_SAFE) warnings.push({ field: 'description', message: `Описание ${d.description.length} символов: в части предметов WB лимит 1000–2000 — если WB вернёт ошибку, сократите` });
-    if (!d.brand) warnings.push({ field: 'brand', message: 'Бренд не указан — WB может отклонить карточку' });
+    if (!d.brand) warnings.push({ field: 'brand', message: 'Бренд не указан — карточка будет «без бренда»' });
     if (!d.subjectId) errors.push({ field: 'subject', message: 'Выберите предмет WB' });
     for (const c of d.chars) {
       const v = charValue(c);
@@ -1219,9 +1252,34 @@ function createKaspiWbService({ store, kaspiCard, priceBook, images, design, ai,
   }
 
   // Статус: карточка нашлась по артикулу → «Создана на WB» + фото; артикул в списке несозданных → «Ошибка».
+  // WB не знает бренд → запомнить бренд, убрать его из карточки и (при автоотправке) сразу отправить заново.
+  async function resendWithoutBrand(d, message, origin, batch = null) {
+    const brand = d.brand;
+    await rememberMissingBrand(brand).catch((e) => console.warn('[cards] kwb brand', e.message));
+    const settings = await getSettings();
+    await patch(d.id, (x) => {
+      if (batch && batch.batchUUID) x.seenBatches = [...(x.seenBatches || []), batch.batchUUID].slice(-20);
+      x.kaspiBrand = x.kaspiBrand || brand;
+      x.brand = '';
+      x.status = settings.autoSend ? 'draft' : 'error';
+      x.error = settings.autoSend ? '' : `${message}. Бренд убран — нажмите «На WB», чтобы отправить без бренда`;
+      x.notes.brand = `Бренда «${brand}» нет на WB — ${settings.autoSend ? 'карточка отправлена заново без бренда' : 'бренд убран, карточка пойдёт без бренда'}`;
+    });
+    if (!settings.autoSend) return { draft: await find(d.id), found: false, resent: false };
+    try {
+      const r = await submit({ id: d.id, origin });
+      return { draft: r.draft, found: false, resent: true };
+    } catch (error) {
+      const updated = await patch(d.id, (x) => { x.status = 'error'; x.error = `Без бренда тоже не отправилось: ${error.message}`; });
+      return { draft: updated, found: false, resent: false };
+    }
+  }
+
   async function check({ id, origin }) {
     const d = await find(id);
     if (!['sent', 'created', 'error'].includes(d.status) || !d.submittedAt) throw bad('Карточка ещё не отправлена на WB');
+    // Уже «Ошибка» из-за бренда (например, до этой доработки) — WB не спрашиваем, сразу отправляем без бренда.
+    if (d.status === 'error' && d.brand && brandMissing(d.error)) return resendWithoutBrand(d, d.error, origin);
     const found = (await timed('WB: поиск карточки', () => wbApi.findCards(d.article), { budget: 15000 }))
       .find((c) => upper(c.vendorCode) === upper(d.article));
     if (found) {
@@ -1255,7 +1313,10 @@ function createKaspiWbService({ store, kaspiCard, priceBook, images, design, ai,
         if (!key) continue;
         const at = Date.parse(b.updatedAt);
         if (Number.isFinite(at) && at < d.submittedAt - 120_000) continue; // ошибка от прошлой отправки
+        if (b.batchUUID && (d.seenBatches || []).includes(b.batchUUID)) continue; // уже обработана (например, бренд)
         const message = (b.errors[key] || []).join('; ') || 'WB не создал карточку (без описания ошибки)';
+        if (!d.brand && d.kaspiBrand && brandMissing(message)) continue; // про бренд, которого в карточке уже нет
+        if (d.brand && brandMissing(message)) return resendWithoutBrand(d, message, origin, b);
         const updated = await patch(id, (x) => { x.status = 'error'; x.error = message; });
         return { draft: updated, found: false };
       }
@@ -1271,7 +1332,8 @@ function createKaspiWbService({ store, kaspiCard, priceBook, images, design, ai,
   async function cron({ origin } = {}) {
     const list = await drafts(true);
     const pending = list.filter((d) => (d.status === 'sent' && now() - d.submittedAt < 3 * 86400_000)
-      || (d.status === 'created' && !d.photosAt && now() - d.submittedAt < 3 * 86400_000));
+      || (d.status === 'created' && !d.photosAt && now() - d.submittedAt < 3 * 86400_000)
+      || (d.status === 'error' && d.brand && d.submittedAt && brandMissing(d.error)));
     if (!pending.length || !wbApi.configured()) return { pending: pending.length, checked: 0 };
     const results = [];
     for (const d of pending.slice(0, CRON_BATCH)) {
@@ -1293,6 +1355,6 @@ function createKaspiWbService({ store, kaspiCard, priceBook, images, design, ai,
 }
 
 module.exports = {
-  createKaspiWbService, STATUSES, STATUS_RU, TITLE_MAX,
+  createKaspiWbService, STATUSES, STATUS_RU, TITLE_MAX, brandMissing,
   priceWithMarkup, wbPrice, fitTitle, isbnBarcode, cleanDescription, dimsFromSpecs, heuristicChars, charValue, mergeChars, normalizeDims,
 };

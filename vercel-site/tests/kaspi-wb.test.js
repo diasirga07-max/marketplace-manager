@@ -559,3 +559,54 @@ test('очередь: старые черновики с общими габар
   assert.equal(r2.jobs[0].stage, 'attention');
   assert.match(r2.jobs[0].message, /габариты и вес/);
 });
+
+test('бренд не найден на WB → карточка сама уходит заново без бренда, бренд запоминается для следующих товаров', async () => {
+  const s = setup({
+    price: { 166628759: { sku: 'KITAPENT00010', basePrice: 2650 }, 222222222: { sku: 'KITAPENT00011', basePrice: 1000 } },
+    wbErrors: [{ batchUUID: 'b', vendorCodes: ['KITAPENT00010'], errors: { KITAPENT00010: ['Бренд «Проспект» не найден'] }, updatedAt: new Date(1_800_000_000_000).toISOString() }],
+  });
+  const id = await readyDraft(s);
+  await s.service.submit({ id, origin: 'https://site' });
+  assert.equal(s.calls.upload[0][0].variants[0].brand, 'Проспект');
+  const r = await s.service.check({ id, origin: 'https://site' });
+  assert.equal(r.resent, true);
+  assert.equal(r.draft.status, 'sent');
+  assert.equal(r.draft.brand, '');
+  assert.equal(r.draft.kaspiBrand, 'Проспект');
+  assert.match(r.draft.notes.brand, /без бренда/);
+  assert.equal(s.calls.upload.length, 2);
+  assert.ok(!('brand' in s.calls.upload[1][0].variants[0]), 'вторая отправка — без бренда');
+  assert.deepEqual(s.db['kwb-brand-missing'], ['проспект']);
+  // ошибка от первой отправки в списке WB больше не считается (бренда в карточке уже нет)
+  const again = await s.service.check({ id, origin: 'https://site' });
+  assert.equal(again.draft.status, 'sent');
+  assert.equal(s.calls.upload.length, 2);
+  // следующий товар с тем же брендом — сразу без бренда
+  const { draft: next } = await s.service.fromKaspi({}, { url: '222222222', html: FIXTURE.replace(/166628759/g, '222222222') });
+  assert.equal(next.brand, '');
+  assert.equal(next.kaspiBrand, 'Проспект');
+  assert.match(next.notes.brand, /нет на WB/);
+});
+
+test('старые «Ошибки» из-за бренда переотправляет крон; без автоотправки — бренд убирается, отправка по кнопке', async () => {
+  const s = setup({ price: { 166628759: { sku: 'KITAPENT00010', basePrice: 2650 } } });
+  const id = await readyDraft(s);
+  await s.service.submit({ id, origin: 'https://site' });
+  const row = s.db['kwb-drafts'].find((x) => x.id === id);
+  row.status = 'error';
+  row.error = 'Бренд «Проспект» не найден';
+  const r = await s.service.cron({ origin: 'https://site' });
+  assert.equal(r.checked, 1);
+  assert.equal(r.results[0].status, 'sent');
+  assert.equal(s.calls.upload.length, 2);
+  const m = setup({ price: { 166628759: { sku: 'KITAPENT00010', basePrice: 2650 } }, wbErrors: [{ vendorCodes: ['KITAPENT00010'], errors: { KITAPENT00010: ['Бренд «Проспект» не найден'] }, updatedAt: '' }] });
+  const id2 = await readyDraft(m);
+  await m.service.saveSettings({ autoSend: false });
+  await m.service.submit({ id: id2, origin: 'https://site' });
+  const c = await m.service.check({ id: id2, origin: 'https://site' });
+  assert.equal(c.resent, false);
+  assert.equal(c.draft.status, 'error');
+  assert.equal(c.draft.brand, '');
+  assert.match(c.draft.error, /нажмите «На WB»/);
+  assert.equal(m.calls.upload.length, 1);
+});
