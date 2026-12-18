@@ -78,7 +78,8 @@ async function migrate(key) {
 async function writeBlob(key, entry) {
   const { put } = sdk();
   const name = `${prefix(key)}${String(entry.savedAt).padStart(15, '0')}-${crypto.randomBytes(4).toString('hex')}.json`;
-  await put(name, JSON.stringify(entry), {
+  const body = JSON.stringify(entry);
+  const blob = await put(name, body, {
     access: 'public',
     contentType: 'application/json',
     addRandomSuffix: false,
@@ -89,6 +90,7 @@ async function writeBlob(key, entry) {
     const old = all.slice(0, Math.max(0, all.length - KEEP));
     if (old.length) await sdk().del(old.map((b) => b.url));
   }).catch((e) => console.warn('[cards] Blob cleanup', e.message)));
+  return { url: (blob && blob.url) || '', body };
 }
 
 async function get(key, { fresh = false } = {}) {
@@ -126,8 +128,10 @@ async function set(key, value) {
   const entry = { savedAt: Date.now(), value };
   const t = Date.now();
   try {
-    await writeBlob(key, entry);
-    MEM.set(key, { entry, url: '', readAt: Date.now() });
+    const written = await writeBlob(key, entry);
+    // Remember what was written (a copy, so later changes of `value` by the caller do not leak in):
+    // the next read of this key only lists versions and skips the download when the newest one is ours.
+    MEM.set(key, { entry: JSON.parse(written.body), url: written.url, readAt: Date.now() });
     STATE.lastWriteMs = Date.now() - t;
   } catch (error) {
     STATE.lastError = `write ${key}: ${error.message}`;

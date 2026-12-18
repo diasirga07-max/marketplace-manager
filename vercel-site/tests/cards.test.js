@@ -492,6 +492,17 @@ test('blob store: versions are immutable, latest wins, sheet copy runs in backgr
     await new Promise((r) => setTimeout(r, 10));
     assert.deepEqual(await store.getValue('kwb-queue', [], { fresh: true }), [{ id: 'j1' }]);
     assert.ok(!sheetWrites.includes('kwb-queue'), 'no Google Sheet history copy for kwb-* keys (shared Sheets quota)');
+    // what was just written is not downloaded again (only listed), and the caller's later edits do not leak into it
+    const written = [{ id: 'j2' }];
+    await store.set('kwb-queue', written);
+    written[0].id = 'changed';
+    let downloads = 0;
+    const countFetch = global.fetch;
+    global.fetch = async (...a) => { downloads += 1; return countFetch(...a); };
+    await new Promise((r) => setTimeout(r, 2100));
+    assert.deepEqual(await store.getValue('kwb-queue', [], { fresh: true }), [{ id: 'j2' }]);
+    assert.equal(downloads, 0, 'own last write is reused');
+    global.fetch = countFetch;
   } finally {
     global.fetch = realFetch;
     delete process.env.BLOB_READ_WRITE_TOKEN;
@@ -634,6 +645,19 @@ test('Gemini: no key → «AI недоступен», 404 model → next model, 
     assert.equal(await aiMod.rewriteTitle({}, { title: 'x', brand: 'b' }), 'Книга для детей Сказки КЛЭВРИКА');
     assert.ok(seen.some((u) => /gemini-3\.1-flash-lite:generateContent/.test(u)));
     assert.ok(!seen.some((u) => /ai-gateway/.test(u)), 'AI Gateway is not called');
+    // 503 «high demand» on one model → the next Flash-Lite model answers
+    seen.length = 0;
+    global.fetch = async (url) => {
+      seen.push(String(url));
+      if (/gemini-3\.1-flash-lite/.test(url)) return { ok: false, status: 503, json: async () => ({ error: { message: 'This model is currently experiencing high demand.', status: 'UNAVAILABLE' } }) };
+      return { ok: true, status: 200, json: async () => ({ candidates: [{ content: { parts: [{ text: 'Запасная модель' }] } }] }) };
+    };
+    assert.equal(await aiMod.rewriteTitle({}, { title: 'x', brand: 'b' }), 'Запасная модель');
+    assert.match(seen[0], /gemini-3\.1-flash-lite/, 'the overloaded model was tried first');
+    assert.equal(seen.length, 2, 'then one more model, no waiting');
+    global.fetch = async () => ({ ok: false, status: 503, json: async () => ({ error: { message: 'high demand' } }) });
+    await assert.rejects(aiMod.rewriteTitle({}, { title: 'x', brand: 'b' }), /перегружен \(503\)/);
+    assert.ok(!(globalThis.__GB_CARDS_AI_DOWN.until > Date.now()), '503 does not switch AI off for a minute');
     global.fetch = async () => ({ ok: false, status: 429, json: async () => ({ error: { message: 'Resource has been exhausted (e.g. check quota).' } }) });
     globalThis.__GB_CARDS_AI_DOWN.model = '';
     await assert.rejects(aiMod.rewriteDescription({}, { title: 't', description: 'd' }), /AI недоступен: исчерпан лимит Gemini/);

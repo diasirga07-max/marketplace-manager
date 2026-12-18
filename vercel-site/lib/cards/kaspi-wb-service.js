@@ -19,13 +19,14 @@
 // а бренд запоминается ('kwb-brand-missing') — следующие товары с ним сразу идут без бренда.
 //
 // Автодобавление (очередь 'kwb-queue'): вставили ссылки → каждая проходит шаги fetch → subject → fill → finish →
-// photos → send. Шаги выполняет op=kwb-auto-step (страница раздела вызывает его подряд, пока открыта) и
-// op=kwb-auto-cron (Vercel Cron, когда страница закрыта). Один исполнитель за раз (аренда 'kwb-runner').
+// dims → photos → send. Шаги выполняет op=kwb-auto-step (страница раздела вызывает его подряд, пока открыта) и
+// op=kwb-auto-cron (Vercel Cron, когда страница закрыта). Один исполнитель за раз (аренда 'kwb-runner');
+// внутри запроса — до 3 товаров параллельно, шаг за шагом, пока хватает времени (изменения хранилища — по очереди).
 // Без ошибок предпросмотра и с «Отправлять автоматически» карточка уходит на WB сама; иначе — «Нужно поправить».
 
 const crypto = require('node:crypto');
 const cr = require('./copyright');
-const { timed } = require('./steps');
+const { timed, withDeadline, remainingMs } = require('./steps');
 
 const STATUSES = ['draft', 'sent', 'created', 'error'];
 const STATUS_RU = { draft: 'Черновик', sent: 'Отправлено на WB', created: 'Создана на WB', error: 'Ошибка' };
@@ -33,7 +34,8 @@ const MAX_IMAGES = 30;
 const TITLE_MAX = 60;
 const DESC_MAX = 5000;
 const DESC_SAFE = 1000; // в части категорий WB лимит описания 1000 символов
-const PHOTOS_PER_STEP = 4;
+const PHOTOS_MAX = 30; // WB принимает до 30 фото
+const PHOTO_CHUNK = 6; // скачиваем, конвертируем и кладём в Blob по 6 фото параллельно
 const MAX_PAGE_CHARS = 3_000_000;
 const SKU_RE = /^[A-Za-z0-9_-]{1,72}$/;
 const CURRENCY_RE = /^[A-Z]{3}$/;
@@ -281,17 +283,31 @@ function createKaspiWbService({ store, kaspiCard, priceBook, images, design, ai,
   const getSharp = () => sharpImpl || require('sharp');
 
   // ---------- хранилище ----------
+  // Очередь ведёт несколько товаров параллельно в одном запросе: изменения одного ключа хранилища
+  // (прочитать → изменить → записать) выполняются строго по очереди, иначе одно перезапишет другое.
+  const LOCKS = new Map();
+  function serial(key, fn) {
+    const prev = LOCKS.get(key) || Promise.resolve();
+    const run = prev.catch(() => {}).then(fn);
+    const tail = run.catch(() => {});
+    LOCKS.set(key, tail);
+    tail.then(() => { if (LOCKS.get(key) === tail) LOCKS.delete(key); });
+    return run;
+  }
+
   async function drafts(fresh = false) {
     const list = await store.getValue('kwb-drafts', [], { fresh });
     return (Array.isArray(list) ? list : []).map(upgrade);
   }
 
   async function mutate(fn) {
-    const list = await drafts(true);
-    const result = await fn(list);
-    const saved = await store.set('kwb-drafts', list);
-    if (saved && saved.persisted === false && store.durable && store.durable()) throw new Error(`Не удалось сохранить: ${saved.reason}`);
-    return result;
+    return serial('kwb-drafts', async () => {
+      const list = await drafts(true);
+      const result = await fn(list);
+      const saved = await store.set('kwb-drafts', list);
+      if (saved && saved.persisted === false && store.durable && store.durable()) throw new Error(`Не удалось сохранить: ${saved.reason}`);
+      return result;
+    });
   }
 
   async function find(id) {
@@ -408,10 +424,12 @@ function createKaspiWbService({ store, kaspiCard, priceBook, images, design, ai,
   async function rememberSubject(d) {
     const kc = d.kaspiCategory || {};
     if (!d.subjectId || (!kc.code && !kc.title)) return;
-    const list = await store.getValue('kwb-learn', [], { fresh: true }).catch(() => []);
-    const entry = { kaspiCode: kc.code || '', kaspiTitle: kc.title || '', subjectId: d.subjectId, subjectName: d.subjectName, parentName: d.parentName || '', at: now() };
-    const next = [entry, ...(Array.isArray(list) ? list : []).filter((l) => !(l.kaspiCode === entry.kaspiCode && l.kaspiTitle === entry.kaspiTitle))].slice(0, 300);
-    await store.set('kwb-learn', next);
+    await serial('kwb-learn', async () => {
+      const list = await store.getValue('kwb-learn', [], { fresh: true }).catch(() => []);
+      const entry = { kaspiCode: kc.code || '', kaspiTitle: kc.title || '', subjectId: d.subjectId, subjectName: d.subjectName, parentName: d.parentName || '', at: now() };
+      const next = [entry, ...(Array.isArray(list) ? list : []).filter((l) => !(l.kaspiCode === entry.kaspiCode && l.kaspiTitle === entry.kaspiTitle))].slice(0, 300);
+      await store.set('kwb-learn', next);
+    });
   }
 
   // Мой прошлый выбор → поиск предметов WB по категории Kaspi → AI среди найденных → похожий по названию.
@@ -485,9 +503,11 @@ function createKaspiWbService({ store, kaspiCard, priceBook, images, design, ai,
   async function rememberMissingBrand(brand) {
     const key = brandKey(brand);
     if (!key) return;
-    const list = await store.getValue('kwb-brand-missing', [], { fresh: true }).catch(() => []);
-    const next = [key, ...(Array.isArray(list) ? list : []).map(brandKey).filter((b) => b && b !== key)].slice(0, 1000);
-    await store.set('kwb-brand-missing', next);
+    await serial('kwb-brand-missing', async () => {
+      const list = await store.getValue('kwb-brand-missing', [], { fresh: true }).catch(() => []);
+      const next = [key, ...(Array.isArray(list) ? list : []).map(brandKey).filter((b) => b && b !== key)].slice(0, 1000);
+      await store.set('kwb-brand-missing', next);
+    });
   }
 
   // Бренд уже известен как отсутствующий на WB → черновик сразу без бренда (бренд Kaspi остаётся в kaspiBrand).
@@ -748,8 +768,10 @@ function createKaspiWbService({ store, kaspiCard, priceBook, images, design, ai,
   // ---------- очередь автодобавления ----------
   const AUTO_STAGES = ['fetch', 'subject', 'fill', 'finish', 'dims', 'photos', 'send'];
   const FINAL_STAGES = ['sent', 'ready', 'attention', 'failed', 'skipped'];
-  // Сколько может длиться шаг (с) — новый шаг в том же запросе начинается, только если успевает до конца 60 с.
-  const STAGE_MAX_MS = { fetch: 58_000, subject: 50_000, fill: 22_000, finish: 40_000, dims: 18_000, photos: 22_000, send: 52_000 };
+  // Сколько времени нужно шагу на деле (с запасом). Новый шаг начинается, только если столько ещё осталось;
+  // все ожидания внутри шага (Kaspi, WB, AI, фото) урезаются до конца запроса — шаг не переживёт 60 с.
+  const STAGE_NEED_MS = { fetch: 14_000, subject: 14_000, fill: 12_000, finish: 14_000, dims: 10_000, photos: 12_000, send: 14_000 };
+  const CONCURRENCY = 3; // столько товаров ведём одновременно — пока один ждёт AI или WB, другие работают
   const STAGE_RU = {
     fetch: 'В очереди: страница Kaspi', subject: 'Предмет WB', fill: 'Характеристики (AI)', finish: 'Название и описание', dims: 'Габариты и вес',
     photos: 'Фото', send: 'Проверка и отправка на WB', sent: 'Отправлено на WB', ready: 'Готово к отправке',
@@ -766,10 +788,12 @@ function createKaspiWbService({ store, kaspiCard, priceBook, images, design, ai,
   }
 
   async function mutateQueue(fn) {
-    const list = await queue(true);
-    const result = await fn(list);
-    await store.set('kwb-queue', list.slice(-MAX_QUEUE));
-    return result;
+    return serial('kwb-queue', async () => {
+      const list = await queue(true);
+      const result = await fn(list);
+      await store.set('kwb-queue', list.slice(-MAX_QUEUE));
+      return result;
+    });
   }
 
   async function updateJob(jobId, fields) {
@@ -910,26 +934,30 @@ function createKaspiWbService({ store, kaspiCard, priceBook, images, design, ai,
     }
   }
 
-  // Выполняет шаги очереди, пока укладывается в budgetMs. Один исполнитель за раз: страница и крон не мешают друг другу.
+  // Выполняет шаги очереди, пока укладывается в budgetMs: до CONCURRENCY товаров параллельно, каждый — шаг за шагом.
+  // Один исполнитель за раз (аренда 'kwb-runner'): страница и крон не мешают друг другу.
   async function autoStep(req, { origin, budgetMs = 55_000 } = {}) {
     const started = now();
+    const deadline = Date.now() + budgetMs;
     const runner = crypto.randomUUID();
-    const waiting = (await queue(true)).some((j) => AUTO_STAGES.includes(j.stage));
-    if (!waiting) return { busy: false, idle: true, steps: 0, ...queueView(await queue()) };
+    const first = await queue(true);
+    if (!first.some((j) => AUTO_STAGES.includes(j.stage))) return { busy: false, idle: true, steps: 0, ...queueView(first) };
     const lease = await store.getValue('kwb-runner', {}, { fresh: true }).catch(() => ({}));
-    if (lease && Number(lease.until) > now()) return { busy: true, steps: 0, ...queueView(await queue()) };
+    if (lease && Number(lease.until) > now()) return { busy: true, steps: 0, ...queueView(first) };
     await store.set('kwb-runner', { until: now() + LEASE_MS, by: runner });
     let steps = 0;
-    try {
-      for (;;) {
-        const list = await queue(true);
-        const job = list.find((j) => AUTO_STAGES.includes(j.stage) && !(Number(j.lockUntil) > now()));
-        if (!job) break;
-        if (steps && (now() - started) + STAGE_MAX_MS[job.stage] > budgetMs) break;
-        await updateJob(job.id, { lockUntil: now() + LEASE_MS });
+    let latest = first;
+    const taken = new Set();
+    const left = () => Math.min(budgetMs - (now() - started), deadline - Date.now());
+    const pick = (list) => list.find((j) => AUTO_STAGES.includes(j.stage) && !taken.has(j.id) && !(Number(j.lockUntil) > now()));
+
+    // Ведёт одно задание по шагам; закончив его, берёт следующее из очереди.
+    async function worker(job) {
+      while (job) {
+        if (steps && left() < (STAGE_NEED_MS[job.stage] || 14_000)) break;
         let next;
         try {
-          next = await runStage(req, job, origin);
+          next = await withDeadline(deadline - 2_000, () => runStage(req, job, origin));
           next.tries = next.stage === job.stage ? job.tries : 0;
         } catch (error) {
           const tries = (Number(job.tries) || 0) + 1;
@@ -938,14 +966,34 @@ function createKaspiWbService({ store, kaspiCard, priceBook, images, design, ai,
             ? { stage: job.draftId ? 'attention' : 'failed', message: `${error.message}${hint}`, tries }
             : { stage: job.stage, message: `Повтор ${tries} из ${MAX_TRIES - 1}: ${error.message}`, tries };
         }
-        await updateJob(job.id, { ...next, lockUntil: 0 });
         steps += 1;
-        if (now() - started > budgetMs - 5_000) break;
+        const failedNow = next.stage === job.stage && next.tries > (Number(job.tries) || 0);
+        // одна запись очереди: итог шага + (если задание закончено) выбор следующего
+        job = await mutateQueue((list) => {
+          latest = list;
+          const j = list.find((x) => x.id === job.id);
+          if (j) Object.assign(j, next, { lockUntil: 0, updatedAt: now() });
+          if (j && AUTO_STAGES.includes(j.stage) && !failedNow) return { ...j };
+          const n = pick(list);
+          if (n) taken.add(n.id);
+          return n ? { ...n } : null;
+        });
       }
+    }
+
+    try {
+      const jobs = [];
+      for (let i = 0; i < CONCURRENCY; i += 1) {
+        const j = pick(first);
+        if (!j) break;
+        taken.add(j.id);
+        jobs.push({ ...j });
+      }
+      await Promise.all(jobs.map((j) => worker(j)));
     } finally {
       await store.set('kwb-runner', { until: 0, by: runner }).catch(() => {});
     }
-    return { busy: false, steps, ...queueView(await queue()) };
+    return { busy: false, steps, ...queueView(latest) };
   }
 
   // ---------- список и настройки ----------
@@ -1103,31 +1151,44 @@ function createKaspiWbService({ store, kaspiCard, priceBook, images, design, ai,
   async function photos({ id }) {
     const d = await find(id);
     if (!images.blobConfigured()) throw bad('Vercel Blob не подключён (BLOB_READ_WRITE_TOKEN) — для WB нужны публичные ссылки на фото', 'not_configured');
-    const todo = d.images.filter((u) => !isBlob(u)).slice(0, PHOTOS_PER_STEP);
+    const todo = d.images.filter((u) => !isBlob(u)).slice(0, PHOTOS_MAX);
     if (!todo.length) return { draft: d, converted: 0, left: 0, errors: [] };
     const folder = `wb/${d.kaspiCode || d.article || d.id}`;
     const replaced = new Map();
     const errors = [];
-    await timed('WB: фото → JPG → Blob', async () => {
-      const kaspiUrls = todo.filter((u) => kaspiCard.isKaspiImage(u));
-      const got = kaspiUrls.length ? await kaspiCard.fetchImages(kaspiUrls) : new Map();
-      for (const u of todo) {
-        try {
-          let buf;
-          if (kaspiCard.isKaspiImage(u)) {
-            buf = got.get(kaspiCard.maxImageUrl(u));
-            if (!buf || buf instanceof Error) throw buf || new Error('фото не получено');
-          } else {
-            buf = await design.downloadImage(u);
-          }
-          const jpg = await wbJpeg(buf);
-          const name = crypto.createHash('sha1').update(u).digest('hex').slice(0, 12);
-          replaced.set(u, await images.putJpeg(`cards/${folder}/${name}.jpg`, jpg));
-        } catch (error) {
-          errors.push({ url: u, error: error.message });
+    const until = Date.now() + 30_000; // одно нажатие «Фото» укладывается в запрос; в очереди — ещё и в её срок
+    const left = () => Math.min(until - Date.now(), remainingMs());
+    const one = async (u, got) => {
+      try {
+        let buf;
+        if (kaspiCard.isKaspiImage(u)) {
+          buf = got.get(kaspiCard.maxImageUrl(u));
+          if (!buf || buf instanceof Error) throw buf || new Error('фото не получено');
+        } else {
+          buf = await design.downloadImage(u);
         }
+        const jpg = await wbJpeg(buf);
+        const name = crypto.createHash('sha1').update(u).digest('hex').slice(0, 12);
+        replaced.set(u, await images.putJpeg(`cards/${folder}/${name}.jpg`, jpg));
+      } catch (error) {
+        errors.push({ url: u, error: error.message });
       }
-    }, { budget: 20000, detail: () => `${replaced.size} из ${todo.length}` });
+    };
+    for (let i = 0; i < todo.length; i += PHOTO_CHUNK) {
+      if (i && left() < 10_000) break; // остальные фото — следующим шагом
+      const part = todo.slice(i, i + PHOTO_CHUNK);
+      const before = replaced.size;
+      try {
+        await timed('WB: фото → JPG → Blob', async () => {
+          const kaspiUrls = part.filter((u) => kaspiCard.isKaspiImage(u));
+          const got = kaspiUrls.length ? await kaspiCard.fetchImages(kaspiUrls) : new Map();
+          await Promise.all(part.map((u) => one(u, got)));
+        }, { budget: 25_000, detail: () => `${replaced.size - before} из ${part.length}` });
+      } catch (error) {
+        if (!replaced.size) throw error;
+        break;
+      }
+    }
     const updated = await patch(id, (x) => {
       x.images = x.images.map((u) => replaced.get(u) || u);
       if (errors.length) x.notes.photos = `Не удалось подготовить фото: ${errors.length}. ${errors[0].error}`;

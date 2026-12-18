@@ -610,3 +610,59 @@ test('старые «Ошибки» из-за бренда переотправ�
   assert.match(c.draft.error, /нажмите «На WB»/);
   assert.equal(m.calls.upload.length, 1);
 });
+
+test('скорость: за один запрос очередь ведёт до 3 товаров параллельно, ничего не теряя, и берёт следующие', async () => {
+  const codes = ['166628759', '222222201', '222222202', '222222203', '222222204'];
+  const price = Object.fromEntries(codes.map((c, i) => [c, { sku: `KITAPENT0020${i}`, basePrice: 1000 + i * 10 }]));
+  const s = setup({ price });
+  let inAi = 0;
+  let maxAi = 0;
+  const base = smartAi();
+  const ai = {
+    ...base,
+    chat: async (...a) => {
+      inAi += 1; maxAi = Math.max(maxAi, inAi);
+      await new Promise((r) => setTimeout(r, 5));
+      inAi -= 1;
+      return base.chat(...a);
+    },
+  };
+  const svc = createKaspiWbService({
+    ...s.deps,
+    ai,
+    kaspiCard: { ...s.deps.kaspiCard, fetchProduct: async (code) => kaspiCardReal.parseHtml(FIXTURE.replace(/166628759/g, code), { code }) },
+  });
+  await svc.saveSettings({ currency: 'KZT' });
+  await svc.enqueue({ urls: codes });
+  const r = await svc.autoStep({}, { origin: 'https://site' });
+  assert.equal(r.counts.sent, 5, r.jobs.map((j) => `${j.code}: ${j.message}`).join('\n'));
+  assert.equal(r.steps, 35, '7 шагов × 5 товаров за один запрос');
+  assert.equal(s.db['kwb-drafts'].length, 5, 'параллельные записи черновиков не затирают друг друга');
+  assert.ok(s.db['kwb-drafts'].every((d) => d.status === 'sent' && d.images.every((u) => u.startsWith(BLOB))));
+  assert.deepEqual(new Set(s.calls.upload.map((c) => c[0].variants[0].vendorCode)), new Set(codes.map((c, i) => `KITAPENT0020${i}`)));
+  assert.equal(maxAi, 3, 'три товара одновременно');
+  assert.equal(s.db['kwb-queue'].filter((j) => j.stage === 'sent').length, 5, 'итоги всех шагов записаны в очередь');
+});
+
+test('скорость: все фото товара готовятся за один шаг (пачками параллельно), а не по 4', async () => {
+  const s = setup();
+  const { draft } = await s.service.fromKaspi({}, { url: '166628759' });
+  const many = Array.from({ length: 15 }, (_, i) => `https://resources.cdn-kaspi.kz/img/m/p/h${i}/x${i}.jpg?format=gallery-large`);
+  s.db['kwb-drafts'][0].images = many;
+  const r = await s.service.photos({ id: draft.id });
+  assert.equal(r.converted, 15);
+  assert.equal(r.left, 0);
+  assert.equal(s.calls.put.length, 15);
+});
+
+test('скорость: шаг очереди не переживёт запрос — ожидания внутри урезаются до оставшегося времени', async () => {
+  const { timed, withDeadline } = require('../lib/cards/steps');
+  const t = Date.now();
+  await assert.rejects(
+    withDeadline(Date.now() + 300, () => timed('медленный шаг', () => new Promise((r) => setTimeout(r, 5000)), { budget: 20000 })),
+    (e) => e.code === 'step_timeout' && /1 с/.test(e.message),
+  );
+  assert.ok(Date.now() - t < 2000, 'не ждём 20 с');
+  // вне очереди бюджет прежний
+  assert.equal(await timed('быстрый', async () => 7, { budget: 20000 }), 7);
+});
