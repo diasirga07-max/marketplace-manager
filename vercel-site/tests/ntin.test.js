@@ -1,0 +1,322 @@
+'use strict';
+
+const test = require('node:test');
+const assert = require('node:assert/strict');
+
+const codes = require('../lib/ntin/codes');
+const match = require('../lib/ntin/match');
+const builder = require('../lib/ntin/builder');
+const kaspi = require('../lib/ntin/kaspi-nct');
+const nkt = require('../lib/ntin/nkt');
+const products = require('../lib/ntin/products');
+const store = require('../lib/ntin/store');
+const service = require('../lib/ntin/service');
+
+// ---------- codes ----------
+
+test('EAN-13: контрольная цифра, ISBN-10 → 13, NTIN', () => {
+  assert.equal(codes.validEan13('9785699815272'), true);
+  assert.equal(codes.validEan13('9785699815273'), false);
+  assert.equal(codes.validEan13('978569981527'), false);
+  assert.equal(codes.validNtin('0200256359062'), true);
+  assert.equal(codes.validNtin('0200325650984'), true);
+  assert.equal(codes.toEan13('978-5-699-81527-2'), '9785699815272');
+  assert.equal(codes.toEan13('5-699-81527-X'), '');
+  assert.equal(codes.toEan13('0-306-40615-2'), '9780306406157');
+  assert.equal(codes.kaspiBarcodeOk('0200256359062'), true);
+  assert.equal(codes.kaspiBarcodeOk('123'), false);
+});
+
+test('ISBN: сгенерированные разделом карточек 978-601 не передаются', () => {
+  const withCheck = (d12) => d12 + codes.checkDigit(d12);
+  const generated = withCheck('978601000000');
+  const real = withCheck('978601000001');
+  const gen = new Set([generated]);
+  assert.equal(codes.validEan13(generated), true);
+  assert.equal(codes.realIsbn(generated, { generated: gen, source: 'wb' }), '');
+  // настоящий казахстанский ISBN с WB — принимается
+  assert.equal(codes.realIsbn(real, { generated: gen, source: 'wb' }), real);
+  // список сгенерированных не прочитан: 978-601 с нашей карточки Kaspi подозрителен
+  assert.equal(codes.realIsbn(generated, { generated: null, source: 'kaspi' }), '');
+  assert.equal(codes.realIsbn('9785699815272', { generated: null, source: 'kaspi' }), '9785699815272');
+  // не книжный EAN — не ISBN
+  assert.equal(codes.realIsbn('4607001771234'), '');
+});
+
+// ---------- match ----------
+
+test('нормализация названий: регистр, ё, кавычки, «Книга:», «Кітап»', () => {
+  assert.equal(match.normalize('Книга: «Мастер и Маргарита»'), 'мастер и маргарита');
+  assert.equal(match.normalize('Кітап: Ёлка  "зелёная"'), 'елка зеленая');
+  assert.equal(match.similarity('Книга: Мастер и Маргарита', 'МАСТЕР И МАРГАРИТА'), 1);
+  assert.ok(match.similarity('Мастер и Маргарита', 'Собачье сердце') < 0.6);
+});
+
+test('решение по названию: авто только при одном ≥0.92 и совпавшем авторе', () => {
+  const items = [
+    { ntin: '0200256359062', nameRu: 'Книга: Мастер и Маргарита, Булгаков М.' },
+    { ntin: '0200000000001', nameRu: 'Собачье сердце' },
+  ];
+  const auto = match.decide({ name: 'Мастер и Маргарита', author: 'Булгаков Михаил' }, items);
+  assert.equal(auto.decision, 'auto');
+  assert.equal(auto.pick.ntin, '0200256359062');
+  // автор не совпал → выбор
+  const noAuthor = match.decide({ name: 'Мастер и Маргарита', author: 'Иванов Иван' }, items);
+  assert.equal(noAuthor.decision, 'choice');
+  // два сильных кандидата (разные издания) → выбор
+  const two = match.decide({ name: 'Мастер и Маргарита' }, [{ ntin: '0200256359062', nameRu: 'Книга: Мастер и Маргарита' }, { ntin: '0200325650984', nameRu: 'МАСТЕР И МАРГАРИТА' }]);
+  assert.equal(two.decision, 'choice');
+  assert.ok(two.candidates.length <= 5);
+  // выключенная автопривязка → выбор
+  assert.equal(match.decide({ name: 'Мастер и Маргарита' }, items.slice(0, 1), { autoName: false }).decision, 'choice');
+  // ничего похожего → none
+  assert.equal(match.decide({ name: 'Гарри Поттер и философский камень' }, items).decision, 'none');
+});
+
+// ---------- builder ----------
+
+test('тело заявки НКТ для книги: ОКТРУ/ТН ВЭД по умолчанию, measure, gtin только настоящий', () => {
+  const schema = [
+    { code: 'name_ru', nameRu: 'Наименование', isRequired: true },
+    { code: 'a4282e5d', nameRu: 'Наименование производителя', isRequired: true },
+    { code: 'gov_attr', nameRu: 'Гос', isRequired: true, isGov: true },
+  ];
+  const r = builder.buildRequest({ sku: 'KITAPENT00016', name: 'Булгаков М.: Мастер и Маргарита', author: 'Булгаков Михаил Афанасьевич', publisher: 'АСТ', country: 'Россия', isbn: '9785699815272' }, { schema, nameKk: '' });
+  assert.equal(r.body.oktru, builder.BOOK_OKTRU);
+  assert.equal(r.body.autoPublication, true);
+  assert.equal(r.body.isGov, false);
+  const a = Object.fromEntries(r.body.attributes.map((x) => [x.code, x.value !== undefined ? x.value : x.attributes]));
+  assert.equal(a.name_ru, 'Книга «Мастер и Маргарита», Булгаков М. А.');
+  assert.equal(a.name_kk, '«Мастер и Маргарита» кітабы, Булгаков М. А.');
+  assert.equal(a.short_name_ru, 'Мастер и Маргарита');
+  assert.equal(a.country, 'RU');
+  assert.equal(a.tnved, '4901990000');
+  assert.deepEqual(a.measure, [{ code: 'measure_unit', value: '796' }, { code: 'quantity', value: '1' }]);
+  assert.equal(a.a4282e5d, 'АСТ');
+  assert.equal(a.article, 'KITAPENT00016');
+  assert.equal(a.gtin, '9785699815272');
+  assert.equal(a.gov_attr, undefined);
+  assert.deepEqual(r.missing, []);
+  const noIsbn = builder.buildRequest({ sku: 'X', name: 'Сказки', country: 'KZ' });
+  assert.equal(noIsbn.body.attributes.some((x) => x.code === 'gtin'), false);
+});
+
+test('тело заявки: комплект → 839, нет страны → нужны данные, не книга без похожих → нужна категория', () => {
+  const set = builder.buildRequest({ sku: 'S', name: 'Гарри Поттер. Комплект из 7 книг', country: 'GB' });
+  assert.equal(set.fields.measure_unit, '839');
+  const noCountry = builder.buildRequest({ sku: 'S', name: 'Сказки' });
+  assert.deepEqual(noCountry.missing.map((m) => m.code), ['country']);
+  const notBook = builder.buildRequest({ sku: 'S', name: 'Ручка шариковая', isBook: false, country: 'CN' });
+  assert.equal(notBook.needCategory, true);
+  const fromSimilar = builder.buildRequest({ sku: 'S', name: 'Ручка шариковая', isBook: false }, { similar: { categoryCode: '1111-0001-0001-100000001', tnved: '9608101000', country: 'CN' } });
+  assert.equal(fromSimilar.needCategory, false);
+  assert.equal(fromSimilar.fields.country, 'CN');
+  assert.equal(fromSimilar.fields.tnved, '9608101000');
+  const kz = builder.buildRequest({ sku: 'S', name: 'Абай жолы', author: 'Әуезов Мұхтар', language: 'Казахский', country: 'KZ' });
+  assert.equal(kz.fields.name_kk, '«Абай жолы» кітабы, Әуезов М.');
+  assert.equal(builder.countryCode('Китай'), 'CN');
+  assert.equal(builder.countryCode('kz'), 'KZ');
+});
+
+// ---------- Kaspi ----------
+
+test('Kaspi /nct: пачки по 50 и разбор статусов', async () => {
+  assert.equal(kaspi.chunks(Array.from({ length: 120 }, (_, i) => i)).map((c) => c.length).join(','), '50,50,20');
+  assert.equal(kaspi.interpret('OK').state, 'done');
+  assert.equal(kaspi.interpret('ALREADY_ADDED').state, 'done');
+  assert.equal(kaspi.interpret('NOT_FOUND').state, 'retry');
+  assert.equal(kaspi.interpret('MASTER_SKU_NOT_FOUND').state, 'sku');
+  assert.equal(kaspi.interpret('FOUND_MULTIPLE').state, 'error');
+  process.env.KASPI_API_TOKEN = 'test-token-xyz';
+  let sent = null;
+  const res = await kaspi.sendBatch([{ masterSku: 'KITAPENT00016', barcode: '0200256359062' }], {
+    fetchImpl: async (url, init) => { sent = { url, init }; return new Response(JSON.stringify({ merchantUid: '30418106', items: [{ masterSku: 'KITAPENT00016', barcode: '0200256359062', status: 'OK' }] }), { status: 200 }); },
+  });
+  assert.match(sent.url, /\/nct$/);
+  assert.equal(sent.init.headers['Content-Type'], 'application/vnd.api+json');
+  assert.equal(sent.init.headers['X-Auth-Token'], 'test-token-xyz');
+  assert.deepEqual(JSON.parse(sent.init.body), { items: [{ masterSku: 'KITAPENT00016', barcode: '0200256359062' }] });
+  assert.equal(res.items[0].status, 'OK');
+  await assert.rejects(kaspi.sendBatch([{ masterSku: 'A', barcode: '0200256359062' }], { fetchImpl: async () => new Response('{"message":"forbidden"}', { status: 403 }) }), /Kaspi Кассой/);
+  delete process.env.KASPI_API_TOKEN;
+});
+
+// ---------- НКТ ----------
+
+test('НКТ: разбор карточки поиска и выбор последней активной по GTIN', () => {
+  const card = nkt.normalizeCard({ id: 33006431, ntin: '0200256359062', gtin: '9785699815272', nameRu: '  Книга: Мастер и Маргарита ', fullCategoryCode: '1028-0001-0001-100008367', categoryNameRuL4: 'Печатные книги', updatedAt: 1769601825, attributes: [{ code: 'tnved', value: '4901990000' }, { code: 'country', value: 'RU' }, { code: 'a4282e5d', value: 'Эксмо' }] });
+  assert.equal(card.nameRu, 'Книга: Мастер и Маргарита');
+  assert.equal(card.tnved, '4901990000');
+  assert.equal(card.country, 'RU');
+  assert.equal(card.manufacturer, 'Эксмо');
+  assert.equal(card.url, 'https://nationalcatalog.kz/product/33006431');
+  assert.equal(card.updatedAt, 1769601825000);
+  const a = { ntin: '1', active: true, updatedAt: 10 };
+  const b = { ntin: '2', active: true, updatedAt: 20 };
+  assert.equal(nkt.pickLatest([a, b]).ntin, '2');
+  assert.equal(nkt.pickLatest([a, { ...b, updatedAt: 10 }]), null);
+  assert.equal(nkt.pickLatest([a, { ...b, active: false }]).ntin, '1');
+  assert.equal(nkt.__test.flattenSchema([{ code: 'measure', isRequired: true, attributes: [{ code: 'measure_unit', isRequired: true }] }]).find((x) => x.code === 'measure_unit').parent, 'measure');
+});
+
+test('НКТ: ключ не попадает в текст ошибки', () => {
+  process.env.NKT_API_KEY = 'secret-key-123';
+  assert.equal(nkt.__test.redact('bad key secret-key-123 X-API-KEY: secret-key-123'), 'bad key *** X-API-KEY: ***');
+  delete process.env.NKT_API_KEY;
+});
+
+// ---------- сервис: поиск, Kaspi, статусы заявки ----------
+
+function stub(obj, name, fn) {
+  const orig = obj[name];
+  obj[name] = fn;
+  return () => { obj[name] = orig; };
+}
+
+test('поиск: ISBN → одна карточка → found (isbn); пробный режим не шлёт в Kaspi', async () => {
+  const undo = [
+    stub(products, 'enrich', async () => ({ enrichedAt: 1, isbn: '9785699815272', author: 'Булгаков', isBook: true })),
+    stub(nkt, 'byGtin', async () => [{ ntin: '0200256359062', gtin: '9785699815272', nameRu: 'Книга: Мастер и Маргарита', url: 'https://nationalcatalog.kz/product/1', active: true }]),
+  ];
+  try {
+    const ctx = service.__test.createContext({ dry: true });
+    const rec = { sku: 'KITAPENT00016', name: 'Мастер и Маргарита', status: 'no_barcode' };
+    await service.__test.searchOne(rec, ctx, { settings: { autoName: true }, generated: new Set() });
+    assert.equal(rec.status, 'found');
+    assert.equal(rec.ntin, '0200256359062');
+    assert.equal(rec.matchSource, 'isbn');
+    let called = false;
+    undo.push(stub(kaspi, 'sendBatch', async () => { called = true; return { items: [] }; }));
+    await service.__test.sendKaspi([rec], ctx);
+    assert.equal(called, false);
+    assert.deepEqual(rec.preview.kaspi.body, { items: [{ masterSku: 'KITAPENT00016', barcode: '0200256359062' }] });
+    assert.equal(rec.status, 'found');
+  } finally { undo.reverse().forEach((u) => u()); }
+});
+
+test('поиск: без ISBN, похожие по названию → need_choice; ничего → not_in_nkt', async () => {
+  const undo = [
+    stub(products, 'enrich', async () => ({ enrichedAt: 1, isBook: true })),
+    stub(nkt, 'searchPublic', async () => ({ total: 2, items: [{ ntin: '0200256359062', nameRu: 'Книга: Мастер и Маргарита', category: 'Печатные книги', categoryCode: '1028-0001-0001-100008367', tnved: '4901990000', country: 'RU' }, { ntin: '0200325650984', nameRu: 'МАСТЕР И МАРГАРИТА', category: 'Печатные книги' }] })),
+  ];
+  try {
+    const ctx = service.__test.createContext({ dry: true });
+    const rec = { sku: 'A1', name: 'Мастер и Маргарита', status: 'no_barcode' };
+    await service.__test.searchOne(rec, ctx, { settings: { autoName: true }, generated: new Set() });
+    assert.equal(rec.status, 'need_choice');
+    assert.equal(rec.candidates.length, 2);
+    assert.equal(rec.similar.categoryCode, '1028-0001-0001-100008367');
+    undo.push(stub(nkt, 'searchPublic', async () => ({ total: 1, items: [{ ntin: '0200000000001', nameRu: 'Шины зимние' }] })));
+    const rec2 = { sku: 'A2', name: 'Тайна старого маяка', status: 'no_barcode' };
+    await service.__test.searchOne(rec2, ctx, { settings: { autoName: true }, generated: new Set() });
+    assert.equal(rec2.status, 'not_in_nkt');
+  } finally { undo.reverse().forEach((u) => u()); }
+});
+
+test('Kaspi: OK → done, NOT_FOUND → kaspi_pending, через 3 суток → kaspi_error, артикул → sku_error', async () => {
+  const undo = [stub(kaspi, 'sendBatch', async (items) => ({ items: items.map((x) => ({ ...x, status: { A: 'OK', B: 'NOT_FOUND', C: 'NOT_FOUND', D: 'MASTER_SKU_NOT_FOUND' }[x.masterSku] })) }))];
+  try {
+    const ctx = service.__test.createContext({ dry: false });
+    const recs = ['A', 'B', 'C', 'D'].map((sku) => ({ sku, status: 'found', ntin: '0200256359062' }));
+    recs[2].kaspiFirstNotFoundAt = Date.now() - 4 * 86_400_000;
+    await service.__test.sendKaspi(recs, ctx);
+    assert.deepEqual(recs.map((r) => r.status), ['done', 'kaspi_pending', 'kaspi_error', 'sku_error']);
+    assert.equal(service.__test.kaspiDue(recs[1]), false); // только что отправлен — ждём следующего cron
+  } finally { undo.forEach((u) => u()); }
+});
+
+test('статус заявки НКТ: completed / rejected+ntin / readyToPublish / дубли ≥95', async () => {
+  const calls = [];
+  const undo = [
+    stub(nkt, 'publish', async (id) => { calls.push(['publish', id]); }),
+    stub(nkt, 'duplicates', async () => [{ ntin: '0200256359062', gtin: '9785699815272', name: 'Книга: Мастер и Маргарита', similarity: 97 }]),
+    stub(nkt, 'duplicateDecision', async (id, d, n) => { calls.push(['dup', id, d, n]); }),
+  ];
+  try {
+    const ctx = service.__test.createContext({ dry: false });
+    const cases = [
+      [{ code: 'completed', ntinCode: '0200256359062' }, 'found'],
+      [{ code: 'rejected', ntinCode: '0200256359062' }, 'found'],
+      [{ code: 'rejected', comment: 'Плохое фото' }, 'nkt_rejected'],
+      [{ code: 'readyToPublish' }, 'nkt_moderation'],
+      [{ code: 'underRevision', nextAction: 'DUPLICATES' }, 'nkt_moderation'],
+      [{ code: 'underRevision', comment: 'Исправьте название' }, 'nkt_revision'],
+      [{ code: 'cancelled' }, 'nkt_cancelled'],
+    ];
+    for (const [st, expected] of cases) {
+      undo.push(stub(nkt, 'status', async () => ({ revisionDetails: [], ...st })));
+      const rec = { sku: 'S', nktRequestId: '4125', status: 'nkt_moderation', isbn: '9785699815272', name: 'Мастер и Маргарита' };
+      await service.__test.pollOne(rec, ctx);
+      assert.equal(rec.status, expected, st.code);
+    }
+    assert.deepEqual(calls, [['publish', '4125'], ['dup', '4125', 'USE_EXISTING', '0200256359062']]);
+  } finally { undo.reverse().forEach((u) => u()); }
+});
+
+test('создание заявки в пробном режиме: тело в preview, в НКТ ничего не уходит', async () => {
+  let created = false;
+  const undo = [
+    stub(nkt, 'createRequest', async () => { created = true; return '1'; }),
+  ];
+  try {
+    const ctx = service.__test.createContext({ dry: true });
+    const rec = { sku: 'KITAPENT00016', name: 'Тайна старого маяка', author: 'Иванов Иван', publisher: 'Фолиант', country: 'KZ', language: 'Русский', isBook: true, enrichedAt: 1, status: 'not_in_nkt', images: [] };
+    await service.__test.createOne(rec, ctx, { schema: null, generated: new Set() });
+    assert.equal(created, false);
+    assert.equal(rec.status, 'not_in_nkt');
+    assert.equal(rec.preview.nkt.body.oktru, builder.BOOK_OKTRU);
+    assert.ok(rec.preview.nkt.body.attributes.find((a) => a.code === 'name_kk').value.includes('кітабы'));
+  } finally { undo.forEach((u) => u()); }
+});
+
+test('ручные поля: проверка ОКТРУ, ТН ВЭД, страны, GTIN', () => {
+  const clean = service.__test.cleanOverrides;
+  assert.deepEqual(clean({ oktru: '1028-0001-0001-100008367', tnved: '4901 99 000 0', country: 'Россия' }), { oktru: '1028-0001-0001-100008367', tnved: '4901990000', country: 'RU' });
+  assert.throws(() => clean({ oktru: '12' }), /ОКТРУ/);
+  assert.throws(() => clean({ tnved: '49' }), /ТН ВЭД/);
+  assert.throws(() => clean({ country: 'Атлантида' }), /ISO/);
+  assert.throws(() => clean({ gtin: '4607001771234' }), /ISBN/);
+});
+
+test('очередь поиска: без штрихкода, не искали; ошибки — не больше 3 попыток; заявки не трогаем', () => {
+  const list = [{ sku: 'A' }, { sku: 'B', barcode: '1' }, { sku: 'C' }, { sku: 'D' }, { sku: 'E' }, { sku: 'F' }];
+  const records = { C: { status: 'found' }, D: { status: 'error', searchTries: 3 }, E: { status: 'error', searchTries: 1 }, F: { status: 'error', nktRequestId: '1' } };
+  assert.deepEqual(service.__test.pendingSearch(list, records).map((p) => p.sku), ['A', 'E']);
+});
+
+test('NTIN_DRY_RUN: по умолчанию пробный режим', () => {
+  assert.equal(service.dryRun({}), true);
+  assert.equal(service.dryRun({ NTIN_DRY_RUN: 'true' }), true);
+  assert.equal(service.dryRun({ NTIN_DRY_RUN: 'false' }), false);
+  assert.equal(service.dryRun({ NTIN_DRY_RUN: '0' }), false);
+});
+
+test('счётчики и вкладки', () => {
+  const list = [{ sku: 'A' }, { sku: 'B', barcode: '123' }, { sku: 'C' }, { sku: 'D' }, { sku: 'E' }];
+  const records = { C: { status: 'done' }, D: { status: 'need_choice' }, E: { status: 'nkt_moderation' } };
+  const c = service.counts(list, records);
+  assert.equal(c.total, 5);
+  assert.equal(c.withBarcode, 2);
+  assert.equal(c.without, 3);
+  assert.equal(c.choice, 1);
+  assert.equal(c.moderation, 1);
+  assert.equal(service.tab('kaspi_error'), 'errors');
+  assert.equal(service.tab('nkt_revision'), 'data');
+});
+
+test('хранилище: модуль загружается без Google Sheets', () => {
+  assert.equal(typeof store.saveRecords, 'function');
+});
+
+test('Kaspi: MASTER_SKU_NOT_FOUND по артикулу → повтор с кодом товара Kaspi', async () => {
+  const seen = [];
+  const undo = [stub(kaspi, 'sendBatch', async (items) => { seen.push(items.map((x) => x.masterSku)); return { items: items.map((x) => ({ ...x, status: x.masterSku === '166628759' ? 'OK' : 'MASTER_SKU_NOT_FOUND' })) }; })];
+  try {
+    const ctx = service.__test.createContext({ dry: false });
+    const rec = { sku: 'KITAPENT00016', kaspiCode: '166628759', status: 'found', ntin: '0200256359062' };
+    await service.__test.sendKaspi([rec], ctx);
+    assert.deepEqual(seen, [['KITAPENT00016'], ['166628759']]);
+    assert.equal(rec.status, 'done');
+    assert.equal(rec.kaspiMasterSku, '166628759');
+  } finally { undo.forEach((u) => u()); }
+});

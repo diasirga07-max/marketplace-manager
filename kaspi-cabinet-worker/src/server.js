@@ -93,7 +93,7 @@ function createServer({ secret, gate, onRelogin, onSession, routes = {}, now = (
         }
         default:
           if (routes[route]) {
-            const body = req.method === 'POST' ? await readJson(req, 16_384) : {};
+            const body = req.method === 'POST' ? await readJson(req, routes[route].maxBody || 16_384) : {};
             return send(res, 200, { ok: true, ...(await routes[route](body)) });
           }
           return send(res, 404, { ok: false, error: 'Not found' });

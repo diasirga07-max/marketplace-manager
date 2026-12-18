@@ -95,6 +95,7 @@ const NAV=[
   ['#gbConsumablesNav','boxes',250],
   ['#gbPriceNav','sheet',310],
   ['#gbDempingNav','trending-down',315],
+  ['#gbNtinNav','barcode',317],
   ['#gbCalendarNav','calendar-days',320],
   ['[data-p="settings"]','settings',390],
 ];
@@ -104,7 +105,7 @@ const OVERLAYS={
   gbWhNav:['gbWh','whclose'],gbChatNav:['gbChat','chclose'],gbConsumablesNav:['gbConsumables','gcClose'],
   gbCalendarNav:['gbCalendar','gcalClose'],gbDynNav:['gbDyn','gdClose'],gbQualityNav2:['gbQualityV2','gqClose'],
   gbFlipNav:['gbFlip','gfClose'],gbReviewsNav:['gbReviews','grClose'],gbPriceNav:['gbPriceOverlay','gbpeClose'],
-  gbDempingNav:['gbDemping','gdmClose'],gbPriemkaNav:['gbPriemka','gpkClose'],
+  gbDempingNav:['gbDemping','gdmClose'],gbPriemkaNav:['gbPriemka','gpkClose'],gbNtinNav:['gbNtin','gntClose'],
 };
 function isOpen(id){const e=document.getElementById(id);return !!e&&getComputedStyle(e).display!=='none'}
 function openOverlayNav(){for(const nav in OVERLAYS)if(isOpen(OVERLAYS[nav][0]))return nav;return null}
