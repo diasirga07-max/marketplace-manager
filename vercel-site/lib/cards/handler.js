@@ -50,6 +50,7 @@
 //   POST op=kwb-subject {id, subjectId, subjectName, parentName}  manual subject choice (remembered)
 //   POST op=kwb-autofill {id}          step 3: AI fills empty WB characteristics from Kaspi data
 //   POST op=kwb-ai-title {id}          title ≤ 60 chars (AI), not saved
+//   POST op=kwb-ai-dims {id}           package size and weight of this card estimated by AI (saved)
 //   POST op=kwb-save {id, patch} / op=kwb-delete {id} / op=kwb-save-settings {...} / op=kwb-currency
 //   POST op=kwb-price {id, article}    price from «Прайс KASPI» (column N) + WB markup
 //   POST op=kwb-photos {id}            next photos → JPG ≥ 700×900 → Vercel Blob (≤ 4 per request)
@@ -117,7 +118,7 @@ function origin(req) {
 
 const POST_OPS = new Set(['upload-url', 'design', 'design-text', 'parse', 'auto-category', 'auto-attributes', 'save-settings', 'settings-image', 'change-category', 'manual', 'save', 'autofill', 'ai-title', 'ai-description', 'ai-description-save', 'fix-skus', 'upload', 'validate', 'publish', 'check', 'duplicate', 'delete', 'price-add', 'xml-check', 'flip-from-kaspi', 'flip-create-drafts', 'flip-manual', 'flip-save-draft', 'flip-save-settings', 'flip-delete-draft', 'flip-price', 'flip-duplicates', 'flip-photos', 'flip-preview', 'flip-submit',
   'kwb-from-kaspi', 'kwb-manual', 'kwb-auto-subject', 'kwb-subject', 'kwb-autofill', 'kwb-ai-title', 'kwb-save', 'kwb-delete', 'kwb-save-settings',
-  'kwb-currency', 'kwb-price', 'kwb-photos', 'kwb-preview', 'kwb-submit', 'kwb-check', 'kwb-enqueue', 'kwb-auto-step', 'kwb-queue-retry', 'kwb-queue-clear']);
+  'kwb-currency', 'kwb-price', 'kwb-photos', 'kwb-preview', 'kwb-submit', 'kwb-check', 'kwb-enqueue', 'kwb-auto-step', 'kwb-queue-retry', 'kwb-queue-clear', 'kwb-ai-dims']);
 
 function statusFor(error) {
   if (error && error.code === 'flip_api_unconfirmed') return 409;
@@ -260,6 +261,7 @@ async function handler(req, res) {
       case 'kwb-subject': return send(res, 200, { ok: true, ...(await kwb.chooseSubject(req, b)) });
       case 'kwb-autofill': return send(res, 200, { ok: true, ...(await kwb.autofill(req, b)) });
       case 'kwb-ai-title': return send(res, 200, { ok: true, ...(await kwb.aiTitle(req, b)) });
+      case 'kwb-ai-dims': return send(res, 200, { ok: true, ...(await kwb.aiDims(req, { id: b.id })) });
       case 'kwb-save': return send(res, 200, { ok: true, ...(await kwb.save(b)) });
       case 'kwb-delete': return send(res, 200, { ok: true, ...(await kwb.remove(b)) });
       case 'kwb-save-settings': return send(res, 200, { ok: true, ...(await kwb.saveSettings(b)) });

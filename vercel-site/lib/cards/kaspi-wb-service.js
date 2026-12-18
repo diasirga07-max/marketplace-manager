@@ -7,7 +7,8 @@
 // из настроек (вверх до 10 ₸), в валюте кабинета WB (₸ или пересчёт по курсу из настроек).
 // Предмет WB: мой прошлый выбор для той же категории Kaspi → поиск предметов WB по названию категории Kaspi → AI.
 // Характеристики — по списку характеристик предмета из API WB, заполняются из характеристик Kaspi (совпадение
-// названий, затем AI). Габариты и вес с упаковкой — из характеристик Kaspi или из настроек раздела.
+// названий, затем AI). Габариты и вес с упаковкой — свои у каждой карточки: из характеристик Kaspi, иначе оценка AI
+// по типу товара (dimsBy: kaspi | ai | manual). Общих габаритов в настройках нет.
 //
 // Отправка: POST /content/v2/cards/upload (lib/cards/wb-content.js) — только по кнопке после предпросмотра.
 // WB создаёт карточку асинхронно (до 30 мин): статус «Отправлено на WB» проверяется по кнопке и кроном —
@@ -311,7 +312,6 @@ function createKaspiWbService({ store, kaspiCard, priceBook, images, design, ai,
       autoSend: s.autoSend !== false,
       currency: CURRENCY_RE.test(String(s.currency || '')) ? String(s.currency) : '',
       rate: Number(s.rate) > 0 ? Number(s.rate) : null,
-      dims: normalizeDims(s.dims || {}),
     };
   }
 
@@ -345,7 +345,8 @@ function createKaspiWbService({ store, kaspiCard, priceBook, images, design, ai,
       subjectBy: '',
       chars: [],
       charsBy: '',
-      dims: { ...settings.dims },
+      dims: { ...DEFAULT_SETTINGS.dims },
+      dimsBy: '',
       article: '',
       isbn: '',
       barcode: '',
@@ -483,9 +484,10 @@ function createKaspiWbService({ store, kaspiCard, priceBook, images, design, ai,
       images: k.images.slice(0, MAX_IMAGES),
       isbn,
       barcode: isbnBarcode(isbn) || digits(k.fields.barcode).slice(0, 14),
-      dims: { ...settings.dims, ...dimsFromSpecs(k.specs) },
+      dims: { ...DEFAULT_SETTINGS.dims, ...dimsFromSpecs(k.specs) },
       kaspi: { price: k.price, title: k.title, via: k.via },
     }, settings);
+    if (DIM_KEYS.some((k2) => Number(d.dims[k2]) > 0)) d.dimsBy = 'kaspi';
     if (title !== String(k.title || '').trim()) d.notes.title = `Название сокращено до ${TITLE_MAX} символов (лимит WB) — проверьте`;
     if (!d.description) d.notes.description = 'На Kaspi у товара нет описания — напишите его перед отправкой';
     return d;
@@ -531,6 +533,7 @@ function createKaspiWbService({ store, kaspiCard, priceBook, images, design, ai,
     if (!d.title) throw bad('Укажите название товара');
     if (d.article && !SKU_RE.test(d.article)) throw bad('Артикул: только латиница, цифры, «-» и «_»');
     d.dims = { ...d.dims, ...dimsFromSpecs(d.kaspiSpecs) };
+    if (DIM_KEYS.some((k) => Number(d.dims[k]) > 0)) d.dimsBy = 'kaspi';
     applyPrice(d, await lookupPrice(d.article ? { sku: d.article } : { kaspiCode: code }), settings, { keepArticle: true });
     await mutate((list) => { list.push(d); });
     return { draft: d };
@@ -663,13 +666,59 @@ function createKaspiWbService({ store, kaspiCard, priceBook, images, design, ai,
     return { draft: d, fixed: Object.keys(fixes), problems };
   }
 
+  // ---------- габариты и вес: свои у каждой карточки ----------
+  // Оценка AI по типу товара и характеристикам Kaspi (страницы, переплёт, формат…). Значения проверяются на разумность.
+  function saneDims(raw) {
+    const n = (v) => Number(String(v == null ? '' : v).replace(',', '.'));
+    const sides = ['length', 'width', 'height'].map((k) => Math.ceil(n(raw && raw[k]))).sort((a, b) => b - a);
+    const w = Math.round(n(raw && raw.weightBrutto) * 1000) / 1000;
+    if (sides.some((x) => !(x >= 1 && x <= 200)) || !(w >= 0.005 && w <= 60)) return null;
+    return { length: sides[0], width: sides[1], height: sides[2], weightBrutto: w };
+  }
+
+  async function estimateDims(req, d) {
+    const answer = await timed('AI габариты WB', () => ai.chat(req,
+      'Оцени габариты и вес товара В УПАКОВКЕ для карточки Wildberries. Ответь только JSON '
+      + '{"length": см, "width": см, "height": см, "weightBrutto": кг}. Сантиметры — целые (минимум 1), вес — в килограммах. '
+      + 'Опирайся на тип товара и характеристики: для книги — формат и толщина по числу страниц и переплёту, для мелких товаров — '
+      + 'размер индивидуальной упаковки. Не завышай: это одна единица товара, не коробка.',
+      [`Товар: ${d.title}`, `Название на Kaspi: ${(d.kaspi && d.kaspi.title) || '—'}`,
+        `Категория: ${[...((d.kaspiCategory && d.kaspiCategory.path) || []), d.kaspiCategory && d.kaspiCategory.title, d.subjectName].filter(Boolean).join(' / ')}`,
+        `Характеристики:\n${d.kaspiSpecs.map((x) => `${x.name}: ${x.value}`).join('\n').slice(0, 2000)}`].join('\n'), { maxTokens: 200, json: true }), { budget: 15000 });
+    const dims = saneDims(ai.extractJson(answer));
+    if (!dims) throw new Error('AI вернул неправдоподобные габариты');
+    return dims;
+  }
+
+  // fillOnly: только пустые значения (габариты с Kaspi или введённые вручную остаются) — так работает очередь;
+  // кнопка «✨ Оценить AI» в черновике заменяет все четыре значения.
+  async function aiDims(req, { id, fillOnly = false }) {
+    const d0 = await find(id);
+    if (['sent', 'created'].includes(d0.status)) throw bad('Карточка уже отправлена на WB');
+    let dims;
+    try {
+      dims = await estimateDims(req, d0);
+    } catch (error) {
+      const err = new Error(error.message.startsWith('AI') ? error.message : `AI не оценил габариты: ${error.message}`);
+      err.code = 'ai_unavailable';
+      throw err;
+    }
+    const d = await patch(id, (x) => {
+      const keep = fillOnly && ['kaspi', 'manual'].includes(x.dimsBy);
+      x.dims = Object.fromEntries(DIM_KEYS.map((k) => [k, keep && Number(x.dims[k]) > 0 ? Number(x.dims[k]) : dims[k]]));
+      x.dimsBy = 'ai';
+      x.notes.dims = 'Габариты и вес оценены AI по типу товара — проверьте';
+    });
+    return { draft: d };
+  }
+
   // ---------- очередь автодобавления ----------
-  const AUTO_STAGES = ['fetch', 'subject', 'fill', 'finish', 'photos', 'send'];
+  const AUTO_STAGES = ['fetch', 'subject', 'fill', 'finish', 'dims', 'photos', 'send'];
   const FINAL_STAGES = ['sent', 'ready', 'attention', 'failed', 'skipped'];
   // Сколько может длиться шаг (с) — новый шаг в том же запросе начинается, только если успевает до конца 60 с.
-  const STAGE_MAX_MS = { fetch: 58_000, subject: 50_000, fill: 22_000, finish: 40_000, photos: 22_000, send: 52_000 };
+  const STAGE_MAX_MS = { fetch: 58_000, subject: 50_000, fill: 22_000, finish: 40_000, dims: 18_000, photos: 22_000, send: 52_000 };
   const STAGE_RU = {
-    fetch: 'В очереди: страница Kaspi', subject: 'Предмет WB', fill: 'Характеристики (AI)', finish: 'Название и описание',
+    fetch: 'В очереди: страница Kaspi', subject: 'Предмет WB', fill: 'Характеристики (AI)', finish: 'Название и описание', dims: 'Габариты и вес',
     photos: 'Фото', send: 'Проверка и отправка на WB', sent: 'Отправлено на WB', ready: 'Готово к отправке',
     attention: 'Нужно поправить', failed: 'Ошибка', skipped: 'Пропущено',
   };
@@ -721,8 +770,8 @@ function createKaspiWbService({ store, kaspiCard, priceBook, images, design, ai,
     if (!lines.length) throw bad('Вставьте ссылки или коды товаров Kaspi');
     if (lines.length > MAX_ENQUEUE) throw bad(`За раз — до ${MAX_ENQUEUE} ссылок`);
     const settings = await getSettings();
-    if (settings.autoSend && (!settings.currency || DIM_KEYS.some((k) => !(Number(settings.dims[k]) > 0)))) {
-      throw bad('Сначала заполните «Настройки WB»: валюту цен и габариты с весом по умолчанию — без них карточки не отправятся');
+    if (settings.autoSend && !settings.currency) {
+      throw bad('Сначала выберите в «Настройках WB» валюту цен кабинета — без неё карточки не отправятся');
     }
     if (!wbApi.configured()) throw bad('Токен WB не задан (WB_CONTENT_TOKEN в Vercel)', 'not_configured');
     const list0 = await drafts();
@@ -790,7 +839,20 @@ function createKaspiWbService({ store, kaspiCard, priceBook, images, design, ai,
       }
       case 'finish': {
         const r = await autoFinish(req, { id });
-        return { stage: 'photos', message: r.fixed.length ? `AI: ${r.fixed.map((f) => (f === 'title' ? 'название' : 'описание')).join(' и ')}` : 'Название и описание в порядке', title: r.draft.title };
+        return { stage: 'dims', message: r.fixed.length ? `AI: ${r.fixed.map((f) => (f === 'title' ? 'название' : 'описание')).join(' и ')}` : 'Название и описание в порядке', title: r.draft.title };
+      }
+      case 'dims': {
+        const d0 = await find(id);
+        const complete = DIM_KEYS.every((k) => Number(d0.dims[k]) > 0);
+        // Габариты с Kaspi или введённые вручную не трогаем; пустые (или оставшиеся от старых общих настроек) — оценка AI.
+        if (complete && ['kaspi', 'manual', 'ai'].includes(d0.dimsBy)) return { stage: 'photos', message: `Габариты: ${d0.dims.length}×${d0.dims.width}×${d0.dims.height} см, ${d0.dims.weightBrutto} кг` };
+        try {
+          const r = await aiDims(req, { id, fillOnly: true });
+          const x = r.draft.dims;
+          return { stage: 'photos', message: `Габариты (AI): ${x.length}×${x.width}×${x.height} см, ${x.weightBrutto} кг` };
+        } catch (error) {
+          return { stage: 'attention', message: `${error.message} — откройте черновик и укажите габариты и вес, затем «Повторить»` };
+        }
       }
       case 'photos': {
         const r = await photos({ id });
@@ -898,7 +960,6 @@ function createKaspiWbService({ store, kaspiCard, priceBook, images, design, ai,
       autoSend: input.autoSend == null ? prev.autoSend : Boolean(input.autoSend),
       currency,
       rate,
-      dims: input.dims ? normalizeDims(input.dims, prev.dims) : prev.dims,
     };
     await store.set('kwb-settings', settings);
     return { settings };
@@ -953,7 +1014,11 @@ function createKaspiWbService({ store, kaspiCard, priceBook, images, design, ai,
         const values = new Map(input.chars.map((c) => [Number(c && c.id), str(c && c.value, 1000).trim()]));
         for (const c of x.chars) if (values.has(c.id)) c.value = values.get(c.id);
       }
-      if ('dims' in input) x.dims = normalizeDims(input.dims || {}, x.dims);
+      if ('dims' in input) {
+        const next = normalizeDims(input.dims || {}, x.dims);
+        if (DIM_KEYS.some((k) => next[k] !== x.dims[k])) { x.dimsBy = 'manual'; delete x.notes.dims; }
+        x.dims = next;
+      }
       if ('images' in input) x.images = (Array.isArray(input.images) ? input.images : []).map(String).filter((u) => /^https:\/\//i.test(u)).slice(0, MAX_IMAGES);
       if ('price' in input) {
         const p = input.price === '' || input.price == null ? null : Math.round(Number(input.price));
@@ -1091,7 +1156,7 @@ function createKaspiWbService({ store, kaspiCard, priceBook, images, design, ai,
     }
     if (d.subjectId && !d.chars.length) warnings.push({ field: 'chars', message: 'Характеристики предмета не загружены — выберите предмет заново' });
     const missingDims = DIM_KEYS.filter((k) => !(Number(d.dims[k]) > 0));
-    if (missingDims.length) errors.push({ field: 'dims', message: 'Укажите габариты (см) и вес с упаковкой (кг) — можно задать значения по умолчанию в настройках' });
+    if (missingDims.length) errors.push({ field: 'dims', message: 'Укажите габариты (см) и вес с упаковкой (кг) этого товара — или нажмите «✨ Оценить AI»' });
     if (!d.article) errors.push({ field: 'article', message: 'Укажите свой артикул (KITAPENT… из «Прайс KASPI»)' });
     if (!(Number(d.price) > 0)) errors.push({ field: 'price', message: 'Укажите цену' });
     else if (!settings.currency) errors.push({ field: 'currency', message: 'Выберите валюту цен вашего кабинета WB в настройках раздела' });
@@ -1221,7 +1286,7 @@ function createKaspiWbService({ store, kaspiCard, priceBook, images, design, ai,
   }
 
   return {
-    aiTitle, autoFinish, autoStep, autofill, autoSubject, check, chooseSubject, cron, data, detectCurrency, enqueue, fromKaspi, get, manual,
+    aiDims, aiTitle, autoFinish, autoStep, autofill, autoSubject, check, chooseSubject, cron, data, detectCurrency, enqueue, fromKaspi, get, manual,
     photos, preview, priceFor, queueClear, queueData, queueRetry, remove, save, saveSettings, submit, subjectsSearch,
     __test: { payloadOf, checks, wbJpeg },
   };
