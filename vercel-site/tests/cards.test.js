@@ -460,10 +460,11 @@ test('blob store: versions are immutable, latest wins, sheet copy runs in backgr
   const savedBlob = require.cache[blobPath];
   const savedStore = require.cache[storePath];
   const sheetWrites = [];
+  const sheetReads = [];
   require.cache[blobPath] = { id: blobPath, filename: blobPath, loaded: true, exports: fakeBlob };
   require.cache[storePath] = { id: storePath, filename: storePath, loaded: true, exports: {
     durable: () => true,
-    async get(key) { return key === 'learn' ? { savedAt: 1, value: [{ category: 'X' }] } : null; },
+    async get(key) { sheetReads.push(key); return key === 'learn' ? { savedAt: 1, value: [{ category: 'X' }] } : null; },
     async set(key, value) { sheetWrites.push(key); return { persisted: true }; },
     status: () => ({}),
   } };
@@ -484,6 +485,9 @@ test('blob store: versions are immutable, latest wins, sheet copy runs in backgr
     assert.ok(sheetWrites.filter((k) => k === 'cards').length >= 2, 'history copy in GB_Cards');
     assert.deepEqual(await store.getValue('learn', []), [{ category: 'X' }], 'migrated from the Google Sheet');
     assert.ok([...blobs.keys()].some((k) => k.includes('/learn/')));
+    // «Kaspi → WB» keys never lived in the sheet: an empty key is not looked up there
+    assert.deepEqual(await store.getValue('kwb-queue', [], { fresh: true }), []);
+    assert.ok(!sheetReads.includes('kwb-queue'), 'no Google Sheet read for kwb-* keys');
   } finally {
     global.fetch = realFetch;
     delete process.env.BLOB_READ_WRITE_TOKEN;
