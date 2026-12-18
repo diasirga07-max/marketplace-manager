@@ -59,8 +59,13 @@ async function readBlob(url) {
   return r.json();
 }
 
+// Keys that were created after the move to Blob and never lived in the Google Sheet («Kaspi → WB»):
+// a missing key is simply empty — no slow sheet read (it timed out the */5 queue cron).
+const BLOB_ONLY = /^kwb-/;
+
 // Migration: the first read of a key that is not in Blob yet copies it from the Google Sheet.
 async function migrate(key) {
+  if (BLOB_ONLY.test(key)) return null;
   const entry = await sheetStore.get(key).catch(() => null);
   if (!entry) return null;
   await writeBlob(key, entry);

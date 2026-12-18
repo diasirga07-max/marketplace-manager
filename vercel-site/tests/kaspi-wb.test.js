@@ -414,10 +414,11 @@ test('штрихкод из ISBN: ISBN-13 как есть, верный ISBN-10 
 
 const LONG_TITLE_HTML = FIXTURE.replace(/Книга Лермонтов М\. Ю: Герой нашего времени/g, 'Сборник заданий И.П Рустюмова., С.Т Рустюмова: Математикадан ҰБТ дайындық тренажеры');
 
-function smartAi(calls = []) {
+function smartAi(calls = [], dimsAnswer = '{"length":14,"width":21,"height":2.2,"weightBrutto":0.31}') {
   return {
     chat: async (req, system) => {
       calls.push(system.slice(0, 40));
+      if (/габариты/i.test(system)) return dimsAnswer;
       if (/предмет/i.test(system)) return '{"id":0}';
       if (/названия товаров/i.test(system)) return 'Математикадан ҰБТ дайындық тренажеры Рустюмова';
       if (/описание товара/i.test(system)) return 'Сборник заданий для подготовки к ЕНТ по математике. '.repeat(8);
@@ -427,9 +428,9 @@ function smartAi(calls = []) {
   };
 }
 
-test('автодобавление: без валюты и габаритов очередь не принимает ссылки', async () => {
+test('автодобавление: без валюты очередь не принимает ссылки; общих габаритов больше не нужно', async () => {
   const s = setup();
-  await assert.rejects(s.service.enqueue({ urls: ['166628759'] }), /валюту цен и габариты/);
+  await assert.rejects(s.service.enqueue({ urls: ['166628759'] }), /валюту цен/);
   await s.service.saveSettings({ currency: 'KZT', dims: { length: 21, width: 14, height: 2, weightBrutto: 0.3 } });
   const r = await s.service.enqueue({ urls: ['166628759', 'не ссылка', '166628759'] });
   assert.equal(r.added, 1);
@@ -445,7 +446,7 @@ test('автодобавление: ссылка → Kaspi → предмет �
   await s.service.enqueue({ urls: ['https://kaspi.kz/shop/p/x-166628759/'] });
   const r = await s.service.autoStep({}, { origin: 'https://site' });
   assert.equal(r.busy, false);
-  assert.equal(r.steps, 6, 'fetch, subject, fill, finish, photos, send');
+  assert.equal(r.steps, 7, 'fetch, subject, fill, finish, dims, photos, send');
   const job = r.jobs[0];
   assert.equal(job.stage, 'sent', job.message);
   assert.equal(s.calls.upload.length, 1);
@@ -454,6 +455,9 @@ test('автодобавление: ссылка → Kaspi → предмет �
   assert.match(d.description, /Сборник заданий для подготовки/);
   assert.match(d.notes.description, /написал AI/);
   assert.ok(d.images.every((u) => u.startsWith(BLOB)));
+  assert.deepEqual(d.dims, { length: 21, width: 14, height: 3, weightBrutto: 0.31 }, 'свои габариты карточки: стороны по убыванию, целые см');
+  assert.equal(d.dimsBy, 'ai');
+  assert.deepEqual(s.calls.upload[0][0].variants[0].dimensions, { length: 21, width: 14, height: 3, weightBrutto: 0.31 });
   assert.equal(s.db['kwb-runner'].until, 0, 'аренда исполнителя снята');
   const again = await s.service.autoStep({}, { origin: 'https://site' });
   assert.equal(again.idle, true);
@@ -507,4 +511,102 @@ test('автодобавление: Kaspi не отдал страницу — 3
   const job = last.jobs[0];
   assert.equal(job.stage, 'failed');
   assert.match(job.message, /закладку «→ WB»/);
+});
+
+test('габариты у каждой карточки свои: с Kaspi сохраняются, недостающее — AI, старые общие — пересчитываются, бред AI — «Нужно поправить»', async () => {
+  const s = setup({ aiImpl: smartAi([], '{"length":3,"width":11,"height":16,"weightBrutto":0.02}') });
+  // вес есть на Kaspi — остаётся, стороны оценивает AI
+  const withWeight = FIXTURE.replace('"specifications":[', '"specifications":[{"code":"g","name":"Общие","features":[{"code":"weight","name":"Вес","featureValues":[{"value":"350 г"}]}]},');
+  assert.ok(withWeight !== FIXTURE);
+  const { draft } = await s.service.fromKaspi({}, { url: '166628759', html: withWeight });
+  assert.equal(draft.dimsBy, 'kaspi');
+  assert.equal(draft.dims.weightBrutto, 0.35);
+  const r = await s.service.aiDims({}, { id: draft.id, fillOnly: true });
+  assert.deepEqual(r.draft.dims, { length: 16, width: 11, height: 3, weightBrutto: 0.35 });
+  assert.match(r.draft.notes.dims, /оценены AI/);
+  // кнопка «Оценить AI» заменяет все значения
+  const all = await s.service.aiDims({}, { id: draft.id });
+  assert.equal(all.draft.dims.weightBrutto, 0.02);
+  // ручная правка — «вручную», заметка снимается
+  const manual = await s.service.save({ id: draft.id, patch: { dims: { length: 20, width: 13, height: 2, weightBrutto: 0.4 } } });
+  assert.equal(manual.draft.dimsBy, 'manual');
+  assert.equal(manual.draft.notes.dims, undefined);
+  // неправдоподобный ответ AI → ошибка, черновик не меняется
+  const bad = setup({ aiImpl: smartAi([], '{"length":900,"width":90,"height":50,"weightBrutto":20}') });
+  const { draft: d2 } = await bad.service.fromKaspi({}, { url: '166628759' });
+  await assert.rejects(bad.service.aiDims({}, { id: d2.id }), /неправдоподобные/);
+  // настройки больше не хранят общих габаритов и не подставляют их в новые черновики
+  const st = await bad.service.saveSettings({ currency: 'KZT', dims: { length: 90, width: 90, height: 50, weightBrutto: 20 } });
+  assert.equal(st.settings.dims, undefined);
+  const { draft: d3 } = await bad.service.fromKaspi({}, { url: '222222222', html: FIXTURE.replace(/166628759/g, '222222222') });
+  assert.deepEqual(d3.dims, { length: null, width: null, height: null, weightBrutto: null });
+});
+
+test('очередь: старые черновики с общими габаритами из настроек получают свои (AI), а если AI не смог — «Нужно поправить»', async () => {
+  const s = setup({ price: { 166628759: { sku: 'KITAPENT00010', basePrice: 2650 } }, aiImpl: smartAi() });
+  await s.service.saveSettings({ currency: 'KZT' });
+  const { draft } = await s.service.fromKaspi({}, { url: '166628759' });
+  s.db['kwb-drafts'][0].dims = { length: 90, width: 90, height: 50, weightBrutto: 20 }; // как было при общих настройках
+  delete s.db['kwb-drafts'][0].dimsBy;
+  await s.service.enqueue({ urls: ['166628759'] });
+  const r = await s.service.autoStep({}, { origin: 'https://site' });
+  assert.equal(r.jobs[0].stage, 'sent', r.jobs[0].message);
+  assert.deepEqual((await s.service.get({ id: draft.id })).draft.dims, { length: 21, width: 14, height: 3, weightBrutto: 0.31 });
+  const f = setup({ price: { 166628759: { sku: 'KITAPENT00010', basePrice: 2650 } }, aiImpl: smartAi([], 'не json') });
+  await f.service.saveSettings({ currency: 'KZT' });
+  await f.service.enqueue({ urls: ['166628759'] });
+  const r2 = await f.service.autoStep({}, { origin: 'https://site' });
+  assert.equal(r2.jobs[0].stage, 'attention');
+  assert.match(r2.jobs[0].message, /габариты и вес/);
+});
+
+test('бренд не найден на WB → карточка сама уходит заново без бренда, бренд запоминается для следующих товаров', async () => {
+  const s = setup({
+    price: { 166628759: { sku: 'KITAPENT00010', basePrice: 2650 }, 222222222: { sku: 'KITAPENT00011', basePrice: 1000 } },
+    wbErrors: [{ batchUUID: 'b', vendorCodes: ['KITAPENT00010'], errors: { KITAPENT00010: ['Бренд «Проспект» не найден'] }, updatedAt: new Date(1_800_000_000_000).toISOString() }],
+  });
+  const id = await readyDraft(s);
+  await s.service.submit({ id, origin: 'https://site' });
+  assert.equal(s.calls.upload[0][0].variants[0].brand, 'Проспект');
+  const r = await s.service.check({ id, origin: 'https://site' });
+  assert.equal(r.resent, true);
+  assert.equal(r.draft.status, 'sent');
+  assert.equal(r.draft.brand, '');
+  assert.equal(r.draft.kaspiBrand, 'Проспект');
+  assert.match(r.draft.notes.brand, /без бренда/);
+  assert.equal(s.calls.upload.length, 2);
+  assert.ok(!('brand' in s.calls.upload[1][0].variants[0]), 'вторая отправка — без бренда');
+  assert.deepEqual(s.db['kwb-brand-missing'], ['проспект']);
+  // ошибка от первой отправки в списке WB больше не считается (бренда в карточке уже нет)
+  const again = await s.service.check({ id, origin: 'https://site' });
+  assert.equal(again.draft.status, 'sent');
+  assert.equal(s.calls.upload.length, 2);
+  // следующий товар с тем же брендом — сразу без бренда
+  const { draft: next } = await s.service.fromKaspi({}, { url: '222222222', html: FIXTURE.replace(/166628759/g, '222222222') });
+  assert.equal(next.brand, '');
+  assert.equal(next.kaspiBrand, 'Проспект');
+  assert.match(next.notes.brand, /нет на WB/);
+});
+
+test('старые «Ошибки» из-за бренда переотправляет крон; без автоотправки — бренд убирается, отправка по кнопке', async () => {
+  const s = setup({ price: { 166628759: { sku: 'KITAPENT00010', basePrice: 2650 } } });
+  const id = await readyDraft(s);
+  await s.service.submit({ id, origin: 'https://site' });
+  const row = s.db['kwb-drafts'].find((x) => x.id === id);
+  row.status = 'error';
+  row.error = 'Бренд «Проспект» не найден';
+  const r = await s.service.cron({ origin: 'https://site' });
+  assert.equal(r.checked, 1);
+  assert.equal(r.results[0].status, 'sent');
+  assert.equal(s.calls.upload.length, 2);
+  const m = setup({ price: { 166628759: { sku: 'KITAPENT00010', basePrice: 2650 } }, wbErrors: [{ vendorCodes: ['KITAPENT00010'], errors: { KITAPENT00010: ['Бренд «Проспект» не найден'] }, updatedAt: '' }] });
+  const id2 = await readyDraft(m);
+  await m.service.saveSettings({ autoSend: false });
+  await m.service.submit({ id: id2, origin: 'https://site' });
+  const c = await m.service.check({ id: id2, origin: 'https://site' });
+  assert.equal(c.resent, false);
+  assert.equal(c.draft.status, 'error');
+  assert.equal(c.draft.brand, '');
+  assert.match(c.draft.error, /нажмите «На WB»/);
+  assert.equal(m.calls.upload.length, 1);
 });
