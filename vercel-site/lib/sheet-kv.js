@@ -97,9 +97,12 @@ function createSheetStore({ tab, namespace, globalKey, tag, label = tab, cacheFi
   }
 
   // get(key) → { value, savedAt } | null. `fresh` skips memory (used by cron jobs).
+  // staleOk (with fresh): when Google Sheets does not answer at all, answer with the Runtime Cache copy
+  // ({ ..., stale: true }) instead of failing. Only for a key that this same job writes on every change,
+  // so the cache copy is its own last write (e.g. Flip orders-seen).
   // deadline (ms): wait for Google Sheets no longer than this; then answer with the last known value
   // (Runtime Cache / memory) or nothing, while the read finishes in the background and warms the cache.
-  async function get(key, { fresh = false, sheetCheck = false, deadline = 0 } = {}) {
+  async function get(key, { fresh = false, sheetCheck = false, deadline = 0, staleOk = false } = {}) {
     const mem = STATE.memory.get(key);
     if (!fresh && !sheetCheck && mem && Date.now() - mem.readAt < 15_000) return mem.entry;
     const cached = fresh ? null : await rcGet(`kv:${key}`);
@@ -153,6 +156,13 @@ function createSheetStore({ tab, namespace, globalKey, tag, label = tab, cacheFi
         if (read) entry = read;
       } catch (error) {
         noteError(`read ${key}`, error);
+        if (fresh && staleOk) {
+          const copy = await rcGet(`kv:${key}`);
+          if (copy && copy.savedAt) {
+            console.warn(`${label} storage read ${key}: Google Таблица не ответила, взята копия из кэша от ${new Date(copy.savedAt).toISOString()}`);
+            return { ...copy, stale: true };
+          }
+        }
         if (fresh) throw error; // cron jobs must not act on a state they could not read
       }
     }

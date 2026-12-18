@@ -132,3 +132,61 @@ test('Kaspi robot day report reads the sheet with its longer limit, inside the w
     assert.equal(seen[2][1], 'A3:F3');
   } finally { Object.assign(sheets, orig); }
 });
+
+test('Flip poll goes on with its own cached state when Google Sheets does not answer at all', async () => {
+  const fake = createFake();
+  const restore = install(fake);
+  const keyBefore = process.env.FLIP_API_KEY;
+  process.env.FLIP_API_KEY = 'test-key';
+  const saJsonBefore = process.env.GOOGLE_SERVICE_ACCOUNT_JSON;
+  process.env.GOOGLE_SERVICE_ACCOUNT_JSON = '{}';
+  const reads = { getValues: sheets.getValues, batchGetValues: sheets.batchGetValues, sheetTitles: sheets.sheetTitles };
+  try {
+    const service = require('../lib/flip/service');
+    const queue = [{ preorderId: 'q1', article: 'B-1', price: 700 }];
+    const fetchImpl = async () => ({
+      ok: true,
+      status: 200,
+      headers: { get: () => 'application/json' },
+      text: async () => JSON.stringify({ data: [{ groupId: 'G1', groupStoreName: 'Алматы', items: queue }], meta: { pagination: { page: 1, pages: 1 } } }),
+    });
+    await service.syncOrders({ fetchImpl });
+    const hang = async () => { throw new Error('The operation was aborted due to timeout'); };
+    sheets.getValues = hang;
+    sheets.batchGetValues = hang;
+    sheets.sheetTitles = hang;
+    const again = await service.syncOrders({ fetchImpl });
+    assert.equal(again.ok, true);
+    assert.equal(again.newOrders, 0, 'the cached copy already knows q1');
+  } finally {
+    Object.assign(sheets, reads);
+    restore();
+    if (keyBefore === undefined) delete process.env.FLIP_API_KEY; else process.env.FLIP_API_KEY = keyBefore;
+    if (saJsonBefore === undefined) delete process.env.GOOGLE_SERVICE_ACCOUNT_JSON; else process.env.GOOGLE_SERVICE_ACCOUNT_JSON = saJsonBefore;
+  }
+});
+
+test('sheet-kv: a fresh read without staleOk still fails when the sheet does not answer', async () => {
+  const fake = createFake();
+  const restore = install(fake);
+  const saJsonBefore = process.env.GOOGLE_SERVICE_ACCOUNT_JSON;
+  process.env.GOOGLE_SERVICE_ACCOUNT_JSON = '{}';
+  const reads = { getValues: sheets.getValues, batchGetValues: sheets.batchGetValues, sheetTitles: sheets.sheetTitles };
+  try {
+    const { createSheetStore } = require('../lib/sheet-kv');
+    const store = createSheetStore({ tab: 'GB_Test', namespace: 'test-stale-v1', globalKey: '__GB_TEST_STALE', tag: 't', label: 'Test' });
+    await store.set('k', { n: 1 });
+    const hang = async () => { throw new Error('The operation was aborted due to timeout'); };
+    sheets.getValues = hang;
+    sheets.batchGetValues = hang;
+    sheets.sheetTitles = hang;
+    await assert.rejects(store.get('k', { fresh: true }), /timeout/);
+    const stale = await store.get('k', { fresh: true, staleOk: true });
+    assert.equal(stale.stale, true);
+    assert.deepEqual(stale.value, { n: 1 });
+  } finally {
+    Object.assign(sheets, reads);
+    restore();
+    if (saJsonBefore === undefined) delete process.env.GOOGLE_SERVICE_ACCOUNT_JSON; else process.env.GOOGLE_SERVICE_ACCOUNT_JSON = saJsonBefore;
+  }
+});
