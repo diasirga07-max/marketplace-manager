@@ -25,6 +25,14 @@
       "destination": "/api/data?module=kaspi-login"
     },
     {
+      "source": "/api/ntin/ping",
+      "destination": "/api/data?module=ntin&op=ping"
+    },
+    {
+      "source": "/api/ntin",
+      "destination": "/api/data?module=ntin"
+    },
+    {
       "source": "/api/demping",
       "destination": "/api/data?module=demping"
     },
@@ -89,6 +97,10 @@
     {
       "path": "/api/data?module=demping&op=cron",
       "schedule": "7-59/15 * * * *"
+    },
+    {
+      "path": "/api/data?module=ntin&op=cron",
+      "schedule": "11,41 * * * *"
     },
     {
       "path": "/api/cards?op=kwb-auto-cron",

@@ -10,6 +10,7 @@ const demping = require('../lib/demping/handler');
 const kaspiLogin = require('../lib/kaspi-login/handler');
 const kaspiRobot = require('../lib/kaspi-robot/handler');
 const priemka = require('../lib/priemka/handler');
+const ntin = require('../lib/ntin/handler');
 const { protect } = require('../lib/access-guard');
 
 // /api/analytics is rewritten here (vercel.json) as module=analytics:
@@ -58,7 +59,13 @@ function isPriemka(req) {
   return Boolean(req.query && req.query.module === 'priemka');
 }
 
+// module=ntin — раздел «🏷 NTIN / Штрихкоды» (/api/ntin и /api/ntin/ping переписываются сюда).
+function isNtin(req) {
+  return Boolean(req.query && req.query.module === 'ntin');
+}
+
 module.exports = protect((req, res) => {
+  if (isNtin(req)) return ntin.handler(req, res);
   if (isPriemka(req)) return priemka.handler(req, res);
   if (isKaspiRobot(req)) return kaspiRobot.handler(req, res);
   if (isKaspiLogin(req)) return kaspiLogin.handler(req, res);
@@ -70,6 +77,7 @@ module.exports = protect((req, res) => {
   return isAnalytics(req) ? analytics.handler(req, res) : handler(req, res);
 }, {
   isPublic: (req) => {
+    if (isNtin(req)) return ntin.isPublic(req);
     if (isPriemka(req)) return priemka.isPublic(req);
     if (isKaspiRobot(req)) return kaspiRobot.isPublic(req);
     if (isKaspiLogin(req)) return kaspiLogin.isPublic(req);
