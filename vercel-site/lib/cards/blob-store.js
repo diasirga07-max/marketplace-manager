@@ -60,7 +60,9 @@ async function readBlob(url) {
 }
 
 // Keys that were created after the move to Blob and never lived in the Google Sheet («Kaspi → WB»):
-// a missing key is simply empty — no slow sheet read (it timed out the */5 queue cron).
+// a missing key is simply empty — no slow sheet read (it timed out the */5 queue cron), and no history copy:
+// the auto-add queue writes several times per step, and those copies used up the shared Google Sheets quota
+// (429 «Read requests per minute») — Демпинг and Flip storage reads then timed out.
 const BLOB_ONLY = /^kwb-/;
 
 // Migration: the first read of a key that is not in Blob yet copies it from the Google Sheet.
@@ -131,6 +133,7 @@ async function set(key, value) {
     STATE.lastError = `write ${key}: ${error.message}`;
     return { entry, persisted: false, reason: error.message };
   }
+  if (BLOB_ONLY.test(key)) return { entry, persisted: true };
   // History copy in the Google Sheet — after the response, never blocks the user.
   waitUntil(sheetStore.set(key, value).then((r) => {
     if (r && r.persisted === false) console.warn('[cards] история в GB_Cards не записана:', r.reason);

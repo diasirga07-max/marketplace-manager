@@ -488,6 +488,10 @@ test('blob store: versions are immutable, latest wins, sheet copy runs in backgr
     // «Kaspi → WB» keys never lived in the sheet: an empty key is not looked up there
     assert.deepEqual(await store.getValue('kwb-queue', [], { fresh: true }), []);
     assert.ok(!sheetReads.includes('kwb-queue'), 'no Google Sheet read for kwb-* keys');
+    await store.set('kwb-queue', [{ id: 'j1' }]);
+    await new Promise((r) => setTimeout(r, 10));
+    assert.deepEqual(await store.getValue('kwb-queue', [], { fresh: true }), [{ id: 'j1' }]);
+    assert.ok(!sheetWrites.includes('kwb-queue'), 'no Google Sheet history copy for kwb-* keys (shared Sheets quota)');
   } finally {
     global.fetch = realFetch;
     delete process.env.BLOB_READ_WRITE_TOKEN;
