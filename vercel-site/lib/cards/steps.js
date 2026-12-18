@@ -3,7 +3,21 @@
 // Timed steps for «Копирование карточек»: every step is logged with its duration and
 // fails with a clear message when it exceeds its budget (default 20 s) instead of hanging.
 
+const { AsyncLocalStorage } = require('node:async_hooks');
+
 const STEP_BUDGET_MS = 20_000;
+// Общий срок для всех шагов внутри withDeadline(): очередь WB делает несколько шагов в одном запросе,
+// и ни один из них не должен пережить запрос (60 с) — бюджет шага урезается до оставшегося времени.
+const DEADLINE = new AsyncLocalStorage();
+
+function withDeadline(at, fn) {
+  return DEADLINE.run(Number(at) || 0, fn);
+}
+
+function remainingMs() {
+  const at = DEADLINE.getStore();
+  return at ? at - Date.now() : Infinity;
+}
 
 class StepTimeout extends Error {
   constructor(label, ms) {
@@ -20,8 +34,10 @@ function log(level, label, ms, extra) {
 }
 
 // fn receives an AbortSignal that fires when the budget runs out.
-async function timed(label, fn, { budget = STEP_BUDGET_MS, detail } = {}) {
+async function timed(label, fn, { budget: wanted = STEP_BUDGET_MS, detail } = {}) {
   const started = Date.now();
+  const left = remainingMs();
+  const budget = Number.isFinite(left) ? Math.max(1000, Math.min(wanted, left)) : wanted;
   const ctrl = new AbortController();
   let timer;
   const timeout = new Promise((_, reject) => {
@@ -42,4 +58,4 @@ async function timed(label, fn, { budget = STEP_BUDGET_MS, detail } = {}) {
   }
 }
 
-module.exports = { STEP_BUDGET_MS, StepTimeout, timed };
+module.exports = { STEP_BUDGET_MS, StepTimeout, timed, withDeadline, remainingMs };

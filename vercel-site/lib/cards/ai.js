@@ -20,6 +20,7 @@ function friendly(status, message) {
   if (status === 429 || /quota|RESOURCE_EXHAUSTED/i.test(message)) return 'AI недоступен: исчерпан лимит Gemini';
   if (status === 400 && /API key/i.test(message)) return 'AI недоступен: неверный GEMINI_API_KEY';
   if (status === 401 || status === 403) return 'AI недоступен: нет доступа к Gemini API';
+  if (status === 503 || /high demand|overloaded|UNAVAILABLE/i.test(message)) return 'AI недоступен: Gemini сейчас перегружен (503) — повторим';
   return `AI недоступен: ошибка Gemini ${status}`;
 }
 
@@ -43,6 +44,7 @@ async function chat(req, system, user, { maxTokens = 2000, timeout = 20000, sign
   if (!apiKey()) throw new Error('AI недоступен: нет ключа GEMINI_API_KEY');
   if (DOWN.until > Date.now()) throw new Error(DOWN.reason);
   const models = DOWN.model ? [DOWN.model, ...MODELS.filter((m) => m !== DOWN.model)] : MODELS;
+  let busy = '';
   for (const model of models) {
     let res;
     try {
@@ -57,6 +59,8 @@ async function chat(req, system, user, { maxTokens = 2000, timeout = 20000, sign
       const message = String((body.error && (body.error.message || body.error.status)) || '');
       const reason = friendly(r.status, message);
       console.warn(`[cards] Gemini ${model} ${r.status}: ${message.slice(0, 200)}`);
+      // 500/503 «high demand» — перегружена именно эта модель: сразу пробуем следующую Flash-Lite.
+      if ([500, 502, 503, 504].includes(r.status)) { busy = reason; continue; }
       if ([400, 401, 403, 429].includes(r.status)) Object.assign(DOWN, { until: Date.now() + (r.status === 429 ? 60_000 : 10 * 60_000), reason });
       throw new Error(reason);
     }
@@ -66,7 +70,7 @@ async function chat(req, system, user, { maxTokens = 2000, timeout = 20000, sign
     if (!text) throw new Error('AI недоступен: пустой ответ Gemini');
     return text;
   }
-  throw new Error('AI недоступен: модель Gemini Flash-Lite не найдена');
+  throw new Error(busy || 'AI недоступен: модель Gemini Flash-Lite не найдена');
 }
 
 function aiStatus() {

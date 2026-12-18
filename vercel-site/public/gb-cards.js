@@ -601,23 +601,32 @@ async function loadWbData(){
 }
 
 // ---------- очередь автодобавления ----------
-// Страница вызывает kwb-auto-step подряд, пока в очереди есть работа (каждый вызов — шаги до ~55 с на сервере).
+// Страница вызывает kwb-auto-step подряд, пока в очереди есть работа (каждый вызов — до 3 товаров параллельно, шаги до ~55 с
+// на сервере), а пока вызов идёт — раз в 4 с подтягивает очередь, чтобы было видно, на каком шаге каждый товар.
 // Страницу можно закрыть: очередь продолжит Vercel Cron раз в 5 минут.
 const sleep=ms=>new Promise(r=>setTimeout(r,ms));
 const QICON={sent:'✅',ready:'🟢',attention:'⚠️',failed:'❌',skipped:'⏭'};
 async function wbRunQueue(){
   const W=S.wb;if(W.running)return;W.running=true;W.queueError='';let errs=0;
   const paint=()=>{if(S.view==='list'&&S.section==='wb'&&!W.draft)renderBody()};paint();
+  // только карточка очереди — поле со ссылками не перерисовывается, вводу не мешает
+  const paintQueue=()=>{if(!(S.view==='list'&&S.section==='wb'&&!W.draft))return;const el=$('#gwQueue');if(el)el.innerHTML=wbQueueHtml();else paint()};
+  let seq=0,polling=false;
+  const poll=setInterval(async()=>{
+    if(polling||document.hidden)return;polling=true;const my=++seq;
+    try{const q=await api('kwb-queue',{timeout:8000});if(W.running&&my===seq){W.queue=q;paintQueue()}}catch{}finally{polling=false}
+  },4000);
   try{
     for(;;){
       let r;
       try{r=await api('kwb-auto-step',{body:{},timeout:80000,label:'Автодобавление'});errs=0}
       catch(e){errs++;W.queueError=e.message;paint();if(errs>=3)break;await sleep(5000);continue}
-      W.queue=r;W.queueError='';paint();
-      if(r.busy){await sleep(15000);continue}
+      seq++;W.queue=r;W.queueError='';paintQueue();
+      if(r.busy){await sleep(10000);continue}
       if(r.idle||!r.counts||!r.counts.active)break;
     }
   }finally{
+    clearInterval(poll);
     W.running=false;
     try{W.data=await api('kwb-data',{timeout:30000})}catch{}
     paint();
@@ -650,7 +659,7 @@ function wbQueueHtml(){
     <div class="gc-row" style="margin:8px 0">${chips}</div>
     ${W.queueError?`<div class="gc-note err" style="margin-bottom:8px">${esc(W.queueError)}</div>`:''}
     <div class="gc-q-list">${rows}</div>
-    <div class="gc-flip-pre" style="margin-top:8px">Каждая ссылка проходит: страница Kaspi → предмет WB → характеристики → название и описание → фото → проверка → отправка на WB. Пока эта страница открыта — работа идёт подряд; если закрыть, очередь продолжится на сервере раз в 5 минут.</div></div>`;
+    <div class="gc-flip-pre" style="margin-top:8px">Каждая ссылка проходит: страница Kaspi → предмет WB → характеристики → название и описание → габариты → фото → проверка → отправка на WB. Сразу идут до 3 товаров. Пока эта страница открыта — работа идёт подряд; если закрыть, очередь продолжится на сервере раз в 5 минут.</div></div>`;
 }
 
 // /cards?wb-import=1: данные от закладки «→ WB» (postMessage с kaspi.kz) → черновик → предмет и характеристики.
@@ -690,7 +699,7 @@ function wbHtml(){
   const curOpts=[['','— выберите —'],['KZT','₸ тенге (KZT)'],['RUB','₽ рубли (RUB)']];if(cur&&!curOpts.some(o=>o[0]===cur))curOpts.push([cur,cur]);
   return flipSectionTabs()+`${tokenOk?'':`<div class="gc-card gc-note warn"><b>Токен WB не задан.</b> Создайте токен в кабинете продавца WB — <a class="gc-link" href="https://seller.wildberries.ru/supplier-settings/access-to-api" target="_blank" rel="noopener"><b>«Доступ к API» ↗</b></a> (создаёт владелец кабинета) — с категорией «Контент» и, по желанию, «Цены и скидки», чтобы валюта определялась сама. Добавьте его в Vercel → Settings → Environment Variables как <b>WB_CONTENT_TOKEN</b> и сделайте Redeploy. Без токена черновики создаются, но предмет, характеристики и отправка на WB недоступны.</div>`}
     ${W.error?`<div class="gc-card gc-note err">${esc(W.error)} <button class="gc-btn sm" data-act="kwb-reload">Повторить</button></div>`:''}
-    ${wbQueueHtml()}
+    <div id="gwQueue">${wbQueueHtml()}</div>
     <div class="gc-flip-grid">
       <div class="gc-flip-stack">
         <div class="gc-card"><b>Ссылки или коды товаров Kaspi</b>
