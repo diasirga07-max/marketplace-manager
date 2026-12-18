@@ -28,6 +28,8 @@ const { createProductInfo } = require('./product-info');
 const { createSummary } = require('./summary');
 const { createPostpone } = require('./postpone');
 const { createProductPage } = require('./product-page');
+const { createProductsBarcodes } = require('./products-barcodes');
+const { createNktProxy } = require('./nkt-proxy');
 const fs = require('node:fs');
 
 const BLOCK_TEXT = {
@@ -134,6 +136,10 @@ async function main() {
     log,
   });
 
+  // «🏷 NTIN / Штрихкоды» сайта: товары кабинета со штрихкодами и запасной путь к НКТ.
+  const productsBarcodes = createProductsBarcodes({ withCabinetPage, cabinetUrl: cfg.cabinetUrl, log });
+  const nktProxy = createNktProxy();
+
   const server = createServer({
     secret: cfg.workerSecret,
     gate,
@@ -159,6 +165,8 @@ async function main() {
         }
       },
       'POST /kaspi-product': async (body) => productPage(body),
+      'GET /products-barcodes': async () => productsBarcodes(),
+      'POST /nkt': nktProxy,
       'POST /postpone/dates': async (body) => postpone.dates(body),
       'POST /postpone': async (body) => postpone.postpone(body),
       'POST /release': async (body) => {
