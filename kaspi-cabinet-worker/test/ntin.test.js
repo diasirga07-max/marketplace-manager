@@ -40,3 +40,48 @@ test('прокси НКТ: только API nationalcatalog.kz, ключ ухо�
   await assert.rejects(proxy({ method: 'DELETE', path: '/gwp/portal/api/v1/x' }), /метод/);
   assert.ok(proxy.maxBody > 5 * 1024 * 1024);
 });
+
+test('товары кабинета: все страницы, повтор с заголовками исходного XHR', async () => {
+  const { createProductsBarcodes, biggerPageUrl, replayHeaders } = require('../src/products-barcodes');
+  assert.equal(biggerPageUrl('https://mc.shop.kaspi.kz/bff/offer-view/list?m=1&p=0&l=10'), 'https://mc.shop.kaspi.kz/bff/offer-view/list?m=1&p=0&l=100');
+  assert.equal(biggerPageUrl('https://x.kz/a?p=0'), '');
+  assert.deepEqual(replayHeaders({ cookie: 'c', 'x-auth-version': '3', host: 'h', accept: 'a' }), { 'x-auth-version': '3', accept: 'a' });
+
+  const all = Array.from({ length: 250 }, (_, i) => ({ sku: `SKU${i}`, name: `Товар ${i}`, barcode: i % 2 ? null : `02003561${String(10000 + i)}` }));
+  const listUrl = 'https://mc.shop.kaspi.kz/bff/offer-view/list?m=30000000&p=0&l=10';
+  const answer = (url, headers) => {
+    if (headers['x-auth-version'] !== '3') return { status: 401, text: '{}' };
+    const u = new URL(url);
+    const p = Number(u.searchParams.get('p'));
+    const l = Number(u.searchParams.get('l'));
+    return { status: 200, text: JSON.stringify({ data: all.slice(p * l, p * l + l), total: all.length }) };
+  };
+  const calls = [];
+  let listener = null;
+  const page = {
+    on: (_, fn) => { listener = fn; },
+    off: () => { listener = null; },
+    goto: async () => {
+      const r = answer(listUrl, { 'x-auth-version': '3' });
+      await listener({
+        url: () => listUrl,
+        status: () => 200,
+        headers: () => ({ 'content-type': 'application/json' }),
+        json: async () => JSON.parse(r.text),
+        request: () => ({ resourceType: () => 'xhr', method: () => 'GET', postData: () => null, headers: () => ({ 'x-auth-version': '3', accept: 'application/json' }) }),
+      });
+    },
+    waitForLoadState: async () => {},
+    waitForTimeout: async () => {},
+    context: () => ({ request: { fetch: async (url, init) => { calls.push(url); const r = answer(url, init.headers); return { status: () => r.status, text: async () => r.text }; } } }),
+    evaluate: async () => ({ status: 500, text: '' }),
+  };
+  const run = createProductsBarcodes({ withCabinetPage: (fn) => fn(page), cabinetUrl: 'https://kaspi.kz/mc/' });
+  const r = await run();
+  assert.equal(r.field, 'barcode');
+  assert.equal(r.items.length, 250);
+  assert.equal(new Set(r.items.map((x) => x.sku)).size, 250);
+  assert.equal(r.stop, 'конец списка');
+  assert.ok(calls[0].includes('l=100'));
+  assert.ok(!r.source.includes('30000000'));
+});

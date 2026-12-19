@@ -320,3 +320,50 @@ test('Kaspi: MASTER_SKU_NOT_FOUND по артикулу → повтор с ко
     assert.equal(rec.kaspiMasterSku, '166628759');
   } finally { undo.forEach((u) => u()); }
 });
+
+test('хранилище NTIN: таблица не ответила — записи не затираются', async () => {
+  const { createFake, install } = require('./helpers/fake-sheets');
+  const fake = createFake();
+  const restore = install(fake);
+  const storePath = require.resolve('../lib/ntin/store');
+  delete require.cache[storePath];
+  delete globalThis.__GB_NTIN_KV;
+  const store = require('../lib/ntin/store');
+  try {
+    await store.saveRecords({ A: { sku: 'A', status: 'found' } });
+    const sheets = require('../lib/google-sheets');
+    const getValues = sheets.getValues;
+    const batch = sheets.batchGetValues;
+    let reads = 0;
+    sheets.getValues = async () => { reads += 1; throw new Error('The operation was aborted due to timeout'); };
+    sheets.batchGetValues = sheets.getValues;
+    globalThis.__GB_NTIN_KV.indexAt = 0;
+    // Известно из кэша — изменение сливается с ним.
+    const r = await store.saveRecords({ B: { sku: 'B', status: 'not_in_nkt' } });
+    assert.ok(reads > 0, 'таблица действительно не ответила');
+    assert.deepEqual(Object.keys(r.all).sort(), ['A', 'B']);
+    assert.deepEqual(Object.keys(await store.recordsCached()).sort(), ['A', 'B']);
+    // Ничего не известно — сохранение отказывается, а не пишет список из одного товара.
+    globalThis.__GB_NTIN_KV.memory.clear();
+    globalThis.__GB_NTIN_KV.indexAt = 0;
+    const fns = globalThis.__GB_NTIN_KV.functionsPromise;
+    globalThis.__GB_NTIN_KV.functionsPromise = Promise.resolve(null); // нет и Runtime Cache
+    assert.equal(await store.recordsCached(), null);
+    await assert.rejects(store.saveRecords({ C: { sku: 'C' } }), /сохранение отложено/);
+    globalThis.__GB_NTIN_KV.functionsPromise = fns;
+    sheets.getValues = getValues;
+    sheets.batchGetValues = batch;
+    globalThis.__GB_NTIN_KV.indexAt = 0;
+    const back = await store.records({ fresh: true });
+    assert.ok(back.A && back.B && !back.C);
+    // Лист догнан: без кэша из него читается тот же список.
+    globalThis.__GB_NTIN_KV.memory.clear();
+    globalThis.__GB_NTIN_KV.functionsPromise = Promise.resolve(null);
+    const fromSheet = await store.records({ fresh: true });
+    assert.deepEqual(Object.keys(fromSheet).sort(), ['A', 'B']);
+  } finally {
+    restore();
+    delete require.cache[storePath];
+    delete globalThis.__GB_NTIN_KV;
+  }
+});
