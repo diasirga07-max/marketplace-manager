@@ -24,17 +24,50 @@ const kv = createSheetStore({
 
 const DEFAULT_SETTINGS = Object.freeze({ autoName: true, autoAll: false });
 
-async function records({ fresh = false } = {}) {
-  const value = await kv.getValue('records', {}, fresh ? { fresh: true } : { deadline: 8000 });
+function asRecords(value) {
   return value && typeof value === 'object' && !Array.isArray(value) ? value : {};
 }
 
+// fresh (cron, действия): лист Google, но если в кэше (память / Runtime Cache) значение новее —
+// значит, прошлая запись в лист не прошла (таблица тормозила): берётся кэш, и лист догоняется.
+// Таблица не ответила — последнее известное значение из кэша; ничего не известно — ошибка.
+async function records({ fresh = false } = {}) {
+  if (!fresh) return asRecords(await kv.getValue('records', {}, { deadline: 8000 }));
+  const local = await kv.get('records', { local: true }).catch(() => null); // до чтения листа: оно перезапишет кэш
+  let sheet;
+  try { sheet = await kv.get('records', { fresh: true }); } catch (error) {
+    if (local) return { ...asRecords(local.value) };
+    throw error;
+  }
+  if (local && (!sheet || Number(local.savedAt) > Number(sheet.savedAt))) {
+    await kv.set('records', local.value); // вернуть в кэш и дописать в лист
+    return { ...asRecords(local.value) };
+  }
+  return { ...asRecords(sheet && sheet.value) };
+}
+
+// Последнее известное значение без ожидания Google Таблицы: память / Vercel Runtime Cache (туда пишется
+// каждое сохранение). null — ничего не известно (а не «пусто»).
+async function cached(key) {
+  const entry = await kv.get(key, { local: true }).catch(() => null);
+  return entry && entry.value != null ? entry.value : null;
+}
+
+async function recordsCached() {
+  const value = await cached('records');
+  return value && typeof value === 'object' && !Array.isArray(value) ? value : null;
+}
+
 // changed: { [sku]: record | null } — null удаляет запись.
+// Перед записью список перечитывается (records fresh: лист или более новый кэш). Если таблица не ответила
+// и в кэше ничего нет, запись не делается: иначе в лист ушёл бы список из одних изменённых товаров.
 async function saveRecords(changed) {
   const skus = Object.keys(changed || {});
   if (!skus.length) return { persisted: true, skipped: true };
-  let current = {};
-  try { current = await records({ fresh: true }); } catch { current = await records(); }
+  let current;
+  try { current = await records({ fresh: true }); } catch (error) {
+    throw new Error(`Google Таблица не ответила, сохранение отложено (${error.message})`);
+  }
   for (const sku of skus) {
     if (changed[sku] === null) delete current[sku];
     else current[sku] = changed[sku];
@@ -63,9 +96,14 @@ async function appendLog(entries) {
   const list = (Array.isArray(entries) ? entries : [entries]).filter(Boolean);
   if (!list.length) return;
   let current = [];
-  try { current = await kv.getValue('log', [], { fresh: true }); } catch { current = await log(); }
+  let cacheOnly = false;
+  try { current = await kv.getValue('log', [], { fresh: true }); } catch {
+    const known = await cached('log');
+    // Не знаем, что уже в листе, — новые строки только в кэш, чтобы не затереть журнал.
+    if (Array.isArray(known)) current = known; else cacheOnly = true;
+  }
   const next = [...list.reverse(), ...(Array.isArray(current) ? current : [])].slice(0, MAX_LOG);
-  await kv.set('log', next);
+  await kv.set('log', next, { cacheOnly });
 }
 
 async function cabinet() {
@@ -78,6 +116,7 @@ async function saveCabinet(value) {
 
 module.exports = {
   DEFAULT_SETTINGS,
+  recordsCached,
   MAX_LOG,
   appendLog,
   cabinet,
