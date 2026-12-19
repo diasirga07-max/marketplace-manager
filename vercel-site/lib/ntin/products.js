@@ -77,16 +77,34 @@ function merge(catalogList, cabinetItems) {
 
 // ---------- ссылки WB из «Прайс KASPI» ----------
 
+// Общая таблица бывает перегружена: ссылки WB — только запасной источник данных, поэтому ждём их не дольше
+// WB_WAIT_MS, а после неудачи 10 минут не спрашиваем (чтобы поиск не стоял по 40 с на каждом товаре).
+const WB_WAIT_MS = 6_000;
+const WB_RETRY_MS = 10 * 60_000;
+
 async function wbLinks() {
   if (STATE.wb && Date.now() - STATE.wbAt < WB_LINKS_TTL_MS) return STATE.wb;
+  if (STATE.wbFailAt && Date.now() - STATE.wbFailAt < WB_RETRY_MS) return STATE.wb || new Map();
+  if (!sheets.configured()) return new Map();
+  let timer;
+  try {
+    return await Promise.race([readWbLinks(), new Promise((_, rej) => { timer = setTimeout(() => rej(new Error(`ссылки WB: таблица не ответила за ${WB_WAIT_MS} мс`)), WB_WAIT_MS); })]);
+  } catch (error) {
+    STATE.wbFailAt = Date.now();
+    throw error;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function readWbLinks() {
   const map = new Map();
-  if (!sheets.configured()) return map;
-  const headerRows = await sheets.getValues(PRICE_SHEET, '1:1');
+  const headerRows = await sheets.getValues(PRICE_SHEET, '1:1', { timeoutMs: WB_WAIT_MS, attempts: 1 });
   const headers = (headerRows[0] || []).map((v) => String(v ?? ''));
   const cols = resolveColumns(headers, 'catalog');
   if (cols.sku < 0 || cols.wbUrl < 0) { STATE.wb = map; STATE.wbAt = Date.now(); return map; }
   const letter = (i) => { let n = i + 1; let s = ''; while (n > 0) { const m = (n - 1) % 26; s = String.fromCharCode(65 + m) + s; n = Math.floor((n - 1) / 26); } return s; };
-  const [skuCol, wbCol] = await sheets.batchGetValues(PRICE_SHEET, [`${letter(cols.sku)}2:${letter(cols.sku)}`, `${letter(cols.wbUrl)}2:${letter(cols.wbUrl)}`]);
+  const [skuCol, wbCol] = await sheets.batchGetValues(PRICE_SHEET, [`${letter(cols.sku)}2:${letter(cols.sku)}`, `${letter(cols.wbUrl)}2:${letter(cols.wbUrl)}`], { timeoutMs: WB_WAIT_MS, attempts: 1 });
   const n = Math.max(skuCol ? skuCol.length : 0, wbCol ? wbCol.length : 0);
   for (let i = 0; i < n; i += 1) {
     const sku = String((skuCol[i] && skuCol[i][0]) || '').replace(/\s+/g, '').trim();
@@ -95,6 +113,7 @@ async function wbLinks() {
   }
   STATE.wb = map;
   STATE.wbAt = Date.now();
+  STATE.wbFailAt = 0;
   return map;
 }
 
@@ -103,8 +122,9 @@ async function wbLinks() {
 async function generatedIsbns() {
   if (STATE.generated && Date.now() - STATE.generatedAt < WB_LINKS_TTL_MS) return STATE.generated;
   try {
-    const cardsStore = require('../cards/store');
-    const cards = await cardsStore.getValue('cards', [], { deadline: 8000 });
+    // Карточки живут в Vercel Blob (cards/blob-store; без Blob он сам читает лист GB_Cards).
+    const cardsStore = require('../cards/blob-store');
+    const cards = await cardsStore.getValue('cards', []);
     const set = new Set();
     for (const c of Array.isArray(cards) ? cards : []) {
       if (c && c.isbnSource === 'generated' && c.isbn) { const d = codes.toEan13(c.isbn); if (d) set.add(d); }
