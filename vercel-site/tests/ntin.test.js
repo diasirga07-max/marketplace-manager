@@ -320,3 +320,106 @@ test('Kaspi: MASTER_SKU_NOT_FOUND по артикулу → повтор с ко
     assert.equal(rec.kaspiMasterSku, '166628759');
   } finally { undo.forEach((u) => u()); }
 });
+
+test('хранилище NTIN: таблица не ответила — записи не затираются', async () => {
+  const { createFake, install } = require('./helpers/fake-sheets');
+  const fake = createFake();
+  const restore = install(fake);
+  const storePath = require.resolve('../lib/ntin/store');
+  delete require.cache[storePath];
+  delete globalThis.__GB_NTIN_KV;
+  const store = require('../lib/ntin/store');
+  try {
+    await store.saveRecords({ A: { sku: 'A', status: 'found' } });
+    const sheets = require('../lib/google-sheets');
+    const getValues = sheets.getValues;
+    const batch = sheets.batchGetValues;
+    let reads = 0;
+    sheets.getValues = async () => { reads += 1; throw new Error('The operation was aborted due to timeout'); };
+    sheets.batchGetValues = sheets.getValues;
+    globalThis.__GB_NTIN_KV.indexAt = 0;
+    // Известно из кэша — изменение сливается с ним.
+    const r = await store.saveRecords({ B: { sku: 'B', status: 'not_in_nkt' } });
+    assert.ok(reads > 0, 'таблица действительно не ответила');
+    assert.deepEqual(Object.keys(r.all).sort(), ['A', 'B']);
+    assert.deepEqual(Object.keys(await store.recordsCached()).sort(), ['A', 'B']);
+    // Ничего не известно — сохранение отказывается, а не пишет список из одного товара.
+    globalThis.__GB_NTIN_KV.memory.clear();
+    globalThis.__GB_NTIN_KV.indexAt = 0;
+    const fns = globalThis.__GB_NTIN_KV.functionsPromise;
+    globalThis.__GB_NTIN_KV.functionsPromise = Promise.resolve(null); // нет и Runtime Cache
+    assert.equal(await store.recordsCached(), null);
+    await assert.rejects(store.saveRecords({ C: { sku: 'C' } }), /сохранение отложено/);
+    globalThis.__GB_NTIN_KV.functionsPromise = fns;
+    sheets.getValues = getValues;
+    sheets.batchGetValues = batch;
+    globalThis.__GB_NTIN_KV.indexAt = 0;
+    const back = await store.records({ fresh: true });
+    assert.ok(back.A && back.B && !back.C);
+    // Лист догнан: без кэша из него читается тот же список.
+    globalThis.__GB_NTIN_KV.memory.clear();
+    globalThis.__GB_NTIN_KV.functionsPromise = Promise.resolve(null);
+    const fromSheet = await store.records({ fresh: true });
+    assert.deepEqual(Object.keys(fromSheet).sort(), ['A', 'B']);
+  } finally {
+    restore();
+    delete require.cache[storePath];
+    delete globalThis.__GB_NTIN_KV;
+  }
+});
+
+function fakeBlobSdk() {
+  const files = new Map();
+  let n = 0;
+  return {
+    files,
+    list: async ({ prefix }) => ({ blobs: [...files.keys()].filter((k) => k.startsWith(prefix)).map((pathname) => ({ pathname, url: `blob://${pathname}` })), hasMore: false }),
+    put: async (name, body) => { n += 1; files.set(name, body); return { url: `blob://${name}` }; },
+    del: async (urls) => { for (const u of urls) files.delete(String(u).replace('blob://', '')); },
+    read: async (url) => JSON.parse(files.get(String(url).replace('blob://', ''))),
+    get writes() { return n; },
+  };
+}
+
+test('хранилище NTIN в Vercel Blob: без Google Таблицы, записи сливаются, журнал не затирается', async () => {
+  const sheets = require('../lib/google-sheets');
+  const blob = require('../lib/ntin/blob-kv');
+  const storePath = require.resolve('../lib/ntin/store');
+  delete require.cache[storePath];
+  const store = require('../lib/ntin/store');
+  const fake = fakeBlobSdk();
+  const before = { getValues: sheets.getValues, batchGetValues: sheets.batchGetValues, putValues: sheets.putValues };
+  const noSheet = async () => { throw new Error('таблицу трогать нельзя'); };
+  Object.assign(sheets, { getValues: noSheet, batchGetValues: noSheet, putValues: noSheet });
+  blob.__setSdk(fake);
+  try {
+    assert.equal(store.status().storage, 'vercel-blob');
+    assert.deepEqual(await store.records({ fresh: true }), {});
+    await store.saveRecords({ A: { sku: 'A', status: 'found' } });
+    await store.saveRecords({ B: { sku: 'B', status: 'not_in_nkt' } });
+    assert.deepEqual(Object.keys(await store.records({ fresh: true })).sort(), ['A', 'B']);
+    await store.saveRecords({ A: null });
+    assert.deepEqual(Object.keys(await store.records({ fresh: true })), ['B']);
+    await store.saveCabinet({ at: 1, field: 'barcode', items: [{ sku: 'B', barcode: null }] });
+    assert.equal((await store.cabinet()).items.length, 1);
+    await store.saveSettings({ autoAll: true });
+    assert.equal((await store.settings()).autoAll, true);
+    await store.appendLog([{ text: 'первое' }]);
+    await store.appendLog([{ text: 'второе' }]);
+    assert.deepEqual((await store.log()).map((x) => x.text), ['второе', 'первое']);
+    // Blob не ответил — запись товаров отказывается, а не пишет список из одного товара.
+    const list = fake.list;
+    fake.list = async () => { throw new Error('Blob 503'); };
+    await assert.rejects(store.saveRecords({ C: { sku: 'C' } }), /сохранение отложено/);
+    await store.appendLog([{ text: 'потеряется, но журнал цел' }]);
+    fake.list = list;
+    assert.deepEqual(Object.keys(await store.records({ fresh: true })), ['B']);
+    assert.equal((await store.log()).length, 2);
+    // Ключи лежат под секретным префиксом ntin/db/<hash>/<key>/.
+    assert.ok([...fake.files.keys()].every((k) => /^ntin\/db\/[0-9a-f]{24}\/(records|cabinet|settings|log)\/\d{15}-[0-9a-f]{8}\.json$/.test(k)));
+  } finally {
+    blob.__setSdk(null);
+    Object.assign(sheets, before);
+    delete require.cache[storePath];
+  }
+});

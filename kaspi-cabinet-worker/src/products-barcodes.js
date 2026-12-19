@@ -16,6 +16,10 @@ const NAME_KEYS = ['name', 'title', 'productName', 'model', 'masterProductName']
 const URL_KEYS = ['shopLink', 'productUrl', 'url', 'link'];
 const IMAGE_KEYS = ['imageUrl', 'image', 'primaryImage', 'img', 'photo', 'previewImage'];
 const MAX_PAGES = 200;
+const PAGE_KEYS = ['page', 'p', 'pageNumber', 'page[number]', 'pageNo'];
+const OFFSET_KEYS = ['offset', 'from', 'start'];
+const SIZE_KEYS = ['l', 'limit', 'size', 'pageSize', 'page[size]', 'count', 'per_page', 'perPage'];
+const BIG_PAGE = 100;
 const PAGE_WAIT_MS = 25_000;
 
 // Все массивы объектов внутри JSON (до глубины 4).
@@ -85,19 +89,56 @@ function analyze(json) {
 // Следующая страница того же запроса: номер страницы (page / p / pageNumber / page[number]) + 1, или offset = pageIndex × pageSize.
 function nextPageUrl(url, pageIndex, pageSize) {
   const u = new URL(url);
-  for (const k of ['page', 'p', 'pageNumber', 'page[number]', 'pageNo']) {
+  for (const k of PAGE_KEYS) {
     if (u.searchParams.has(k)) { u.searchParams.set(k, String(Number(u.searchParams.get(k)) + 1)); return u.toString(); }
   }
-  for (const k of ['offset', 'from', 'start']) {
+  for (const k of OFFSET_KEYS) {
     if (u.searchParams.has(k)) { u.searchParams.set(k, String(pageIndex * pageSize)); return u.toString(); }
   }
   return '';
 }
 
-// Выполняется в странице кабинета: тот же запрос с куками страницы.
-async function pageFetch([url, method, body]) {
-  const r = await fetch(url, { method, credentials: 'include', headers: { Accept: 'application/json, text/plain, */*', ...(body ? { 'Content-Type': 'application/json' } : {}) }, body: body || undefined });
+// Тот же первый запрос, но с большим размером страницы (l / limit / size …), чтобы страниц было меньше.
+// Номер страницы / offset не трогаются. Нет такого параметра — ''.
+function biggerPageUrl(url, size = BIG_PAGE) {
+  const u = new URL(url);
+  const k = SIZE_KEYS.find((x) => u.searchParams.has(x));
+  if (!k || Number(u.searchParams.get(k)) >= size) return '';
+  u.searchParams.set(k, String(size));
+  return u.toString();
+}
+
+// Заголовки исходного XHR для повтора из Node: без тех, что браузер / Playwright ставят сам.
+function replayHeaders(headers) {
+  const out = {};
+  for (const [k, v] of Object.entries(headers || {})) {
+    if (/^(cookie|host|content-length|connection|accept-encoding|:.*)$/i.test(k)) continue;
+    out[k] = v;
+  }
+  return out;
+}
+
+// Выполняется в странице кабинета: тот же запрос с куками страницы (запасной путь).
+async function pageFetch([url, method, body, headers]) {
+  const r = await fetch(url, { method, credentials: 'include', headers: { Accept: 'application/json, text/plain, */*', ...(headers || {}), ...(body ? { 'Content-Type': 'application/json' } : {}) }, body: body || undefined });
   return { status: r.status, text: await r.text() };
+}
+
+// Повтор XHR кабинета: сначала из Node через context.request (куки кабинета + заголовки исходного запроса,
+// в том числе X-Auth-Version — без него mc.shop.kaspi.kz отвечает 401), потом внутри страницы.
+async function replay(page, { url, method, body, headers }) {
+  const h = replayHeaders(headers);
+  let first = null;
+  try {
+    const ctx = page.context();
+    if (ctx && ctx.request && typeof ctx.request.fetch === 'function') {
+      const res = await ctx.request.fetch(url, { method, headers: h, data: method === 'GET' ? undefined : body, timeout: 30_000, failOnStatusCode: false });
+      first = { status: res.status(), text: await res.text() };
+      if (first.status === 200) return first;
+    }
+  } catch (error) { first = { status: 0, text: '', error: String((error && error.message) || error).split('\n')[0] }; }
+  const inPage = await page.evaluate(pageFetch, [url, method, method === 'GET' ? '' : body, h]).catch((error) => ({ status: 0, text: '', error: String((error && error.message) || error).split('\n')[0] }));
+  return inPage.status === 200 || !first ? inPage : first;
 }
 
 function createProductsBarcodes({ withCabinetPage, cabinetUrl, log, maxPages = MAX_PAGES }) {
@@ -115,7 +156,7 @@ function createProductsBarcodes({ withCabinetPage, cabinetUrl, log, maxPages = M
           if (!/json/i.test(ct)) return;
           const json = await response.json().catch(() => null);
           if (!json) return;
-          seen.push({ url: response.url(), method: req.method(), body: req.postData() || '', json, status: response.status() });
+          seen.push({ url: response.url(), method: req.method(), body: req.postData() || '', headers: req.headers(), json, status: response.status() });
         } catch { /* ответ уже недоступен */ }
       };
       page.on('response', handler);
@@ -135,8 +176,20 @@ function createProductsBarcodes({ withCabinetPage, cabinetUrl, log, maxPages = M
       }
       const sample = seen.slice(0, 12).map((s) => { const a = analyze(s.json); return { url: s.url.replace(/([?&](?:_m|m|merchantUid)=)[^&]+/g, '$1…'), method: s.method, status: s.status, path: a ? a.path : '', keys: a ? a.keys.slice(0, 30) : Object.keys(s.json || {}).slice(0, 30) }; });
       if (!found) return { field: '', items: [], pages: 0, sample, error: 'Не найден запрос списка товаров в кабинете' };
-      const items = [...found.a.items];
-      const pageSize = found.a.items.length;
+      let first = found.a;
+      let stop = '';
+      // Первая страница крупнее (l=100 …), если Kaspi это принимает; нет — остаётся исходная.
+      if (found.method === 'GET') {
+        const big = biggerPageUrl(found.url);
+        if (big) {
+          const res = await replay(page, { url: big, method: 'GET', headers: found.headers });
+          let a = null;
+          try { a = res.status === 200 ? analyze(JSON.parse(res.text)) : null; } catch { a = null; }
+          if (a && a.items.length > first.items.length) { first = a; found.url = big; }
+        }
+      }
+      const items = [...first.items];
+      const pageSize = first.items.length;
       let pages = 1;
       // Остальные страницы — тем же запросом.
       for (let i = 1; i < maxPages && pageSize > 0; i += 1) {
@@ -146,29 +199,31 @@ function createProductsBarcodes({ withCabinetPage, cabinetUrl, log, maxPages = M
         else if (body) {
           try {
             const j = JSON.parse(body);
-            const k = ['page', 'p', 'pageNumber', 'pageNo'].find((x) => x in j);
+            const k = PAGE_KEYS.find((x) => x in j);
             if (k) { j[k] = Number(j[k]) + 1; body = JSON.stringify(j); found.body = body; url = found.url; }
             else if ('offset' in j) { j.offset = i * pageSize; body = JSON.stringify(j); url = found.url; }
           } catch { url = ''; }
         }
-        if (!url) break;
-        const res = await page.evaluate(pageFetch, [url, found.method, found.method === 'GET' ? '' : body]).catch(() => null);
-        if (!res || res.status !== 200) break;
+        if (!url) { stop = 'нет параметра страницы в запросе'; break; }
+        const res = await replay(page, { url, method: found.method, body, headers: found.headers });
+        if (res.status !== 200) { stop = `страница ${i + 1}: HTTP ${res.status}${res.error ? ` ${res.error}` : ''}`; break; }
         let json = null;
-        try { json = JSON.parse(res.text); } catch { break; }
+        try { json = JSON.parse(res.text); } catch { stop = `страница ${i + 1}: не JSON`; break; }
         const a = analyze(json);
-        if (!a || !a.items.length) break;
+        if (!a || !a.items.length) { stop = 'конец списка'; break; }
         const before = items.length;
         const known = new Set(items.map((x) => x.sku));
         for (const it of a.items) if (!known.has(it.sku)) items.push(it);
         pages += 1;
-        if (items.length === before || a.items.length < pageSize) break;
+        if (items.length === before) { stop = 'страница повторилась'; break; }
+        if (a.items.length < pageSize) { stop = 'конец списка'; break; }
         if (found.method === 'GET') found.url = url;
       }
-      log && log.info && log.info(`Товары кабинета: ${items.length} (страниц ${pages}), поле штрихкода: ${found.a.barcodeKey || 'нет'}`);
-      return { field: found.a.barcodeKey, items, pages, source: found.url.replace(/([?&](?:_m|m|merchantUid)=)[^&]+/g, '$1…'), sample: found.a.barcodeKey ? undefined : sample };
+      const source = found.url.replace(/([?&](?:_m|m|merchantUid)=)[^&]+/g, '$1…');
+      log && log.info && log.info(`Товары кабинета: ${items.length} (страниц ${pages}, ${stop || 'лимит страниц'}), поле штрихкода: ${first.barcodeKey || 'нет'}`);
+      return { field: first.barcodeKey, items, pages, stop, source, sample: first.barcodeKey ? undefined : sample };
     });
   };
 }
 
-module.exports = { analyze, barcodeValue, createProductsBarcodes, nextPageUrl, pageFetch };
+module.exports = { analyze, barcodeValue, biggerPageUrl, createProductsBarcodes, nextPageUrl, pageFetch, replayHeaders };

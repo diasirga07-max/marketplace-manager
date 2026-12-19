@@ -100,9 +100,10 @@ function createSheetStore({ tab, namespace, globalKey, tag, label = tab, cacheFi
   // staleOk (with fresh): when Google Sheets does not answer at all, answer with the Runtime Cache copy
   // ({ ..., stale: true }) instead of failing. Only for a key that this same job writes on every change,
   // so the cache copy is its own last write (e.g. Flip orders-seen).
+  // local: memory / Runtime Cache only, without asking Google Sheets (the last known value).
   // deadline (ms): wait for Google Sheets no longer than this; then answer with the last known value
   // (Runtime Cache / memory) or nothing, while the read finishes in the background and warms the cache.
-  async function get(key, { fresh = false, sheetCheck = false, deadline = 0, staleOk = false } = {}) {
+  async function get(key, { fresh = false, sheetCheck = false, deadline = 0, local = false, staleOk = false } = {}) {
     const mem = STATE.memory.get(key);
     if (!fresh && !sheetCheck && mem && Date.now() - mem.readAt < 15_000) return mem.entry;
     const cached = fresh ? null : await rcGet(`kv:${key}`);
@@ -119,7 +120,7 @@ function createSheetStore({ tab, namespace, globalKey, tag, label = tab, cacheFi
     if (sheetCheck) STATE.checkedAt.set(key, Date.now());
     // Cron jobs (fresh) and background checks wait for a slow spreadsheet; pages keep the quick limit.
     const sheetRead = fresh || sheetCheck ? sheets.PATIENT : undefined;
-    if (sheets.configured()) {
+    if (sheets.configured() && !local) {
       const fromSheet = async () => {
         const index = await sheetIndex(fresh, { read: sheetRead });
         const meta = index.get(key);
