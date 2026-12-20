@@ -99,13 +99,15 @@ async function handler(req, res) {
       res.setHeader('Cache-Control', 'no-store, max-age=0');
       return res.end(text);
     }
-    if (op === 'run' || op === 'stop' || op === 'settings' || op === 'cabinet' || ROW_OPS.has(op)) {
+    if (op === 'run' || op === 'stop' || op === 'settings' || op === 'cabinet' || op === 'kaspi-all' || op === 'ai-choice' || ROW_OPS.has(op)) {
       if (req.method !== 'POST') return send(res, 405, { ok: false, error: 'Используйте POST' });
       const b = body(req);
       if (op === 'run') return send(res, 200, await service.run({ skus: b.skus, limit: b.limit, all: b.all === true }), req);
       if (op === 'stop') return send(res, 200, await service.saveSettings({ autoAll: false }));
       if (op === 'settings') return send(res, 200, await service.saveSettings(b));
       if (op === 'cabinet') return send(res, 200, await service.refreshCabinet());
+      if (op === 'kaspi-all') return send(res, 200, await service.sendAllKaspi({ skus: b.skus }));
+      if (op === 'ai-choice') return send(res, 200, await service.aiChoice());
       return send(res, 200, await service.action(op, b));
     }
     return send(res, 404, { ok: false, error: 'Неизвестная операция' });

@@ -474,3 +474,121 @@ test('Kaspi через кабинет (воркер): пробно — прев�
     for (const [k, v] of [['KASPI_WORKER_URL', env.url], ['GB_ACCESS_CODE', env.code], ['NTIN_KASPI_VIA', env.via]]) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
   }
 });
+
+test('скорость: запросы НКТ стартуют не чаще 2 в секунду, но не ждут ответа предыдущего; пачка идёт параллельно', async () => {
+  const { throttled } = nkt.__test;
+  const starts = [];
+  const t0 = Date.now();
+  await Promise.all([0, 1, 2].map(() => throttled(async () => { starts.push(Date.now() - t0); await new Promise((r) => setTimeout(r, 900)); })));
+  const total = Date.now() - t0;
+  assert.ok(starts[1] - starts[0] >= 480 && starts[2] - starts[1] >= 480, `интервал: ${starts}`);
+  assert.ok(total < 2 * 900 + 400, `не последовательно: ${total} мс`);
+
+  let active = 0;
+  let peak = 0;
+  const undo = [
+    stub(products, 'generatedIsbns', async () => new Set()),
+    stub(service.__test, 'searchOne', async () => {}),
+  ];
+  const searchUndo = stub(products, 'enrich', async () => { active += 1; peak = Math.max(peak, active); await new Promise((r) => setTimeout(r, 30)); active -= 1; return { enrichedAt: 1 }; });
+  const pubUndo = stub(nkt, 'searchPublic', async () => ({ total: 0, items: [] }));
+  try {
+    const ctx = service.__test.createContext({ dry: true });
+    const list = Array.from({ length: 8 }, (_, i) => ({ sku: `S${i}`, name: `Товар ${i}` }));
+    const records = {};
+    const done = await service.__test.processBatch(list.map((p) => p.sku), ctx, { records, list, settings: { autoName: true }, create: false });
+    assert.equal(done.length, 8);
+    assert.ok(peak > 1, `одновременно обрабатывалось: ${peak}`);
+  } finally { [...undo, searchUndo, pubUndo].reverse().forEach((u) => u()); }
+});
+
+test('ИИ: уверенный выбор → «Найдено» (ИИ); сомнение → подсказка; нет похожих → поиск по очищенному названию', async () => {
+  const aiMatch = require('../lib/ntin/ai-match');
+  const cands = [
+    { ntin: '0200256359062', nameRu: 'Мастер и Маргарита. Булгаков М.А.', category: 'Печатные книги' },
+    { ntin: '0200325650984', nameRu: 'Мастер и Маргарита (комментарии)', category: 'Печатные книги' },
+  ];
+  const BULG = 'Мастер и Маргарита. Булгаков М.А.';
+  const COMM = 'Мастер и Маргарита (комментарии)';
+  let answer = { name: BULG, confidence: 0.93, reason: 'то же издание' };
+  const queries = [];
+  const undo = [
+    stub(aiMatch, 'configured', () => true),
+    stub(aiMatch, 'pick', async (_p, list) => ({ ...answer, index: list.findIndex((c) => c.name === answer.name) })),
+    stub(aiMatch, 'cleanQuery', async () => ({ title: 'Мастер и Маргарита', author: 'Булгаков' })),
+    stub(products, 'enrich', async () => ({ enrichedAt: 1, isBook: true })),
+    stub(nkt, 'searchPublic', async (q) => { queries.push(q); return /Книга подарочная/.test(q) ? { total: 0, items: [] } : { total: 2, items: cands }; }),
+  ];
+  try {
+    const ctx = service.__test.createContext({ dry: true });
+    const rec = { sku: 'A1', name: 'Мастер и Маргарита', status: 'no_barcode' };
+    await service.__test.searchOne(rec, ctx, { settings: { autoName: true }, generated: new Set() });
+    assert.equal(rec.status, 'found');
+    assert.equal(rec.ntin, '0200256359062');
+    assert.equal(rec.matchSource, 'ai');
+
+    answer = { name: COMM, confidence: 0.6, reason: 'не уверен' };
+    const rec2 = { sku: 'A2', name: 'Мастер и Маргарита', status: 'no_barcode' };
+    await service.__test.searchOne(rec2, ctx, { settings: { autoName: true }, generated: new Set() });
+    assert.equal(rec2.status, 'need_choice');
+    assert.equal(rec2.aiPick.ntin, '0200325650984');
+    assert.ok(rec2.aiCheckedAt);
+
+    // ИИ выключен в настройках — ведёт себя как раньше
+    const rec3 = { sku: 'A3', name: 'Мастер и Маргарита', status: 'no_barcode' };
+    await service.__test.searchOne(rec3, ctx, { settings: { autoName: true, ai: false }, generated: new Set() });
+    assert.equal(rec3.status, 'need_choice');
+    assert.equal(rec3.aiPick, undefined);
+
+    // грязное название: НКТ ничего не нашёл → ИИ чистит запрос → второй поиск
+    answer = { name: BULG, confidence: 0.95, reason: 'та же книга' };
+    queries.length = 0;
+    const rec4 = { sku: 'A4', name: 'Книга подарочная твёрдый переплёт 2023 Мастер и Маргарита', status: 'no_barcode' };
+    await service.__test.searchOne(rec4, ctx, { settings: { autoName: true }, generated: new Set() });
+    assert.equal(queries.length, 2);
+    assert.equal(queries[1], 'Мастер и Маргарита Булгаков');
+    assert.equal(rec4.status, 'found');
+
+    // разбор старых «Нужен выбор»: по одному разу на запись
+    answer = { name: BULG, confidence: 0.9, reason: 'та же книга' };
+    const records = { B1: { sku: 'B1', name: 'Мастер и Маргарита', status: 'need_choice', candidates: cands.map((c) => ({ ntin: c.ntin, name: c.nameRu, score: 0.8, authorOk: true })) } };
+    const r = await service.__test.aiResolve(ctx, { records, settings: {} });
+    assert.deepEqual([r.checked, r.found], [1, 1]);
+    assert.equal(records.B1.status, 'found');
+    assert.equal(records.B1.ntinName, 'Мастер и Маргарита. Булгаков М.А.');
+    const again = await service.__test.aiResolve(ctx, { records, settings: {} });
+    assert.equal(again.checked, 0);
+  } finally { undo.reverse().forEach((u) => u()); }
+});
+
+test('ИИ: низкая схожесть названия или другой автор — сам не привязывает', async () => {
+  const aiMatch = require('../lib/ntin/ai-match');
+  const undo = [stub(aiMatch, 'configured', () => true), stub(aiMatch, 'pick', async () => ({ index: 0, confidence: 0.99, reason: 'та же' }))];
+  try {
+    const ctx = service.__test.createContext({ dry: true });
+    const low = { sku: 'L', name: 'X', author: 'Пушкин', status: 'need_choice' };
+    assert.equal(await service.__test.aiDecide(low, [{ ntin: '0200256359062', name: 'Y', score: 0.5, authorOk: true }], ctx, {}), false);
+    const other = { sku: 'O', name: 'X', author: 'Пушкин', status: 'need_choice' };
+    assert.equal(await service.__test.aiDecide(other, [{ ntin: '0200256359062', name: 'X', score: 0.9, authorOk: false }], ctx, {}), false);
+    assert.equal(other.aiPick.ntin, '0200256359062');
+  } finally { undo.reverse().forEach((u) => u()); }
+});
+
+test('Отправить все в Kaspi: только найденные без штрихкода в кабинете; уже со штрихкодом → «Готово»', () => {
+  const list = [{ sku: 'A' }, { sku: 'B', barcode: '4600000000000' }, { sku: 'C' }, { sku: 'D' }, { sku: 'E' }, { sku: 'F', barcode: '4600000000001' }];
+  const records = {
+    A: { sku: 'A', status: 'found', ntin: '0200256359062' },
+    B: { sku: 'B', status: 'found', ntin: '0200256359062' },
+    C: { sku: 'C', status: 'kaspi_error', ntin: '0200256359062' },
+    D: { sku: 'D', status: 'kaspi_pending', kaspiVia: 'worker', ntin: '0200256359062' },
+    E: { sku: 'E', status: 'need_choice' },
+    F: { sku: 'F', status: 'not_in_nkt', note: 'Пробный режим: заявка в НКТ не отправлена' },
+  };
+  assert.deepEqual(service.__test.kaspiAllQueue(list, records).map((r) => r.sku), ['A', 'C']);
+  const ctx = service.__test.createContext({ dry: false });
+  service.confirmFromCabinet(list, records, ctx);
+  assert.equal(records.B.status, 'done');
+  assert.equal(records.F.status, 'done');
+  assert.match(records.F.note, /уже есть штрихкод/);
+  assert.equal(records.A.status, 'found');
+});

@@ -110,7 +110,8 @@ function titleOnly(name, author) {
 function bestScore(product, candidate) {
   const raw = [candidate.nameRu, candidate.shortNameRu, candidate.nameKk].filter(Boolean);
   const names = [...raw, ...raw.map((n) => titleOnly(n, product.author))];
-  const mine = [product.name, titleOnly(product.name, product.author)].filter(Boolean);
+  // название магазина и очищенное (bookTitle / запрос от ИИ)
+  const mine = [...new Set([product.name, titleOnly(product.name, product.author), product.title].filter(Boolean))];
   let best = 0;
   for (const a of mine) for (const b of names) best = Math.max(best, similarity(a, b));
   return best;
