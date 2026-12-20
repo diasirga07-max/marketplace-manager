@@ -26,6 +26,13 @@ const RUN_BUDGET_MS = 235_000; // функция живёт 300 с; запас �
 const DEFAULT_LIMIT = 25;
 const KASPI_RETRY_MS = 3 * 86_400_000;
 const CABINET_MAX_AGE_MS = 12 * 3600_000;
+// После загрузки штрихкодов через кабинет итог видно только в следующем файле артикулов:
+// пока есть ждущие подтверждения, снимок кабинета обновляется раз в час; без подтверждения
+// файл загружается повторно через 6 часов, не больше 3 раз.
+const CABINET_PENDING_AGE_MS = 3600_000;
+const WORKER_RESEND_MS = 6 * 3600_000;
+const WORKER_MAX_TRIES = 3;
+const WORKER_UPLOAD_CHUNK = 500;
 const SAVE_EVERY_MS = 60_000;
 
 const STATUS = Object.freeze({
@@ -450,15 +457,102 @@ async function handleDuplicates(rec, ctx) {
 // Артикул для Kaspi: наш SKU из прайса; если Kaspi его не знает — код товара Kaspi (запоминается после удачного ответа).
 const masterSku = (r) => r.kaspiMasterSku || r.sku;
 
+// Куда писать штрихкоды: через кабинет (воркер, «Штрихкоды» → Excel) — если воркер подключён;
+// NTIN_KASPI_VIA=api — через API Kaspi (/shop/api/v2/nct).
+function kaspiVia(env = process.env) {
+  const v = String(env.NTIN_KASPI_VIA || '').trim().toLowerCase();
+  if (v === 'api') return 'api';
+  return products.workerConfig(env) ? 'worker' : 'api';
+}
+
+function waitingCabinet(rec) {
+  return rec.status === 'kaspi_pending' && rec.kaspiVia === 'worker';
+}
+
 function kaspiDue(rec, now = Date.now()) {
   if (!TO_KASPI.has(rec.status) || !codes.kaspiBarcodeOk(rec.ntin)) return false;
+  if (waitingCabinet(rec)) return !rec.kaspiSentAt || now - rec.kaspiSentAt > WORKER_RESEND_MS;
   if (rec.status === 'kaspi_pending' && rec.kaspiSentAt && now - rec.kaspiSentAt < 25 * 60_000) return false; // не чаще раза за запуск cron
   return true;
+}
+
+async function sendKaspiWorker(list, ctx) {
+  const row = (r) => ({ sku: r.sku, barcode: r.ntin });
+  if (ctx.dry) {
+    for (const r of list) {
+      r.preview = { ...(r.preview || {}), kaspi: { method: 'POST', path: 'воркер /barcodes-upload (кабинет → Штрихкоды → Загрузить)', body: { items: [row(r)] } } };
+      r.note = 'Пробный режим: в Kaspi не отправлено';
+      ctx.touch(r);
+    }
+    ctx.log({ action: `Загрузить штрихкоды в кабинет Kaspi (пробно, ${list.length})`, target: 'kaspi', request: short(JSON.stringify(list.slice(0, 20).map(row)), 900), response: 'не отправлено (NTIN_DRY_RUN)', ok: true });
+    return { sent: 0, dry: list.length };
+  }
+  let sent = 0;
+  for (let i = 0; i < list.length; i += WORKER_UPLOAD_CHUNK) {
+    const part = list.slice(i, i + WORKER_UPLOAD_CHUNK);
+    const now = Date.now();
+    let res;
+    try {
+      res = await products.uploadViaWorker(part.map(row));
+    } catch (error) {
+      for (const r of part) { r.lastError = `Кабинет Kaspi: ${errText(error)}`; ctx.touch(r); }
+      ctx.log({ action: `Загрузить штрихкоды в кабинет Kaspi (${part.length})`, target: 'kaspi', request: short(JSON.stringify(part.slice(0, 20).map(row)), 900), response: errText(error), ok: false });
+      return { sent, error: errText(error) };
+    }
+    const answer = [res.status ? `HTTP ${res.status}` : 'нет ответа', res.message, res.result].filter(Boolean).join(' · ');
+    for (const r of part) {
+      r.kaspiVia = 'worker';
+      r.kaspiSentAt = now;
+      r.kaspiTries = (r.kaspiTries || 0) + 1;
+      r.kaspiStatus = res.accepted ? 'загружено в кабинет' : 'кабинет не принял файл';
+      if (res.accepted) {
+        r.status = 'kaspi_pending';
+        r.lastError = '';
+        r.note = 'Загружено в кабинет Kaspi — ждём, когда штрихкод появится у товара (проверка раз в час)';
+        sent += 1;
+      } else if (r.kaspiTries >= WORKER_MAX_TRIES) {
+        r.status = 'kaspi_error';
+        r.lastError = `Кабинет Kaspi не принял файл: ${short(answer || (res.responses || []).join('; '), 400)}`;
+      } else {
+        r.status = 'found';
+        r.lastError = `Кабинет Kaspi не принял файл (попытка ${r.kaspiTries}): ${short(answer || (res.responses || []).join('; '), 400)}`;
+      }
+      ctx.touch(r);
+    }
+    ctx.log({ action: `Загрузить штрихкоды в кабинет Kaspi (${part.length})`, target: 'kaspi', request: short(JSON.stringify(part.slice(0, 20).map(row)), 900), response: short(answer || (res.responses || []).join('; '), 900), ok: Boolean(res.accepted) });
+  }
+  return { sent };
+}
+
+// Подтверждение загрузок через кабинет: в полном файле артикулов у товара появился штрихкод.
+function confirmFromCabinet(list, records, ctx) {
+  const bySku = new Map(list.map((p) => [p.sku, p]));
+  let done = 0;
+  for (const r of Object.values(records)) {
+    if (!waitingCabinet(r)) continue;
+    const p = bySku.get(r.sku);
+    if (p && p.barcode) {
+      r.status = 'done';
+      r.doneAt = Date.now();
+      r.lastError = '';
+      r.kaspiStatus = p.barcode === r.ntin ? 'штрихкод появился в кабинете' : `в кабинете другой штрихкод: ${p.barcode}`;
+      r.note = p.barcode === r.ntin ? '' : `У товара в Kaspi штрихкод ${p.barcode}, а не ${r.ntin}`;
+      ctx.touch(r);
+      done += 1;
+    } else if (r.kaspiTries >= WORKER_MAX_TRIES && r.kaspiSentAt && Date.now() - r.kaspiSentAt > WORKER_RESEND_MS) {
+      r.status = 'kaspi_error';
+      r.lastError = `Загружено в кабинет ${r.kaspiTries} раза, но штрихкод у товара не появился`;
+      ctx.touch(r);
+    }
+  }
+  if (done) ctx.log({ action: `Kaspi подтвердил штрихкоды (${done})`, target: 'kaspi', ok: true });
+  return done;
 }
 
 async function sendKaspi(recs, ctx) {
   const list = recs.filter((r) => codes.kaspiBarcodeOk(r.ntin));
   if (!list.length) return { sent: 0 };
+  if (kaspiVia() === 'worker') return sendKaspiWorker(list, ctx);
   if (ctx.dry) {
     for (const part of kaspi.chunks(list)) {
       const body = kaspi.body(part.map((r) => ({ masterSku: masterSku(r), barcode: r.ntin })));
@@ -595,11 +689,15 @@ async function cron() {
   return withLock('work', async () => {
     const summary = { dryRun: ctx.dry, polled: 0, kaspi: 0, searched: 0, cabinet: '' };
     const cab = await store.cabinet().catch(() => null);
-    if (products.workerConfig() && (!cab || Date.now() - (cab.at || 0) > CABINET_MAX_AGE_MS)) {
-      const r = await refreshCabinet({ timeoutMs: 90_000 }).catch((e) => ({ ok: false, error: errText(e) }));
+    const before = await store.records({ fresh: true });
+    const maxAge = Object.values(before).some(waitingCabinet) ? CABINET_PENDING_AGE_MS : CABINET_MAX_AGE_MS;
+    if (products.workerConfig() && (!cab || Date.now() - (cab.at || 0) > maxAge)) {
+      const r = await refreshCabinet({ timeoutMs: 120_000 }).catch((e) => ({ ok: false, error: errText(e) }));
       summary.cabinet = r.ok ? `обновлён: ${r.total}` : r.error;
     }
-    const [{ list }, records, settings] = await Promise.all([loadProducts(), store.records({ fresh: true }), store.settings()]);
+    const [{ list, cabinet }, records, settings] = await Promise.all([loadProducts(), store.records({ fresh: true }), store.settings()]);
+    // 0) загрузки через кабинет: штрихкод появился у товара → «Готово»
+    if (cabinet && cabinet.complete) summary.confirmed = confirmFromCabinet(list, records, ctx);
     // 1) заявки НКТ в работе (самые давно проверенные — первыми)
     const work = Object.values(records).filter((r) => r.nktRequestId && IN_NKT_WORK.has(r.status)).sort((a, b) => (a.nktCheckedAt || 0) - (b.nktCheckedAt || 0));
     for (const r of work) {
@@ -887,6 +985,7 @@ async function ping() {
       const j = await r.json().catch(() => ({}));
       const fresh = Array.isArray(j.features) && j.features.includes('products-barcodes-file');
       if (!fresh) throw new Error('на связи, но версия старая — без файла штрихкодов: сделайте Redeploy воркера на Railway');
+      if (kaspiVia() === 'worker' && !j.features.includes('barcodes-upload')) throw new Error('на связи, но версия без загрузки штрихкодов в кабинет — Railway ещё собирает новую версию');
       return `на связи, версия ${j.commit || 'новая'}`;
     }),
   ]);
@@ -911,6 +1010,8 @@ async function saveSettings(b) {
 }
 
 module.exports = {
+  confirmFromCabinet,
+  kaspiVia,
   DEADLINE,
   STATUS,
   action,

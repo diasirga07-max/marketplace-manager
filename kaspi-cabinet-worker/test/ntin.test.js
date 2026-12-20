@@ -156,3 +156,40 @@ test('файл штрихкодов: ссылка на файл в JSON скач
   assert.match(r2.fileError, /HTTP 403/);
   assert.ok(!r2.fileError.includes('30000000'), 'параметры запроса (merchantUid) в ошибку не попадают');
 });
+
+test('загрузка штрихкодов в кабинет: Excel «Артикул | Штрихкод» в поле файла, «Загрузить», ответ кабинета', async () => {
+  const { createBarcodesUpload, validItems } = require('../src/barcodes-upload');
+  const { readXlsx } = require('../src/xlsx-read');
+  assert.throws(() => validItems([]), /Нет товаров/);
+  assert.throws(() => validItems([{ sku: 'A', barcode: '12' }]), /Неверная строка/);
+  assert.deepEqual(validItems([{ sku: 'A', barcode: '0200356133364' }, { sku: 'A', barcode: '0200356133364' }]), [{ sku: 'A', barcode: '0200356133364' }]);
+
+  let uploaded = null;
+  let listener = null;
+  let enabled = false;
+  const page = {
+    on: (_, fn) => { listener = fn; },
+    off: () => {},
+    goto: async () => {},
+    locator: (sel) => sel === 'body'
+      ? { innerText: async () => 'Загрузка штрихкодов через файл\nФайл успешно загружен\nИнструкция' }
+      : { first: () => ({ waitFor: async () => {}, setInputFiles: async (f) => { uploaded = f; enabled = true; } }) },
+    getByRole: (role, { name }) => {
+      assert.equal(role, 'button');
+      assert.ok(name.test('Загрузить'));
+      return { first: () => ({ waitFor: async () => {}, isEnabled: async () => enabled, click: async () => {
+        await listener({ url: () => 'https://mc.shop.kaspi.kz/bff/barcodes/upload?m=30000000', status: () => 200, headers: () => ({ 'content-type': 'application/json' }), json: async () => ({ success: true }), request: () => ({ resourceType: () => 'xhr', method: () => 'POST' }) });
+      } }) };
+    },
+    waitForTimeout: async () => {},
+  };
+  const up = createBarcodesUpload({ withCabinetPage: (fn) => fn(page), cabinetUrl: 'https://kaspi.kz/mc/', waitMs: 50 });
+  assert.ok(up.maxBody >= 100_000);
+  const r = await up({ items: [{ sku: '100121308_130685055', barcode: '0200356133364' }] });
+  assert.equal(uploaded.name, 'barcodes.xlsx');
+  assert.deepEqual(readXlsx(uploaded.buffer), [['Артикул', 'Штрихкод (от 8 до 14 цифр)'], ['100121308_130685055', '0200356133364']]);
+  assert.equal(r.accepted, true);
+  assert.equal(r.status, 200);
+  assert.match(r.message, /успешно загружен/);
+  assert.ok(!JSON.stringify(r).includes('30000000'));
+});
