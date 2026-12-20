@@ -8,14 +8,20 @@
 // Не нашли поле штрихкода — ответ { field: '' , sample }: какие XHR были и какие у них ключи,
 // сайт тогда берёт товары из «Прайс KASPI».
 //
-// GET /products-barcodes → { field, items:[{ sku, name, barcode|null, kaspiUrl, imageUrl }], pages, source, sample }
+// Сначала — файл «Скачать файл с артикулами моих товаров» со страницы «Штрихкоды» (#/barcodes/upload): там все
+// товары магазина и их штрихкоды; не вышло — перехват XHR раздела «Товары» (ниже).
+// GET /products-barcodes → { field, items:[{ sku, name, barcode|null, kaspiUrl, imageUrl }], pages, source, sample, fileError }
 
 const SKU_KEYS = ['sku', 'merchantSku', 'masterSku', 'merchantProductCode', 'offerSku', 'vendorCode', 'article', 'code'];
 const BARCODE_RE = /^(barcode|barCode|barcodes|ntin|gtin|ean|ean13|nctBarcode|nctCode|nkt|nktCode|productBarcode)$/i;
 const NAME_KEYS = ['name', 'title', 'productName', 'model', 'masterProductName'];
 const URL_KEYS = ['shopLink', 'productUrl', 'url', 'link'];
 const IMAGE_KEYS = ['imageUrl', 'image', 'primaryImage', 'img', 'photo', 'previewImage'];
+const { barcodeRows, readXlsx } = require('./xlsx-read');
+
 const MAX_PAGES = 200;
+const BARCODES_ROUTE = '#/barcodes/upload';
+const FILE_BUTTON = /Скачать файл с артикулами/i;
 const PAGE_KEYS = ['page', 'p', 'pageNumber', 'page[number]', 'pageNo'];
 const OFFSET_KEYS = ['offset', 'from', 'start'];
 const SIZE_KEYS = ['l', 'limit', 'size', 'pageSize', 'page[size]', 'count', 'per_page', 'perPage'];
@@ -141,12 +147,55 @@ async function replay(page, { url, method, body, headers }) {
   return inPage.status === 200 || !first ? inPage : first;
 }
 
+// Основной способ: «Штрихкоды» кабинета (#/barcodes/upload) → «Скачать файл с артикулами моих товаров» —
+// Excel со всеми товарами магазина: «Артикул» и «Штрихкод» (пусто — штрихкода нет).
+// Файл ловится как download или как ответ XHR с xlsx (если страница скачивает его через blob).
+async function fromBarcodesFile(page, base) {
+  let xhrFile = null;
+  const onResponse = async (response) => {
+    try {
+      const ct = String(response.headers()['content-type'] || '');
+      if (/spreadsheet|excel|octet-stream/i.test(ct)) xhrFile = await response.body();
+    } catch { /* ответ недоступен */ }
+  };
+  page.on('response', onResponse);
+  try {
+    await page.goto(base + BARCODES_ROUTE, { waitUntil: 'domcontentloaded', timeout: 60_000 }).catch(() => {});
+    const button = page.getByText(FILE_BUTTON).first();
+    await button.waitFor({ state: 'visible', timeout: PAGE_WAIT_MS });
+    const download = page.waitForEvent('download', { timeout: 60_000 }).catch(() => null);
+    await button.click();
+    const d = await download;
+    let buffer = null;
+    if (d) {
+      const stream = await d.createReadStream();
+      if (stream) { const parts = []; for await (const chunk of stream) parts.push(chunk); buffer = Buffer.concat(parts); }
+    }
+    if (!buffer && xhrFile) buffer = xhrFile;
+    if (!buffer) throw new Error('файл с артикулами не скачался');
+    const items = barcodeRows(readXlsx(buffer)).map((x) => ({ sku: x.sku, name: '', barcode: x.barcode, kaspiUrl: '', imageUrl: '' }));
+    if (!items.length) throw new Error('в файле нет товаров');
+    return items;
+  } finally {
+    page.off('response', onResponse);
+  }
+}
+
 function createProductsBarcodes({ withCabinetPage, cabinetUrl, log, maxPages = MAX_PAGES }) {
   const base = String(cabinetUrl || 'https://kaspi.kz/mc/').replace(/#.*$/, '');
   const routes = ['#/products/active/1', '#/products/ACTIVE/1', '#/products', '#/offers'];
 
   return function productsBarcodes() {
     return withCabinetPage(async (page) => {
+      let fileError = '';
+      try {
+        const items = await fromBarcodesFile(page, base);
+        log && log.info && log.info(`Товары кабинета (файл штрихкодов): ${items.length}, без штрихкода ${items.filter((x) => !x.barcode).length}`);
+        return { field: 'barcode', items, pages: 1, stop: 'файл', source: BARCODES_ROUTE };
+      } catch (error) {
+        fileError = String((error && error.message) || error).split('\n')[0].slice(0, 200);
+        log && log.warn && log.warn(`Файл штрихкодов не получен: ${fileError} — пробую раздел «Товары»`);
+      }
       const seen = [];
       const handler = async (response) => {
         try {
@@ -175,7 +224,7 @@ function createProductsBarcodes({ withCabinetPage, cabinetUrl, log, maxPages = M
         page.off('response', handler);
       }
       const sample = seen.slice(0, 12).map((s) => { const a = analyze(s.json); return { url: s.url.replace(/([?&](?:_m|m|merchantUid)=)[^&]+/g, '$1…'), method: s.method, status: s.status, path: a ? a.path : '', keys: a ? a.keys.slice(0, 30) : Object.keys(s.json || {}).slice(0, 30) }; });
-      if (!found) return { field: '', items: [], pages: 0, sample, error: 'Не найден запрос списка товаров в кабинете' };
+      if (!found) return { field: '', items: [], pages: 0, sample, fileError, error: `Не найден список товаров в кабинете (файл штрихкодов: ${fileError})` };
       let first = found.a;
       let stop = '';
       // Первая страница крупнее (l=100 …), если Kaspi это принимает; нет — остаётся исходная.
@@ -221,7 +270,7 @@ function createProductsBarcodes({ withCabinetPage, cabinetUrl, log, maxPages = M
       }
       const source = found.url.replace(/([?&](?:_m|m|merchantUid)=)[^&]+/g, '$1…');
       log && log.info && log.info(`Товары кабинета: ${items.length} (страниц ${pages}, ${stop || 'лимит страниц'}), поле штрихкода: ${first.barcodeKey || 'нет'}`);
-      return { field: first.barcodeKey, items, pages, stop, source, sample: first.barcodeKey ? undefined : sample };
+      return { field: first.barcodeKey, items, pages, stop, source, fileError, sample: first.barcodeKey ? undefined : sample };
     });
   };
 }
