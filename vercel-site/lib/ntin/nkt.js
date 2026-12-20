@@ -59,17 +59,16 @@ function viaWorker(env = process.env) {
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-// Очередь с паузой: каждый следующий запрос не раньше, чем через 500 мс после предыдущего.
+// Очередь с паузой: каждый следующий запрос стартует не раньше, чем через 500 мс после предыдущего
+// (≤ 2 запросов в секунду), но не ждёт, пока предыдущий ответит — иначе медленный ответ НКТ тормозил всё.
 function throttled(fn) {
-  const run = async () => {
+  const slot = STATE.queue.then(async () => {
     const wait = STATE.last + MIN_INTERVAL_MS - Date.now();
     if (wait > 0) await sleep(wait);
     STATE.last = Date.now();
-    return fn();
-  };
-  const p = STATE.queue.then(run, run);
-  STATE.queue = p.catch(() => {});
-  return p;
+  });
+  STATE.queue = slot.catch(() => {});
+  return slot.then(fn);
 }
 
 function short(text, n = 300) {
@@ -357,5 +356,5 @@ module.exports = {
   updateRequest,
   uploadImage,
   viaWorker,
-  __test: { STATE, flattenSchema, redact, ts },
+  __test: { STATE, flattenSchema, redact, throttled, ts },
 };

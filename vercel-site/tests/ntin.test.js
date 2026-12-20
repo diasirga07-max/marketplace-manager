@@ -474,3 +474,30 @@ test('Kaspi через кабинет (воркер): пробно — прев�
     for (const [k, v] of [['KASPI_WORKER_URL', env.url], ['GB_ACCESS_CODE', env.code], ['NTIN_KASPI_VIA', env.via]]) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
   }
 });
+
+test('скорость: запросы НКТ стартуют не чаще 2 в секунду, но не ждут ответа предыдущего; пачка идёт параллельно', async () => {
+  const { throttled } = nkt.__test;
+  const starts = [];
+  const t0 = Date.now();
+  await Promise.all([0, 1, 2].map(() => throttled(async () => { starts.push(Date.now() - t0); await new Promise((r) => setTimeout(r, 900)); })));
+  const total = Date.now() - t0;
+  assert.ok(starts[1] - starts[0] >= 480 && starts[2] - starts[1] >= 480, `интервал: ${starts}`);
+  assert.ok(total < 2 * 900 + 400, `не последовательно: ${total} мс`);
+
+  let active = 0;
+  let peak = 0;
+  const undo = [
+    stub(products, 'generatedIsbns', async () => new Set()),
+    stub(service.__test, 'searchOne', async () => {}),
+  ];
+  const searchUndo = stub(products, 'enrich', async () => { active += 1; peak = Math.max(peak, active); await new Promise((r) => setTimeout(r, 30)); active -= 1; return { enrichedAt: 1 }; });
+  const pubUndo = stub(nkt, 'searchPublic', async () => ({ total: 0, items: [] }));
+  try {
+    const ctx = service.__test.createContext({ dry: true });
+    const list = Array.from({ length: 8 }, (_, i) => ({ sku: `S${i}`, name: `Товар ${i}` }));
+    const records = {};
+    const done = await service.__test.processBatch(list.map((p) => p.sku), ctx, { records, list, settings: { autoName: true }, create: false });
+    assert.equal(done.length, 8);
+    assert.ok(peak > 1, `одновременно обрабатывалось: ${peak}`);
+  } finally { [...undo, searchUndo, pubUndo].reverse().forEach((u) => u()); }
+});

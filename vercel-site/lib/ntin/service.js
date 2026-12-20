@@ -23,7 +23,10 @@ const store = require('./store');
 
 const DEADLINE = new Date('2027-01-01T00:00:00+05:00');
 const RUN_BUDGET_MS = 235_000; // функция живёт 300 с; запас на сохранение
-const DEFAULT_LIMIT = 25;
+const DEFAULT_LIMIT = 40;
+// Товары пачки обрабатываются по CONCURRENCY одновременно: основное время — ожидание карточек Kaspi/WB и НКТ;
+// общий лимит НКТ (≤ 2 запросов в секунду) держит очередь в nkt.js.
+const CONCURRENCY = 4;
 const KASPI_RETRY_MS = 3 * 86_400_000;
 const CABINET_MAX_AGE_MS = 12 * 3600_000;
 // После загрузки штрихкодов через кабинет итог видно только в следующем файле артикулов:
@@ -103,7 +106,9 @@ async function flush(ctx) {
 }
 
 async function maybeFlush(ctx) {
-  if (Date.now() - ctx.savedAt > SAVE_EVERY_MS) await flush(ctx);
+  if (ctx.flushing || Date.now() - ctx.savedAt <= SAVE_EVERY_MS) return;
+  ctx.flushing = true;
+  try { await flush(ctx); } finally { ctx.flushing = false; }
 }
 
 // ---------- товары ----------
@@ -635,33 +640,38 @@ function pendingSearch(list, records) {
 }
 
 // Пачка: поиск → создание заявок для «Нет в НКТ» → Kaspi для найденных.
-async function processBatch(skus, ctx, { records, list, settings, budgetMs = RUN_BUDGET_MS, create = true } = {}) {
+async function processBatch(skus, ctx, { records, list, settings, budgetMs = RUN_BUDGET_MS, create = true, concurrency = CONCURRENCY } = {}) {
   const bySku = new Map(list.map((p) => [p.sku, p]));
   const generated = await products.generatedIsbns();
   const done = [];
-  let schema = null;
-  for (const sku of skus) {
-    if (ctx.left(budgetMs) < 50_000) break;
-    const p = bySku.get(sku) || { sku };
-    const rec = records[sku] ? { ...records[sku] } : newRecord(p);
-    if (!records[sku]) Object.assign(rec, { name: p.name || rec.name, photo: p.photo || rec.photo, kaspiUrl: p.kaspiUrl || rec.kaspiUrl, kaspiCode: p.kaspiCode || rec.kaspiCode });
-    records[sku] = rec;
-    try {
-      await searchOne(rec, ctx, { settings, generated, budgetMs: Math.min(60_000, ctx.left(budgetMs) - 20_000) });
-      if (create && rec.status === 'not_in_nkt' && ctx.left(budgetMs) > 40_000) {
-        if (!schema) schema = await loadSchema(ctx);
-        await createOne(rec, ctx, { schema, generated });
+  let schemaPromise = null;
+  const schema = () => (schemaPromise = schemaPromise || loadSchema(ctx));
+  let next = 0;
+  const worker = async () => {
+    while (next < skus.length) {
+      if (ctx.left(budgetMs) < 50_000) return;
+      const sku = skus[next++];
+      const p = bySku.get(sku) || { sku };
+      const rec = records[sku] ? { ...records[sku] } : newRecord(p);
+      if (!records[sku]) Object.assign(rec, { name: p.name || rec.name, photo: p.photo || rec.photo, kaspiUrl: p.kaspiUrl || rec.kaspiUrl, kaspiCode: p.kaspiCode || rec.kaspiCode });
+      records[sku] = rec;
+      try {
+        await searchOne(rec, ctx, { settings, generated, budgetMs: Math.min(60_000, ctx.left(budgetMs) - 20_000) });
+        if (create && rec.status === 'not_in_nkt' && ctx.left(budgetMs) > 40_000) await createOne(rec, ctx, { schema: await schema(), generated });
+      } catch (error) {
+        rec.status = 'error';
+        rec.lastError = errText(error);
+        ctx.touch(rec);
       }
-    } catch (error) {
-      rec.status = 'error';
-      rec.lastError = errText(error);
-      ctx.touch(rec);
+      done.push(sku);
+      await maybeFlush(ctx);
     }
-    done.push(sku);
-    await maybeFlush(ctx);
-  }
+  };
+  await Promise.all(Array.from({ length: Math.max(1, Math.min(concurrency, skus.length)) }, worker));
+  // Через кабинет (воркер) найденные уходят одним файлом в cron (раз в 30 мин), а не после каждой пачки:
+  // загрузка файла занимает до минуты. Через API — сразу.
   const toKaspi = done.map((s) => records[s]).filter((r) => r && kaspiDue(r));
-  if (toKaspi.length) await sendKaspi(toKaspi, ctx);
+  if (toKaspi.length && kaspiVia() !== 'worker') await sendKaspi(toKaspi, ctx);
   return done;
 }
 
@@ -1027,5 +1037,5 @@ module.exports = {
   saveSettings,
   state,
   tab,
-  __test: { createContext, handleDuplicates, kaspiDue, pendingSearch, pollOne, searchOne, sendKaspi, createOne, cleanOverrides },
+  __test: { createContext, handleDuplicates, kaspiDue, pendingSearch, pollOne, processBatch, searchOne, sendKaspi, createOne, cleanOverrides },
 };
