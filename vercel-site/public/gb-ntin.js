@@ -432,7 +432,8 @@ async function sendAllKaspi(){
   S.busy='kaspi-all';render();
   try{
     const r=await api('kaspi-all',{body:sel?{skus:sel.map(x=>x.sku)}:{},timeout:300000});
-    if(r.error)toast(`Kaspi: ${r.error}`,'err');
+    if(r.limited)toast(r.error,'info','Kaspi');
+    else if(r.error)toast(`Kaspi: ${r.error}`,'err');
     else if(r.dryRun)toast(`Пробный режим: ушло бы ${r.dry||r.total} штрихкодов`,'ok');
     else toast(r.total?`Загружено в кабинет Kaspi: ${r.sent} из ${r.total}`:(r.message||'Нечего отправлять'),r.sent||!r.total?'ok':'err');
     S.sel.clear();

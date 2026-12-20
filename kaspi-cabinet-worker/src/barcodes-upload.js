@@ -17,6 +17,14 @@ const MAX_ITEMS = 5000;
 const MESSAGE_RE = /(успешно|загружен|ошибк|не\s+найден|неверн|не\s+удалось|обработ|принят)/i;
 
 const short = (url) => String(url || '').replace(/[?#].*$/, '').slice(0, 120);
+// Ответ именно на загрузку файла (страница шлёт и другие POST — аналитика, уведомления).
+const UPLOAD_URL = /upload|barcode|import|file|excel/i;
+const RETRY_429_MS = 20_000;
+
+// Из всех POST-ответов с JSON — ответ на загрузку; если такого нет — первый.
+function pickResult(results) {
+  return results.find((r) => UPLOAD_URL.test(r.url)) || results[0] || null;
+}
 
 function validItems(items) {
   if (!Array.isArray(items) || !items.length) throw Object.assign(new Error('Нет товаров для загрузки'), { status: 400 });
@@ -42,7 +50,7 @@ function createBarcodesUpload({ withCabinetPage, cabinetUrl, log, waitMs = 60_00
     const file = writeXlsx([['Артикул', 'Штрихкод (от 8 до 14 цифр)'], ...items.map((x) => [x.sku, x.barcode])]);
     return withCabinetPage(async (page) => {
       const responses = [];
-      let result = null;
+      const results = [];
       let clicked = false;
       const onResponse = async (response) => {
         try {
@@ -51,9 +59,9 @@ function createBarcodesUpload({ withCabinetPage, cabinetUrl, log, waitMs = 60_00
           if (!['xhr', 'fetch'].includes(req.resourceType())) return;
           const ct = String(response.headers()['content-type'] || '');
           if (responses.length < 10) responses.push(`${response.status()} ${req.method()} ${short(response.url())} ${ct.split(';')[0]}`);
-          if (req.method() !== 'GET' && /json/i.test(ct) && !result) {
+          if (req.method() !== 'GET' && /json/i.test(ct) && results.length < 10) {
             const j = await response.json().catch(() => null);
-            if (j != null) result = { status: response.status(), body: JSON.stringify(j).slice(0, 1500) };
+            if (j != null) results.push({ status: response.status(), url: short(response.url()), body: JSON.stringify(j).slice(0, 1500) });
           }
         } catch { /* ответ недоступен */ }
       };
@@ -67,15 +75,29 @@ function createBarcodesUpload({ withCabinetPage, cabinetUrl, log, waitMs = 60_00
         await button.waitFor({ state: 'visible', timeout: 15_000 });
         for (let i = 0; i < 20 && !(await button.isEnabled().catch(() => false)); i += 1) await page.waitForTimeout(500);
         if (!(await button.isEnabled().catch(() => false))) throw new Error('кнопка «Загрузить» не стала активной после выбора файла');
-        clicked = true;
-        await button.click();
-        for (const until = Date.now() + waitMs; Date.now() < until && !result;) await page.waitForTimeout(500);
-        await page.waitForTimeout(1500);
+        const send = async () => {
+          results.length = 0;
+          clicked = true;
+          await button.click();
+          for (const until = Date.now() + waitMs; Date.now() < until && !results.some((r) => UPLOAD_URL.test(r.url));) await page.waitForTimeout(500);
+          await page.waitForTimeout(1500);
+          return pickResult(results);
+        };
+        let result = await send();
+        if (result && result.status === 429) {
+          // Kaspi: «Limit exceeded» — одна повторная попытка через 20 с (файл тот же).
+          log && log.info && log.info('Кабинет ответил 429 на загрузку штрихкодов — повтор через 20 с');
+          clicked = false;
+          await page.waitForTimeout(RETRY_429_MS);
+          await input.setInputFiles({ name: 'barcodes.xlsx', mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', buffer: file }).catch(() => {});
+          for (let i = 0; i < 20 && !(await button.isEnabled().catch(() => false)); i += 1) await page.waitForTimeout(500);
+          if (await button.isEnabled().catch(() => false)) result = await send();
+        }
         const text = await page.locator('body').innerText().catch(() => '');
         const message = String(text || '').split('\n').map((s) => s.trim()).filter((s) => s && s.length < 300 && MESSAGE_RE.test(s)).slice(0, 6).join(' | ');
         const ok = Boolean(result && result.status < 400);
         log && log.info && log.info(`Загрузка штрихкодов в кабинет: ${items.length} строк, ответ ${result ? result.status : 'нет'}${message ? `, «${message.slice(0, 200)}»` : ''}`);
-        return { uploaded: items.length, accepted: ok, status: result ? result.status : 0, result: result ? result.body : '', responses, message };
+        return { uploaded: items.length, accepted: ok, status: result ? result.status : 0, result: result ? result.body : '', url: result ? result.url : '', responses, message };
       } finally {
         page.off('response', onResponse);
       }
@@ -85,4 +107,4 @@ function createBarcodesUpload({ withCabinetPage, cabinetUrl, log, waitMs = 60_00
   return upload;
 }
 
-module.exports = { createBarcodesUpload, validItems };
+module.exports = { createBarcodesUpload, pickResult, validItems };

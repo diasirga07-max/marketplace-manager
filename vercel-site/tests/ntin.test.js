@@ -592,3 +592,26 @@ test('Отправить все в Kaspi: только найденные без
   assert.match(records.F.note, /уже есть штрихкод/);
   assert.equal(records.A.status, 'found');
 });
+
+test('Kaspi через кабинет: 429 «Limit exceeded» — попытка не считается, повтор через час', async () => {
+  const env = { url: process.env.KASPI_WORKER_URL, code: process.env.GB_ACCESS_CODE, via: process.env.NTIN_KASPI_VIA };
+  process.env.KASPI_WORKER_URL = 'https://worker.example';
+  process.env.GB_ACCESS_CODE = 'test-secret';
+  delete process.env.NTIN_KASPI_VIA;
+  const undo = [stub(products, 'uploadViaWorker', async () => ({ uploaded: 2, accepted: false, status: 429, result: '{"logUid":"x","msg":"Limit exceeded"}', responses: [] }))];
+  try {
+    const ctx = service.__test.createContext({ dry: false });
+    const recs = [{ sku: 'A', status: 'found', ntin: '0200256359062', kaspiTries: 1 }, { sku: 'B', status: 'kaspi_error', ntin: '0200256359062' }];
+    const res = await service.__test.sendKaspi(recs, ctx);
+    assert.equal(res.limited, true);
+    assert.deepEqual(recs.map((r) => r.status), ['found', 'found']);
+    assert.equal(recs[0].kaspiTries, 1);
+    assert.equal(recs[0].lastError, '');
+    assert.match(recs[0].note, /повторит сам через час/);
+    assert.equal(service.__test.kaspiDue(recs[0]), false);
+    assert.equal(service.__test.kaspiDue(recs[0], Date.now() + 61 * 60_000), true);
+  } finally {
+    undo.forEach((u) => u());
+    for (const [k, v] of [['KASPI_WORKER_URL', env.url], ['GB_ACCESS_CODE', env.code], ['NTIN_KASPI_VIA', env.via]]) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
+  }
+});

@@ -41,6 +41,9 @@ const CABINET_PENDING_AGE_MS = 3600_000;
 const WORKER_RESEND_MS = 6 * 3600_000;
 const WORKER_MAX_TRIES = 3;
 const WORKER_UPLOAD_CHUNK = 500;
+const KASPI_LIMIT_BACKOFF_MS = 60 * 60_000;
+// Kaspi: HTTP 429 / «Limit exceeded» — ограничение частоты, а не отказ по товарам.
+const limited = (res) => Boolean(res) && (Number(res.status) === 429 || /limit exceeded|too many requests/i.test(`${res.result || ''} ${res.message || ''}`));
 const SAVE_EVERY_MS = 60_000;
 
 const STATUS = Object.freeze({
@@ -564,6 +567,7 @@ function waitingCabinet(rec) {
 
 function kaspiDue(rec, now = Date.now()) {
   if (!TO_KASPI.has(rec.status) || !codes.kaspiBarcodeOk(rec.ntin)) return false;
+  if (rec.kaspiRetryAt && now < rec.kaspiRetryAt) return false; // Kaspi ответил «Limit exceeded» — ждём
   if (waitingCabinet(rec)) return !rec.kaspiSentAt || now - rec.kaspiSentAt > WORKER_RESEND_MS;
   if (rec.status === 'kaspi_pending' && rec.kaspiSentAt && now - rec.kaspiSentAt < 25 * 60_000) return false; // не чаще раза за запуск cron
   return true;
@@ -593,7 +597,20 @@ async function sendKaspiWorker(list, ctx) {
       return { sent, error: errText(error) };
     }
     const answer = [res.status ? `HTTP ${res.status}` : 'нет ответа', res.message, res.result].filter(Boolean).join(' · ');
+    if (limited(res)) {
+      // Kaspi ограничил частоту загрузок — это не ошибка товара: попытку не считаем, повтор через час (cron).
+      for (const r of list.slice(i)) {
+        r.status = r.status === 'kaspi_error' ? 'found' : r.status;
+        r.kaspiRetryAt = now + KASPI_LIMIT_BACKOFF_MS;
+        r.lastError = '';
+        r.note = 'Kaspi временно ограничил загрузку файлов (лимит запросов) — раздел повторит сам через час';
+        ctx.touch(r);
+      }
+      ctx.log({ action: `Загрузить штрихкоды в кабинет Kaspi (${list.length - i})`, target: 'kaspi', request: short(JSON.stringify(part.slice(0, 20).map(row)), 900), response: `лимит Kaspi: ${short(answer, 400)}`, ok: false });
+      return { sent, limited: true, error: 'Kaspi временно ограничил загрузку файлов (лимит запросов). Раздел повторит сам через час — нажимать ещё раз не нужно.' };
+    }
     for (const r of part) {
+      r.kaspiRetryAt = 0;
       r.kaspiVia = 'worker';
       r.kaspiSentAt = now;
       r.kaspiTries = (r.kaspiTries || 0) + 1;
@@ -723,8 +740,15 @@ async function sendKaspi(recs, ctx) {
 
 // ---------- запуск ----------
 
-async function withLock(name, fn, ttlMs = 290_000) {
-  if (await store.hasLock(name)) throw bad('Уже выполняется другой запуск — подождите пару минут', 409);
+// Без ожидания: блокировка занята — null (cron просто пропускает шаг).
+async function tryLock(name, fn, ttlMs = 290_000) {
+  if (await store.hasLock(name)) return null;
+  await store.setLock(name, ttlMs);
+  try { return await fn(); } finally { await store.releaseLock(name).catch(() => {}); }
+}
+
+async function withLock(name, fn, ttlMs = 290_000, busy = 'Уже выполняется другой запуск — подождите пару минут') {
+  if (await store.hasLock(name)) throw bad(busy, 409);
   await store.setLock(name, ttlMs);
   try { return await fn(); } finally { await store.releaseLock(name).catch(() => {}); }
 }
@@ -821,8 +845,16 @@ async function cron() {
       await maybeFlush(ctx);
     }
     // 2) Kaspi: найденные и ждущие (NOT_FOUND до 3 суток)
-    const due = Object.values(records).filter((r) => kaspiDue(r));
-    if (due.length && ctx.left() > 40_000) { const k = await sendKaspi(due, ctx); summary.kaspi = k.sent || k.dry || 0; }
+    if (Object.values(records).some((r) => kaspiDue(r)) && ctx.left() > 40_000) {
+      const k = await tryLock('kaspi', async () => {
+        // свежие записи: кнопка «Отправить все» могла только что их отправить
+        const fresh = await store.records({ fresh: true });
+        const due = Object.values(fresh).filter((r) => kaspiDue(r)).map((r) => ({ ...r }));
+        for (const r of due) records[r.sku] = r;
+        return due.length ? sendKaspi(due, ctx) : { sent: 0 };
+      }, 200_000);
+      summary.kaspi = k ? k.sent || k.dry || 0 : 'занято кнопкой';
+    }
     // 3) «Запустить автоматически» — следующая пачка поиска
     if (settings.autoAll && ctx.left() > 90_000) {
       const queue = pendingSearch(list, records).map((p) => p.sku).slice(0, DEFAULT_LIMIT);
@@ -832,9 +864,9 @@ async function cron() {
     }
     // 4) ИИ разбирает «Нужен выбор», которые ещё не смотрел
     if (ctx.left() > 70_000) {
-      const a = await aiResolve(ctx, { records, settings, budgetMs: RUN_BUDGET_MS });
-      summary.ai = a.checked;
-      summary.aiFound = a.found;
+      const a = await tryLock('ai', () => aiResolve(ctx, { records, settings, budgetMs: RUN_BUDGET_MS }));
+      summary.ai = a ? a.checked : 'занято кнопкой';
+      summary.aiFound = a ? a.found : 0;
     }
     await flush(ctx);
     return { ok: true, ...summary, ms: Date.now() - ctx.started };
@@ -852,7 +884,7 @@ function kaspiAllQueue(list, records) {
 // «Отправить все найденные в Kaspi» — одним заходом (через кабинет: одним Excel-файлом).
 async function sendAllKaspi({ skus } = {}) {
   const ctx = createContext({ source: 'user' });
-  return withLock('work', async () => {
+  return withLock('kaspi', async () => {
     const [{ list }, records] = await Promise.all([loadProducts(), store.records({ fresh: true })]);
     let queue = kaspiAllQueue(list, records);
     if (Array.isArray(skus) && skus.length) { const want = new Set(skus.map(String)); queue = queue.filter((r) => want.has(r.sku)); }
@@ -860,21 +892,21 @@ async function sendAllKaspi({ skus } = {}) {
     if (!todo.length) return { ok: true, dryRun: ctx.dry, total: 0, sent: 0, message: 'Нет найденных товаров для отправки в Kaspi' };
     const res = await sendKaspi(todo, ctx);
     await flush(ctx);
-    return { ok: !res.error, dryRun: ctx.dry, total: todo.length, sent: res.sent || 0, dry: res.dry || 0, error: res.error || '' };
-  });
+    return { ok: !res.error, dryRun: ctx.dry, total: todo.length, sent: res.sent || 0, dry: res.dry || 0, limited: Boolean(res.limited), error: res.error || '' };
+  }, 290_000, 'Штрихкоды уже загружаются в Kaspi — подождите пару минут');
 }
 
 // «🤖 ИИ: разобрать «Нужен выбор»» по кнопке.
 async function aiChoice() {
   const ctx = createContext({ source: 'user' });
-  return withLock('work', async () => {
+  return withLock('ai', async () => {
     const [records, settings] = await Promise.all([store.records({ fresh: true }), store.settings()]);
     if (!aiMatch.configured()) throw bad('Нет GEMINI_API_KEY в Vercel — ИИ недоступен', 400);
     if (settings.ai === false) throw bad('ИИ выключен — включите галочку «ИИ-выбор»', 400);
     const r = await aiResolve(ctx, { records, settings });
     await flush(ctx);
     return { ok: true, dryRun: ctx.dry, ...r };
-  });
+  }, 290_000, 'ИИ уже разбирает «Нужен выбор» — подождите пару минут');
 }
 
 async function refreshCabinet(options = {}) {
@@ -1012,7 +1044,7 @@ function cleanOverrides(o) {
 
 const COMPACT_KEYS = ['sku', 'status', 'ntin', 'ntinUrl', 'ntinName', 'matchSource', 'candidates', 'isbn', 'isbnRaw', 'isbnSource', 'author', 'publisher', 'country', 'language', 'isBook', 'title',
   'nktRequestId', 'nktStatus', 'nktStatusText', 'nktComment', 'nktProductUrl', 'revision', 'duplicates', 'photoModeration', 'missing', 'overrides', 'nktFields', 'preview',
-  'kaspiStatus', 'kaspiTries', 'lastError', 'note', 'enrichVia', 'enrichError', 'similar', 'updatedAt', 'doneAt', 'aiPick', 'aiCheckedAt'];
+  'kaspiStatus', 'kaspiTries', 'lastError', 'note', 'enrichVia', 'enrichError', 'similar', 'updatedAt', 'doneAt', 'aiPick', 'aiCheckedAt', 'kaspiRetryAt'];
 
 function compact(rec) {
   if (!rec) return null;
