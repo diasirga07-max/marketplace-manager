@@ -628,7 +628,7 @@ async function refreshCabinet(options = {}) {
   const r = await products.fromCabinet(options);
   if (!r.ok) return { ok: false, error: r.error, sample: r.sample };
   await store.saveCabinet({ at: Date.now(), field: r.field, items: r.items, complete: Boolean(r.complete) });
-  return { ok: true, total: r.items.length, withBarcode: r.items.filter((x) => x.barcode).length, withoutBarcode: r.items.filter((x) => !x.barcode).length, field: r.field, complete: Boolean(r.complete) };
+  return { ok: true, total: r.items.length, withBarcode: r.items.filter((x) => x.barcode).length, withoutBarcode: r.items.filter((x) => !x.barcode).length, field: r.field, complete: Boolean(r.complete), fileError: r.fileError || '' };
 }
 
 // ---------- действия по строке ----------
@@ -884,7 +884,10 @@ async function ping() {
       if (!cfg) throw new Error('нет KASPI_WORKER_URL — список товаров берётся из «Прайс KASPI»');
       const r = await fetch(`${cfg.url}/health`, { cache: 'no-store', signal: AbortSignal.timeout(10_000) });
       if (!r.ok) throw new Error(`HTTP ${r.status}`);
-      return 'на связи';
+      const j = await r.json().catch(() => ({}));
+      const fresh = Array.isArray(j.features) && j.features.includes('products-barcodes-file');
+      if (!fresh) throw new Error('на связи, но версия старая — без файла штрихкодов: сделайте Redeploy воркера на Railway');
+      return `на связи, версия ${j.commit || 'новая'}`;
     }),
   ]);
   const required = checks.filter((c) => !/Воркер/.test(c.name));

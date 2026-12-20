@@ -119,3 +119,40 @@ test('файл «артикулы моих товаров» (#/barcodes/upload):
   assert.equal(r.items.filter((x) => !x.barcode).length, 2);
   assert.equal(r.source, '#/barcodes/upload');
 });
+
+test('файл штрихкодов: ссылка на файл в JSON скачивается; не скачался — в ошибке ответы после нажатия', async () => {
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const { createProductsBarcodes } = require('../src/products-barcodes');
+  const buffer = fs.readFileSync(path.join(__dirname, 'fixtures', 'barcodes-template.xlsx'));
+  const makePage = ({ json, fileStatus = 200 }) => {
+    const listeners = {};
+    const fetched = [];
+    const page = {
+      on: (ev, fn) => { listeners[ev] = fn; },
+      off: () => {},
+      goto: async () => {},
+      getByText: () => ({ first: () => ({ waitFor: async () => {}, click: async () => {
+        await listeners.response({ url: () => 'https://mc.shop.kaspi.kz/bff/barcodes/export?m=30000000', status: () => 200, headers: () => ({ 'content-type': 'application/json' }), json: async () => json, body: async () => Buffer.from(JSON.stringify(json)) });
+      } }) }),
+      waitForEvent: () => new Promise(() => {}),
+      context: () => ({ on: () => {}, off: () => {}, request: { get: async (url) => { fetched.push(url); return { status: () => fileStatus, body: async () => buffer }; } } }),
+      evaluate: async () => ({ status: 500, text: '' }),
+      waitForLoadState: async () => {},
+      waitForTimeout: async () => {},
+    };
+    return { page, fetched };
+  };
+  const ok = makePage({ json: { data: { url: 'https://files.kaspi.kz/export/nct-template.xlsx' } } });
+  const r = await createProductsBarcodes({ withCabinetPage: (fn) => fn(ok.page), cabinetUrl: 'https://kaspi.kz/mc/' })();
+  assert.deepEqual(ok.fetched, ['https://files.kaspi.kz/export/nct-template.xlsx']);
+  assert.equal(r.items.length, 4);
+
+  const bad = makePage({ json: { data: { url: 'https://files.kaspi.kz/export/nct-template.xlsx' } }, fileStatus: 403 });
+  const r2 = await createProductsBarcodes({ withCabinetPage: (fn) => fn(bad.page), cabinetUrl: 'https://kaspi.kz/mc/' })();
+  assert.equal(r2.items.length, 0);
+  assert.match(r2.fileError, /не скачался/);
+  assert.match(r2.fileError, /bff\/barcodes\/export application\/json/);
+  assert.match(r2.fileError, /HTTP 403/);
+  assert.ok(!r2.fileError.includes('30000000'), 'параметры запроса (merchantUid) в ошибку не попадают');
+});

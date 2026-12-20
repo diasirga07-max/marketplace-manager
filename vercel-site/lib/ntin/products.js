@@ -55,14 +55,15 @@ async function fromCabinet({ fetchImpl = fetch, timeoutMs = CABINET_TIMEOUT_MS }
   }
   const j = await r.json().catch(() => null);
   if (r.status === 404 && (!j || j.error === 'Not found')) return { ok: false, error: 'старая версия воркера без /products-barcodes — обновите воркер на Railway (Redeploy)' };
-  if (!r.ok || !j || j.ok === false) return { ok: false, error: String((j && j.error) || `HTTP ${r.status}`).slice(0, 300), sample: j && j.sample };
-  if (!j.field) return { ok: false, error: 'В ответах кабинета Kaspi не найдено поле штрихкода — используется «Прайс KASPI»', sample: j.sample, total: Array.isArray(j.items) ? j.items.length : 0 };
+  if (!r.ok || !j || j.ok === false) return { ok: false, error: String((j && j.error) || `HTTP ${r.status}`).slice(0, 1000), sample: j && j.sample };
+  const fileError = String((j && j.fileError) || '').slice(0, 900);
+  if (!j.field) return { ok: false, error: fileError ? `Файл штрихкодов из кабинета не получен: ${fileError}` : 'В ответах кабинета Kaspi не найдено поле штрихкода — используется «Прайс KASPI»', sample: j.sample, total: Array.isArray(j.items) ? j.items.length : 0 };
   const items = (Array.isArray(j.items) ? j.items : [])
     .map((x) => ({ sku: String(x.sku || '').trim(), name: String(x.name || ''), barcode: x.barcode ? String(x.barcode) : null, kaspiUrl: String(x.kaspiUrl || ''), imageUrl: String(x.imageUrl || '') }))
     .filter((x) => x.sku);
   // Файл «артикулы моих товаров» (#/barcodes/upload) — полный список магазина.
   const complete = String(j.source || '').includes('barcodes/upload');
-  return { ok: true, field: String(j.field), items, pages: j.pages || 0, complete };
+  return { ok: true, field: String(j.field), items, pages: j.pages || 0, complete, fileError: complete ? '' : fileError };
 }
 
 // Каталог ∪ кабинет → [{ sku, name, kaspiUrl, kaspiCode, photo, barcode }].

@@ -286,7 +286,7 @@
   const ntinAddon=`
   function gbLoadNtin(){
     if(window.GB_NTIN_LOADED||document.getElementById('gbNtinRuntime'))return;
-    fetch('/gb-ntin.js?v=20261220-1',{cache:'no-store'})
+    fetch('/gb-ntin.js?v=20261220-2',{cache:'no-store'})
       .then(r=>{if(!r.ok)throw new Error('ntin '+r.status);return r.text()})
       .then(code=>{const s=document.createElement('script');s.id='gbNtinRuntime';s.textContent=code;document.body.appendChild(s)})
       .catch(e=>console.error('NTIN load failed',e));

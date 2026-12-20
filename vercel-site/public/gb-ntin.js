@@ -393,7 +393,7 @@ async function onClick(e){
   if(act==='cabinet'){
     if(!confirm('Обновить список товаров из кабинета Kaspi? Воркер откроет раздел «Товары» — это может занять 1–3 минуты.'))return;
     b.disabled=true;
-    try{const r=await api('cabinet',{body:{},timeout:200000});if(r.ok)toast(`Из кабинета: ${r.total} товаров, без штрихкода ${r.withoutBarcode!=null?r.withoutBarcode:r.total-r.withBarcode}`,'ok');else toast(r.error||'Кабинет не ответил','err')}catch(err){toast(err.message,'err')}
+    try{const r=await api('cabinet',{body:{},timeout:200000});if(r.ok&&r.complete)toast(`Из кабинета: ${r.total} товаров, без штрихкода ${r.withoutBarcode!=null?r.withoutBarcode:r.total-r.withBarcode}`,'ok');else if(r.ok)toast(`Файл штрихкодов не получен${r.fileError?': '+r.fileError:''}. Из раздела «Товары»: ${r.total} товаров`,'err');else toast(r.error||'Кабинет не ответил','err')}catch(err){toast(err.message,'err')}
     return load({silent:true});
   }
   if(act==='search')return rowAction('search',sku);
