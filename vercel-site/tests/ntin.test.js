@@ -436,3 +436,41 @@ test('полный список кабинета (файл штрихкодов)
   const partial = products.merge(catalog, cabinet);
   assert.deepEqual(partial.map((p) => p.sku).sort(), ['A', 'B', 'OLD']);
 });
+
+test('Kaspi через кабинет (воркер): пробно — превью; загрузка → ждём; штрихкод в файле кабинета → done', async () => {
+  const env = { url: process.env.KASPI_WORKER_URL, code: process.env.GB_ACCESS_CODE, via: process.env.NTIN_KASPI_VIA };
+  process.env.KASPI_WORKER_URL = 'https://worker.example';
+  process.env.GB_ACCESS_CODE = 'test-secret';
+  delete process.env.NTIN_KASPI_VIA;
+  const sent = [];
+  const undo = [
+    stub(kaspi, 'sendBatch', async () => { throw new Error('API Kaspi не должен вызываться'); }),
+    stub(products, 'uploadViaWorker', async (items) => { sent.push(items); return { uploaded: items.length, accepted: true, status: 200, message: 'Файл успешно загружен', responses: [] }; }),
+  ];
+  try {
+    assert.equal(service.kaspiVia(), 'worker');
+    assert.equal(service.kaspiVia({ ...process.env, NTIN_KASPI_VIA: 'api' }), 'api');
+    const dry = service.__test.createContext({ dry: true });
+    const d = { sku: 'A', status: 'found', ntin: '0200256359062' };
+    await service.__test.sendKaspi([d], dry);
+    assert.equal(sent.length, 0);
+    assert.deepEqual(d.preview.kaspi.body, { items: [{ sku: 'A', barcode: '0200256359062' }] });
+
+    const ctx = service.__test.createContext({ dry: false });
+    const recs = ['A', 'B'].map((sku) => ({ sku, status: 'found', ntin: '0200256359062' }));
+    await service.__test.sendKaspi(recs, ctx);
+    assert.deepEqual(sent, [[{ sku: 'A', barcode: '0200256359062' }, { sku: 'B', barcode: '0200256359062' }]]);
+    assert.deepEqual(recs.map((r) => r.status), ['kaspi_pending', 'kaspi_pending']);
+    assert.equal(service.__test.kaspiDue(recs[0]), false); // повтор — только через 6 часов
+    assert.equal(service.__test.kaspiDue({ ...recs[0], kaspiSentAt: Date.now() - 7 * 3600_000 }), true);
+
+    const records = { A: recs[0], B: recs[1] };
+    const n = service.confirmFromCabinet([{ sku: 'A', barcode: '0200256359062' }, { sku: 'B', barcode: null }], records, ctx);
+    assert.equal(n, 1);
+    assert.equal(records.A.status, 'done');
+    assert.equal(records.B.status, 'kaspi_pending');
+  } finally {
+    undo.forEach((u) => u());
+    for (const [k, v] of [['KASPI_WORKER_URL', env.url], ['GB_ACCESS_CODE', env.code], ['NTIN_KASPI_VIA', env.via]]) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
+  }
+});
