@@ -149,35 +149,73 @@ async function replay(page, { url, method, body, headers }) {
 
 // Основной способ: «Штрихкоды» кабинета (#/barcodes/upload) → «Скачать файл с артикулами моих товаров» —
 // Excel со всеми товарами магазина: «Артикул» и «Штрихкод» (пусто — штрихкода нет).
-// Файл ловится как download или как ответ XHR с xlsx (если страница скачивает его через blob).
+// Файл ловится любым из путей: download на этой странице или в новой вкладке; ответ XHR/перехода с xlsx;
+// JSON со ссылкой на файл (скачивается с куками кабинета). Не поймали — в ошибке перечислены ответы
+// после нажатия (адрес без параметров, статус, тип), чтобы было видно, как кабинет отдаёт файл.
+const FILE_CT = /spreadsheet|excel|octet-stream|application\/zip/i;
+
+function fileLinkIn(value, depth = 0) {
+  if (depth > 4 || value == null) return '';
+  if (typeof value === 'string') return /^https?:\/\//i.test(value) && /xlsx|xls|download|file|export|report/i.test(value) ? value : '';
+  if (typeof value === 'object') for (const v of Object.values(value)) { const f = fileLinkIn(v, depth + 1); if (f) return f; }
+  return '';
+}
+
+const short = (url) => String(url || '').replace(/[?#].*$/, '').slice(0, 120);
+
 async function fromBarcodesFile(page, base) {
-  let xhrFile = null;
+  const ctx = typeof page.context === 'function' ? page.context() : null;
+  let clickedAt = 0;
+  let file = null;
+  let link = '';
+  const after = [];
+  const downloads = [];
   const onResponse = async (response) => {
     try {
       const ct = String(response.headers()['content-type'] || '');
-      if (/spreadsheet|excel|octet-stream/i.test(ct)) xhrFile = await response.body();
+      if (clickedAt && after.length < 12) after.push(`${response.status()} ${short(response.url())} ${ct.split(';')[0]}`);
+      if (FILE_CT.test(ct) || /\.xlsx?(\?|$)/i.test(response.url())) { const b = await response.body(); if (b && b.length > 100) file = b; }
+      else if (clickedAt && /json/i.test(ct) && !link) link = fileLinkIn(await response.json().catch(() => null));
     } catch { /* ответ недоступен */ }
   };
+  const onDownload = (d) => downloads.push(d);
+  const onPage = (p) => { p.on('response', onResponse); p.on('download', onDownload); };
   page.on('response', onResponse);
+  page.on('download', onDownload);
+  if (ctx && typeof ctx.on === 'function') ctx.on('page', onPage);
   try {
     await page.goto(base + BARCODES_ROUTE, { waitUntil: 'domcontentloaded', timeout: 60_000 }).catch(() => {});
     const button = page.getByText(FILE_BUTTON).first();
-    await button.waitFor({ state: 'visible', timeout: PAGE_WAIT_MS });
-    const download = page.waitForEvent('download', { timeout: 60_000 }).catch(() => null);
+    await button.waitFor({ state: 'visible', timeout: PAGE_WAIT_MS }).catch(() => { throw new Error('на странице «Штрихкоды» нет кнопки «Скачать файл с артикулами моих товаров»'); });
+    const download = page.waitForEvent('download', { timeout: 45_000 }).catch(() => null);
+    clickedAt = Date.now();
     await button.click();
-    const d = await download;
-    let buffer = null;
-    if (d) {
+    // Ждём download здесь или в новой вкладке, xlsx в ответах или ссылку на файл.
+    let d = null;
+    for (const until = Date.now() + 45_000; Date.now() < until;) {
+      d = downloads[0] || null;
+      if (d || file || link) break;
+      d = await Promise.race([download, new Promise((r) => setTimeout(() => r(null), 500))]);
+      if (d) break;
+    }
+    let buffer = file;
+    if (!buffer && d) {
       const stream = await d.createReadStream();
       if (stream) { const parts = []; for await (const chunk of stream) parts.push(chunk); buffer = Buffer.concat(parts); }
     }
-    if (!buffer && xhrFile) buffer = xhrFile;
-    if (!buffer) throw new Error('файл с артикулами не скачался');
+    if (!buffer && link && ctx && ctx.request) {
+      const res = await ctx.request.get(link, { timeout: 60_000, failOnStatusCode: false });
+      if (res.status() === 200) buffer = await res.body();
+      else after.push(`ссылка на файл: HTTP ${res.status()} ${short(link)}`);
+    }
+    if (!buffer) throw new Error(`файл с артикулами не скачался; ответы после нажатия: ${after.join('; ') || 'нет'}`);
     const items = barcodeRows(readXlsx(buffer)).map((x) => ({ sku: x.sku, name: '', barcode: x.barcode, kaspiUrl: '', imageUrl: '' }));
     if (!items.length) throw new Error('в файле нет товаров');
     return items;
   } finally {
     page.off('response', onResponse);
+    page.off('download', onDownload);
+    if (ctx && typeof ctx.off === 'function') ctx.off('page', onPage);
   }
 }
 
@@ -193,7 +231,7 @@ function createProductsBarcodes({ withCabinetPage, cabinetUrl, log, maxPages = M
         log && log.info && log.info(`Товары кабинета (файл штрихкодов): ${items.length}, без штрихкода ${items.filter((x) => !x.barcode).length}`);
         return { field: 'barcode', items, pages: 1, stop: 'файл', source: BARCODES_ROUTE };
       } catch (error) {
-        fileError = String((error && error.message) || error).split('\n')[0].slice(0, 200);
+        fileError = String((error && error.message) || error).split('\n')[0].slice(0, 900);
         log && log.warn && log.warn(`Файл штрихкодов не получен: ${fileError} — пробую раздел «Товары»`);
       }
       const seen = [];

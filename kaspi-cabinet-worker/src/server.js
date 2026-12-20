@@ -63,7 +63,11 @@ function createServer({ secret, gate, onRelogin, onSession, routes = {}, now = (
     const url = new URL(req.url, 'http://worker');
     const route = `${req.method} ${url.pathname.replace(/\/+$/, '') || '/'}`;
     try {
-      if (route === 'GET /health') return send(res, 200, { ok: true });
+      if (route === 'GET /health') {
+        // Версия без секретов: коммит Railway и список возможностей — по ним сайт видит, обновлён ли воркер.
+        const commit = String(process.env.RAILWAY_GIT_COMMIT_SHA || '').slice(0, 7);
+        return send(res, 200, { ok: true, commit, features: ['products-barcodes-file'] });
+      }
 
       if (!secret) return send(res, 503, { ok: false, error: 'На воркере не задан GB_ACCESS_CODE (или KASPI_WORKER_SECRET)' });
       const header = String(req.headers.authorization || '');
