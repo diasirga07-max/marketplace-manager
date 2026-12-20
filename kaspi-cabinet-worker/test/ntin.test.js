@@ -85,3 +85,74 @@ test('товары кабинета: все страницы, повтор с з
   assert.ok(calls[0].includes('l=100'));
   assert.ok(!r.source.includes('30000000'));
 });
+
+test('файл «артикулы моих товаров» (#/barcodes/upload): читается xlsx, пустой штрихкод — null', async () => {
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const { readXlsx, barcodeRows } = require('../src/xlsx-read');
+  const { createProductsBarcodes } = require('../src/products-barcodes');
+  const buffer = fs.readFileSync(path.join(__dirname, 'fixtures', 'barcodes-template.xlsx'));
+  const rows = readXlsx(buffer);
+  assert.deepEqual(rows[0], ['Артикул', 'Штрихкод (от 8 до 14 цифр)']);
+  assert.deepEqual(barcodeRows(rows), [
+    { sku: '807475610', barcode: '0200356133364' },
+    { sku: '100121308_130685055', barcode: null },
+    { sku: 'AR194234611', barcode: '0200356136280' },
+    { sku: 'KITAPENT00016', barcode: null },
+  ]);
+  assert.throws(() => barcodeRows([['Название', 'Цена']]), /Артикул/);
+
+  // Воркер: открывает «Штрихкоды», жмёт «Скачать файл…», читает download.
+  const visited = [];
+  let clicked = false;
+  const page = {
+    on: () => {}, off: () => {},
+    goto: async (url) => { visited.push(url); },
+    getByText: (re) => ({ first: () => ({ waitFor: async () => { assert.ok(re.test('Скачать файл с артикулами моих товаров')); }, click: async () => { clicked = true; } }) }),
+    waitForEvent: async (name) => { assert.equal(name, 'download'); return { createReadStream: async () => require('node:stream').Readable.from([buffer]) }; },
+  };
+  const r = await createProductsBarcodes({ withCabinetPage: (fn) => fn(page), cabinetUrl: 'https://kaspi.kz/mc/#/orders' })();
+  assert.deepEqual(visited, ['https://kaspi.kz/mc/#/barcodes/upload']);
+  assert.ok(clicked);
+  assert.equal(r.field, 'barcode');
+  assert.equal(r.items.length, 4);
+  assert.equal(r.items.filter((x) => !x.barcode).length, 2);
+  assert.equal(r.source, '#/barcodes/upload');
+});
+
+test('файл штрихкодов: ссылка на файл в JSON скачивается; не скачался — в ошибке ответы после нажатия', async () => {
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const { createProductsBarcodes } = require('../src/products-barcodes');
+  const buffer = fs.readFileSync(path.join(__dirname, 'fixtures', 'barcodes-template.xlsx'));
+  const makePage = ({ json, fileStatus = 200 }) => {
+    const listeners = {};
+    const fetched = [];
+    const page = {
+      on: (ev, fn) => { listeners[ev] = fn; },
+      off: () => {},
+      goto: async () => {},
+      getByText: () => ({ first: () => ({ waitFor: async () => {}, click: async () => {
+        await listeners.response({ url: () => 'https://mc.shop.kaspi.kz/bff/barcodes/export?m=30000000', status: () => 200, headers: () => ({ 'content-type': 'application/json' }), json: async () => json, body: async () => Buffer.from(JSON.stringify(json)) });
+      } }) }),
+      waitForEvent: () => new Promise(() => {}),
+      context: () => ({ on: () => {}, off: () => {}, request: { get: async (url) => { fetched.push(url); return { status: () => fileStatus, body: async () => buffer }; } } }),
+      evaluate: async () => ({ status: 500, text: '' }),
+      waitForLoadState: async () => {},
+      waitForTimeout: async () => {},
+    };
+    return { page, fetched };
+  };
+  const ok = makePage({ json: { data: { url: 'https://files.kaspi.kz/export/nct-template.xlsx' } } });
+  const r = await createProductsBarcodes({ withCabinetPage: (fn) => fn(ok.page), cabinetUrl: 'https://kaspi.kz/mc/' })();
+  assert.deepEqual(ok.fetched, ['https://files.kaspi.kz/export/nct-template.xlsx']);
+  assert.equal(r.items.length, 4);
+
+  const bad = makePage({ json: { data: { url: 'https://files.kaspi.kz/export/nct-template.xlsx' } }, fileStatus: 403 });
+  const r2 = await createProductsBarcodes({ withCabinetPage: (fn) => fn(bad.page), cabinetUrl: 'https://kaspi.kz/mc/' })();
+  assert.equal(r2.items.length, 0);
+  assert.match(r2.fileError, /не скачался/);
+  assert.match(r2.fileError, /bff\/barcodes\/export application\/json/);
+  assert.match(r2.fileError, /HTTP 403/);
+  assert.ok(!r2.fileError.includes('30000000'), 'параметры запроса (merchantUid) в ошибку не попадают');
+});

@@ -423,3 +423,16 @@ test('хранилище NTIN в Vercel Blob: без Google Таблицы, за
     delete require.cache[storePath];
   }
 });
+
+test('полный список кабинета (файл штрихкодов): товары только из «Прайс KASPI» не считаются', () => {
+  const products = require('../lib/ntin/products');
+  const catalog = [
+    { sku: 'A', name: 'Мастер и Маргарита', kaspiUrl: 'https://kaspi.kz/shop/p/-123456789/', kaspiCode: '123456789', photo: '', category: '' },
+    { sku: 'OLD', name: 'Снят с продажи', kaspiUrl: '', kaspiCode: '', photo: '', category: '' },
+  ];
+  const cabinet = [{ sku: 'A', name: '', barcode: null }, { sku: 'B', name: '', barcode: '0200356133364' }];
+  const full = products.merge(catalog, cabinet, { complete: true });
+  assert.deepEqual(full.map((p) => [p.sku, p.name, p.barcode]), [['A', 'Мастер и Маргарита', null], ['B', '', '0200356133364']]);
+  const partial = products.merge(catalog, cabinet);
+  assert.deepEqual(partial.map((p) => p.sku).sort(), ['A', 'B', 'OLD']);
+});
