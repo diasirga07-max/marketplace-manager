@@ -107,7 +107,8 @@ async function loadProducts() {
     store.cabinet().catch(() => null),
   ]);
   const cabinetItems = cab && Array.isArray(cab.items) ? cab.items : [];
-  return { list: products.merge(catalogList, cabinetItems), cabinet: cab ? { at: cab.at, field: cab.field, total: cabinetItems.length } : null, catalogTotal: catalogList.length };
+  const complete = Boolean(cab && cab.complete);
+  return { list: products.merge(catalogList, cabinetItems, { complete }), cabinet: cab ? { at: cab.at, field: cab.field, total: cabinetItems.length, complete, withoutBarcode: cabinetItems.filter((x) => !x.barcode).length } : null, catalogTotal: catalogList.length };
 }
 
 function newRecord(p) {
@@ -626,8 +627,8 @@ async function cron() {
 async function refreshCabinet(options = {}) {
   const r = await products.fromCabinet(options);
   if (!r.ok) return { ok: false, error: r.error, sample: r.sample };
-  await store.saveCabinet({ at: Date.now(), field: r.field, items: r.items });
-  return { ok: true, total: r.items.length, withBarcode: r.items.filter((x) => x.barcode).length, field: r.field };
+  await store.saveCabinet({ at: Date.now(), field: r.field, items: r.items, complete: Boolean(r.complete) });
+  return { ok: true, total: r.items.length, withBarcode: r.items.filter((x) => x.barcode).length, withoutBarcode: r.items.filter((x) => !x.barcode).length, field: r.field, complete: Boolean(r.complete) };
 }
 
 // ---------- действия по строке ----------

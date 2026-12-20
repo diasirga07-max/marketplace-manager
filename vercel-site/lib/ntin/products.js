@@ -60,12 +60,24 @@ async function fromCabinet({ fetchImpl = fetch, timeoutMs = CABINET_TIMEOUT_MS }
   const items = (Array.isArray(j.items) ? j.items : [])
     .map((x) => ({ sku: String(x.sku || '').trim(), name: String(x.name || ''), barcode: x.barcode ? String(x.barcode) : null, kaspiUrl: String(x.kaspiUrl || ''), imageUrl: String(x.imageUrl || '') }))
     .filter((x) => x.sku);
-  return { ok: true, field: String(j.field), items, pages: j.pages || 0 };
+  // Файл «артикулы моих товаров» (#/barcodes/upload) — полный список магазина.
+  const complete = String(j.source || '').includes('barcodes/upload');
+  return { ok: true, field: String(j.field), items, pages: j.pages || 0, complete };
 }
 
-// Каталог ∪ кабинет → [{ sku, name, kaspiUrl, kaspiCode, photo, barcode }]
-function merge(catalogList, cabinetItems) {
+// Каталог ∪ кабинет → [{ sku, name, kaspiUrl, kaspiCode, photo, barcode }].
+// complete — список кабинета полный (файл штрихкодов): товары только из «Прайс KASPI» не берутся,
+// из каталога — лишь название, ссылка и фото.
+function merge(catalogList, cabinetItems, { complete = false } = {}) {
   const bySku = new Map();
+  if (complete && cabinetItems && cabinetItems.length) {
+    const catalog = new Map((catalogList || []).map((p) => [p.sku, p]));
+    return cabinetItems.map((c) => {
+      const p = catalog.get(c.sku);
+      if (p) return { ...p, barcode: c.barcode || null, kaspiUrl: p.kaspiUrl || c.kaspiUrl, photo: p.photo || c.imageUrl, name: p.name || c.name };
+      return { sku: c.sku, name: c.name, kaspiUrl: c.kaspiUrl, kaspiCode: kaspiCard().parseCode(c.kaspiUrl), photo: c.imageUrl, category: '', barcode: c.barcode || null };
+    });
+  }
   for (const p of catalogList || []) bySku.set(p.sku, { ...p, barcode: null });
   for (const c of cabinetItems || []) {
     const was = bySku.get(c.sku);
