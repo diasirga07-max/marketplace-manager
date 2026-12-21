@@ -149,7 +149,17 @@ function inWindow(minutes, from, until) {
   return true;
 }
 
+// Вкладки и разделы самого кабинета (статусы заказов, меню). Это не чаты покупателей:
+// 14 декабря робот принял их за список чатов, кликал и уводил страницу со страницы.
+// Тот же шаблон стоит в page-script.js (CABINET_TAB), тест следит, чтобы они совпадали.
+const CABINET_TAB = /^(kaspi\s*доставка|предзаказ|упаковка|передача|возвраты?|новые|архив|выданные|отмен[её]нные|на доставке|в пути|заказы|товары|склад|настройки|аналитика|финансы|отзывы|продажи|главная)(\s*\(?\d+\)?)?$/i;
+
+function isCabinetTab(lines) {
+  const first = String((lines || []).find((l) => String(l || '').trim()) || '').replace(/\s+/g, ' ').trim();
+  return Boolean(first) && CABINET_TAB.test(first);
+}
+
 module.exports = {
-  REFUND, FORBIDDEN, isRefundRequest, forbiddenHit, lastBuyerTurn, lastSide, chatFacts, buyerName,
+  CABINET_TAB, isCabinetTab, REFUND, FORBIDDEN, isRefundRequest, forbiddenHit, lastBuyerTurn, lastSide, chatFacts, buyerName,
   compose, checkTexts, normText, nameKey, inList, almatyNow, parseHm, inWindow,
 };
