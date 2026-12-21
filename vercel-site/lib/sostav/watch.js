@@ -57,6 +57,7 @@ function ordersFromRows(rows) {
       byCode.set(code, order);
     }
     order.items.push({
+      entryId: String(row.entryId || ''),
       sku: row.sku,
       name: row.name,
       quantity: row.quantity,
@@ -109,7 +110,7 @@ async function olderPreorders(token, known, warnings, now) {
         stage: snap.statusLabel,
         editable: snap.editable,
         why: snap.why,
-        items: items.map((it) => ({ sku: it.sku, name: it.name, quantity: it.quantity, basePrice: it.basePrice, totalPrice: it.totalPrice, photo: it.photo })),
+        items: items.map((it) => ({ entryId: String(it.entryId || ''), sku: it.sku, name: it.name, quantity: it.quantity, basePrice: it.basePrice, totalPrice: it.totalPrice, photo: it.photo })),
       };
     } catch {
       failed += 1;
