@@ -151,6 +151,55 @@ function validateChange(items, change) {
   };
 }
 
+// ---------- «Заказы с отслеживаемыми товарами» ----------
+
+// Список по умолчанию — ручки за 10 ₸; меняется в разделе (хранится в GB_Sostav).
+const DEFAULT_WATCH_SKUS = [
+  'KITAPENT23132149', 'KITAPENT23132150', 'KITAPENT23132151', 'KITAPENT23132152',
+  'KITAPENT23132153', 'KITAPENT23132154', 'KITAPENT23132155', 'KITAPENT23132156',
+  'KITAPENT23132157', '117155763_322446166', '131632153_852180517',
+  '117084019_902332516', '143939533_807949210',
+];
+const WATCH_MAX = 200;
+
+function normSku(value) {
+  return String(value == null ? '' : value).replace(/[\s\u00A0]+/g, '').toUpperCase();
+}
+
+// Текст или массив → артикулы без повторов (регистр не важен), только допустимые символы.
+function parseSkuList(value) {
+  const raw = Array.isArray(value) ? value : String(value == null ? '' : value).split(/[\s,;]+/);
+  const out = [];
+  const seen = new Set();
+  for (const item of raw) {
+    const sku = String(item == null ? '' : item).replace(/[\s\u00A0]+/g, '').replace(/^['"`]+|['"`,;]+$/g, '');
+    if (!/^[A-Za-z0-9_-]{2,40}$/.test(sku)) continue;
+    const key = sku.toUpperCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(sku);
+    if (out.length >= WATCH_MAX) break;
+  }
+  return out;
+}
+
+// orders: [{code, stage, editable, why, items:[{sku, quantity, …}]}] → только заказы с этими артикулами.
+// Сначала те, что можно менять, затем новые заказы выше старых.
+function watchedOrders(orders, skus) {
+  const set = new Set((skus || []).map(normSku));
+  const out = [];
+  for (const order of orders || []) {
+    const items = (order.items || []).map((it) => ({ ...it, watched: set.has(normSku(it.sku)) }));
+    const watched = items.filter((it) => it.watched);
+    if (!watched.length) continue;
+    const watchedQty = watched.reduce((sum, it) => sum + Math.max(0, Number(it.quantity) || 0), 0);
+    const otherQty = items.filter((it) => !it.watched).reduce((sum, it) => sum + Math.max(0, Number(it.quantity) || 0), 0);
+    out.push({ ...order, items, watchedQty, onlyWatched: otherQty === 0 });
+  }
+  return out.sort((a, b) => (Number(b.editable) - Number(a.editable)) ||
+    String(b.code).localeCompare(String(a.code), 'ru', { numeric: true }));
+}
+
 function cancelBody({ entryId, remainedQuantity, reason, notes }) {
   return {
     data: {
@@ -162,14 +211,18 @@ function cancelBody({ entryId, remainedQuantity, reason, notes }) {
 }
 
 module.exports = {
+  DEFAULT_WATCH_SKUS,
   REASONS,
   STATUS_LABELS,
   cancelBody,
   codeCandidates,
   editability,
   hasWaybill,
+  normSku,
+  parseSkuList,
   pickOrder,
   snapshot,
   statusLabel,
   validateChange,
+  watchedOrders,
 };

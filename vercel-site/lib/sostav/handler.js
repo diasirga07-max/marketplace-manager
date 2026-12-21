@@ -7,9 +7,12 @@
 //        уменьшить количество товара в заказе (0 — убрать товар). Kaspi Shop API:
 //        POST /orderEntryCancelOperation. Перед записью заказ перечитывается из Kaspi
 //        и изменение проверяется заново (накладная, остаток, не все товары сразу).
+//   GET  op=watch[&force=1]               заказы, где есть отслеживаемые артикулы (ручки за 10 ₸ и т.п.)
+//   POST op=watch-skus {skus}             сохранить список отслеживаемых артикулов (GB_Sostav)
 
 const { internal } = require('../grants-data-service');
 const core = require('./core');
+const watch = require('./watch');
 
 const KASPI_BASE = String(process.env.KASPI_API_BASE_URL || 'https://kaspi.kz/shop/api/v2').replace(/\/$/, '');
 const POST_TIMEOUT_MS = 25_000;
@@ -141,6 +144,7 @@ async function change(token, body) {
   const item = loaded.items.find((it) => it.entryId === checked.entryId);
   const result = await kaspiPost('/orderEntryCancelOperation', core.cancelBody(checked), token);
   forgetCachedEntries(loaded.order.id);
+  watch.forget();
   console.info('sostav change', {
     code: loaded.order.code,
     sku: item && item.sku,
@@ -181,6 +185,15 @@ async function handler(req, res) {
       const loaded = await loadOrder(token, query.code);
       if (!loaded) return send(res, 404, { ok: false, error: 'Заказ не найден в Kaspi' });
       return send(res, 200, { ok: true, reasons: core.REASONS, ...loaded });
+    }
+    if (op === 'watch') {
+      if (req.method !== 'GET') return send(res, 405, { ok: false, error: 'Только GET' });
+      return send(res, 200, { ok: true, ...(await watch.getWatch(token, String(query.force || '') === '1')) });
+    }
+    if (op === 'watch-skus') {
+      if (req.method !== 'POST') return send(res, 405, { ok: false, error: 'Только POST' });
+      const result = await watch.saveSkus(readBody(req).skus);
+      return send(res, result.ok ? 200 : 400, result);
     }
     if (op === 'change') {
       if (req.method !== 'POST') return send(res, 405, { ok: false, error: 'Только POST' });
