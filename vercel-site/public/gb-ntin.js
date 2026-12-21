@@ -7,7 +7,7 @@ window.GB_NTIN_LOADED=true;
 
 const API='/api/data';
 const PAGE=100;
-const TABS=[['todo','Без штрихкода'],['choice','Нужен выбор'],['moderation','На модерации НКТ'],['data','Нужны данные / категория'],['errors','Отклонено / Ошибки'],['done','Готово']];
+const TABS=[['todo','Без штрихкода'],['choice','Нужен выбор'],['auto','Привязано автоматически'],['moderation','На модерации НКТ'],['data','Нужны данные / категория'],['errors','Отклонено / Ошибки'],['done','Готово']];
 const PILL={no_barcode:'muted',found:'info',need_choice:'warn',not_in_nkt:'muted',need_data:'warn',need_category:'warn',nkt_draft:'info',nkt_moderation:'info',nkt_revision:'warn',nkt_duplicates:'warn',nkt_rejected:'bad',nkt_cancelled:'bad',kaspi_pending:'info',kaspi_error:'bad',sku_error:'bad',error:'bad',done:'good',cabinet:'good'};
 const SRC={isbn:'ISBN',name:'название',ai:'ИИ',manual:'вручную',created:'создан'};
 const S={open:false,data:null,loading:false,error:'',tab:'todo',q:'',shown:PAGE,sel:new Set(),openSku:'',busy:'',running:false,stop:false,progress:'',overflow:'',timer:null};
@@ -94,8 +94,10 @@ html[data-gb-theme=dark] .gnt-dry{background:rgba(255,204,0,.15);color:#ffd60a;b
 .gnt-dlg-b{padding:14px 18px;overflow:auto;flex:1}
 .gnt-log{width:100%;border-collapse:collapse;font-size:12.5px}.gnt-log td,.gnt-log th{text-align:left;padding:6px 8px;border-bottom:1px solid var(--line);vertical-align:top}.gnt-log th{color:var(--muted);font-size:11.5px}
 .gnt-log td.r{max-width:360px;word-break:break-word;color:var(--muted)}
+.gnt-switch .gnt-num{width:58px;height:30px;padding:4px 6px;border-radius:8px;border:1px solid var(--line,rgba(127,127,127,.35));background:transparent;color:inherit;font:inherit;font-weight:700}
+.gnt-vs{font-size:12.5px;margin-top:3px;color:var(--muted)}.gnt-vs b{color:inherit;font-weight:600}
 .gnt-switch{display:inline-flex;align-items:center;gap:8px;font-weight:600;font-size:13px;cursor:pointer}
-.gnt-switch input{width:18px;height:18px;accent-color:var(--accent)}
+.gnt-switch input[type=checkbox]{width:18px;height:18px;accent-color:var(--accent)}
 .gnt-progress{font-size:12.5px;color:var(--accent-text);font-weight:600}
 .gnt-top{flex-wrap:nowrap}.gnt-top .gnt-title{min-width:0}.gnt-tools2{justify-content:flex-end}
 @media(max-width:1180px){.gnt-kpis{grid-template-columns:repeat(4,minmax(0,1fr))}}
@@ -136,15 +138,22 @@ function tabOf(x){
   if(['nkt_rejected','nkt_cancelled','kaspi_error','sku_error','error'].includes(s))return 'errors';
   return 'todo';
 }
+// «Привязано автоматически» — отдельный взгляд поверх статусов: по названию / ИИ (и исправленные из них).
+function isAuto(x){const r=x.rec;return Boolean(r&&r.ntin&&(r.matchSource==='name'||r.matchSource==='ai'||r.autoFixed))}
+const pct=v=>v==null||v===''?'':Math.round(Number(v)*100)+'%';
 function label(s){if(s==='cabinet')return 'Со штрихкодом';return (S.data&&S.data.statuses&&S.data.statuses[s])||s}
 function filtered(){
   const q=S.q.trim().toLowerCase();
+  if(S.tab==='auto'){
+    const score=x=>x.rec&&x.rec.matchScore!=null?Number(x.rec.matchScore):2;
+    return rowsOf(S.data).filter(x=>isAuto(x)&&(!q||x.sku.toLowerCase().includes(q)||String(x.name).toLowerCase().includes(q)||String(x.rec.ntinName||'').toLowerCase().includes(q)||(x.rec.ntin||'').includes(q))).sort((a,b)=>score(a)-score(b));
+  }
   return rowsOf(S.data).filter(x=>tabOf(x)===S.tab&&(!q||x.sku.toLowerCase().includes(q)||String(x.name).toLowerCase().includes(q)||(x.rec&&((x.rec.ntin||'').includes(q)||(x.rec.isbn||'').includes(q)))));
 }
 // Готовы к записи в Kaspi: найден NTIN (13 цифр), в кабинете штрихкода нет. sel — только из выбранных.
-function sendable(sel){return rowsOf(S.data).filter(x=>!x.barcode&&x.rec&&/^\d{13}$/.test(x.rec.ntin||'')&&['found','kaspi_error'].includes(x.rec.status)&&(!sel||!sel.size||sel.has(x.sku)))}
+function sendable(sel){return rowsOf(S.data).filter(x=>(!x.barcode||(x.rec&&x.rec.prevNtin&&x.barcode===x.rec.prevNtin))&&x.rec&&/^\d{13}$/.test(x.rec.ntin||'')&&['found','kaspi_error'].includes(x.rec.status)&&(!sel||!sel.size||sel.has(x.sku)))}
 function aiQueue(){return rowsOf(S.data).filter(x=>x.rec&&x.rec.status==='need_choice'&&!x.rec.aiCheckedAt)}
-function tabCounts(){const c={};for(const x of rowsOf(S.data)){const t=tabOf(x);c[t]=(c[t]||0)+1}return c}
+function tabCounts(){const c={};for(const x of rowsOf(S.data)){const t=tabOf(x);c[t]=(c[t]||0)+1;if(isAuto(x))c.auto=(c.auto||0)+1}return c}
 
 // ---------- render ----------
 function build(){
@@ -164,8 +173,9 @@ function head(d){
     <div class="gnt-row">
       ${S.running?`<button class="gnt-btn stop" data-act="stop-run">■ Остановить</button><span class="gnt-progress">${esc(S.progress)}</span>`:`<button class="gnt-btn primary" data-act="run" ${!d||S.busy?'disabled':''}>▶ Запустить автоматически${S.sel.size?` (${S.sel.size})`:''}</button>`}
       ${auto&&!S.running?'<span class="gnt-pill info" title="Cron продолжает поиск каждые 30 минут">авто: cron продолжает</span><button class="gnt-btn sm" data-act="auto-off">Выключить авто</button>':''}
-      <label class="gnt-switch" title="Привязывать автоматически, если ровно одна карточка НКТ совпала по названию на 92%+ и совпал автор"><input type="checkbox" data-act="autoname" ${!d||d.settings.autoName!==false?'checked':''}><span>Автопривязка<span class="gnt-hide-m"> по названию</span></span></label>
+      <label class="gnt-switch" title="Привязывать автоматически и сразу отправлять в Kaspi, если лучшая карточка НКТ похожа по названию выше порога. Несколько выше порога — выбор: схожесть → автор → издательство → язык → есть GTIN → самая свежая"><input type="checkbox" data-act="autoname" ${!d||d.settings.autoName!==false?'checked':''}><span>Автопривязка<span class="gnt-hide-m"> по названию</span></span></label>
       <label class="gnt-switch" title="ИИ (Gemini, как в «Копировании карточек») выбирает среди карточек, которые вернул НКТ. Сам привязывает только при уверенности 80%+, схожести 60%+ и совпавшем авторе; NTIN не придумывает"><input type="checkbox" data-act="ai" ${!d||d.settings.ai!==false?'checked':''}><span>🤖 ИИ-выбор</span></label>
+      <label class="gnt-switch" title="Порог автопривязки: выше — NTIN привязывается и уходит в Kaspi сам; 60% … порог — «Нужен выбор»; ниже 60% — «Нет в НКТ» (заявка). Тот же порог — для дублей при создании заявки">Порог<span class="gnt-hide-m"> автопривязки</span>, % <input type="number" class="gnt-num" min="60" max="99" step="1" data-act="threshold" value="${esc(d&&d.settings&&d.settings.autoThreshold||80)}"></label>
     </div>
     ${d?sendRow(d):''}
     <div class="gnt-row gnt-tools2">
@@ -216,11 +226,11 @@ function rowHtml(x){
   return `<div class="gnt-tr ${S.sel.has(x.sku)?'sel':''} ${open?'open':''}" data-row="${esc(x.sku)}">
     <input type="checkbox" data-pick="${esc(x.sku)}" ${S.sel.has(x.sku)?'checked':''} aria-label="Выбрать">
     ${photo}
-    <div class="gnt-name"><div class="n">${esc(x.name||r.title||x.sku)}</div><div class="s"><code>${esc(x.sku)}</code>${x.kaspiUrl?`<a href="${esc(x.kaspiUrl)}" target="_blank" rel="noopener">Kaspi ↗</a>`:''}</div></div>
+    <div class="gnt-name"><div class="n">${esc(x.name||r.title||x.sku)}</div>${S.tab==='auto'?`<div class="gnt-vs">НКТ: <b>${esc(r.ntinName||'—')}</b>${r.prevNtin?` · было ${esc(r.prevNtin)}`:''}</div>`:''}<div class="s"><code>${esc(x.sku)}</code>${x.kaspiUrl?`<a href="${esc(x.kaspiUrl)}" target="_blank" rel="noopener">Kaspi ↗</a>`:''}</div></div>
     <div class="c-isbn"><span class="gnt-lab">ISBN</span><span class="gnt-code">${esc(r.isbn||'—')}</span></div>
     <div class="c-st gnt-st"><span class="gnt-pill ${PILL[s]||'muted'}">${esc(label(s))}</span>${sub}</div>
     <div class="c-ntin"><span class="gnt-lab">NTIN</span>${ntin}</div>
-    <div class="c-src"><span class="gnt-lab">Источник</span>${esc(SRC[r.matchSource]||(x.barcode?'кабинет':'—'))}</div>
+    <div class="c-src"><span class="gnt-lab">${S.tab==='auto'?'Схожесть':'Источник'}</span>${S.tab==='auto'?`<span class="gnt-pill ${r.matchScore==null?'muted':r.matchScore<0.85?'warn':'good'}">${esc(pct(r.matchScore)||'—')}</span> ${r.autoFixed?'<span class="gnt-pill info">исправлено</span>':esc(SRC[r.matchSource]||'')}`:esc(SRC[r.matchSource]||(x.barcode?'кабинет':'—'))}</div>
     <div class="c-act gnt-acts">${quickActs(x,s)}</div>
     ${open?`<div class="gnt-det">${detail(x)}</div>`:''}
   </div>`;
@@ -228,6 +238,7 @@ function rowHtml(x){
 
 function quickActs(x,s){
   const b=(act,t,cls='')=>`<button class="gnt-btn sm ${cls}" data-act="${act}" data-sku="${esc(x.sku)}" ${S.busy?'disabled':''}>${t}</button>`;
+  if(S.tab==='auto')return b('toggle','Исправить');
   if(s==='no_barcode'||s==='error')return b('search','Найти в НКТ');
   if(s==='need_choice'||s==='nkt_duplicates')return b('toggle','Выбрать кандидата','primary');
   if(s==='found'||s==='kaspi_pending')return b('kaspi','Отправить в Kaspi','primary');
@@ -243,6 +254,12 @@ const FIELD_LABELS={oktru:'ОКТРУ (категория)',tnved:'ТН ВЭД',
 function detail(x){
   const r=x.rec||{};const s=statusOf(x);const sku=esc(x.sku);
   const parts=[];
+  if(S.tab==='auto'){
+    const alts=(r.autoCandidates||[]).filter(c=>c.ntin!==r.ntin);
+    parts.push(`<div><h4>Исправить привязку</h4><div class="gnt-cand"><div><div>Наше: <b>${esc(x.name||r.title||x.sku)}</b></div><div class="m">Сейчас НКТ: <b>${esc(r.ntinName||'—')}</b> · NTIN <span class="gnt-code">${esc(r.ntin)}</span>${r.matchScore!=null?` · схожесть ${pct(r.matchScore)}`:''}${r.ntinUrl?` · <a class="gnt-link" href="${esc(r.ntinUrl)}" target="_blank" rel="noopener">карточка ↗</a>`:''}</div></div></div>
+      ${alts.length?alts.map(c=>`<div class="gnt-cand"><div><div><b>${esc(c.name)}</b></div><div class="m">NTIN <span class="gnt-code">${esc(c.ntin)}</span>${c.gtin?` · GTIN <span class="gnt-code">${esc(c.gtin)}</span>`:''}${c.score!=null?` · схожесть ${pct(c.score)}`:''}${c.url?` · <a class="gnt-link" href="${esc(c.url)}" target="_blank" rel="noopener">карточка ↗</a>`:''}</div></div><button class="gnt-btn sm primary" data-act="refix" data-sku="${sku}" data-ntin="${esc(c.ntin)}" data-name="${esc(c.name)}" ${S.busy?'disabled':''}>Выбрать и отправить</button></div>`).join(''):'<div class="m" style="font-size:12.5px;color:var(--muted)">Других кандидатов не было — введите NTIN вручную или найдите заново.</div>'}
+      <div class="gnt-acts" style="margin-top:8px"><button class="gnt-btn sm" data-act="manual" data-sku="${sku}">Ввести NTIN вручную</button><button class="gnt-btn sm ghost" data-act="search" data-sku="${sku}">Найти в НКТ заново</button></div></div>`);
+  }
   const facts=[['ISBN',r.isbn?r.isbn+(r.isbnSource?` (${r.isbnSource})`:''):r.isbnRaw?`${r.isbnRaw} — не используется (сгенерирован разделом карточек)`:'нет'],['Автор',r.author],['Издательство',r.publisher],['Язык',r.language],['Страна',r.country],['Данные взяты',r.enrichVia],['Заявка НКТ',r.nktRequestId?`№ ${r.nktRequestId} · ${r.nktStatus||''} ${r.nktStatusText||''}`:''],['Ответ Kaspi',r.kaspiStatus?`${r.kaspiStatus}${r.kaspiTries?` · попыток ${r.kaspiTries}`:''}`:''],['Похожий товар НКТ',r.similar?`${r.similar.name||''} · ${r.similar.categoryCode||''} · ТН ВЭД ${r.similar.tnved||'—'}`:''],['Обновлено',r.updatedAt?fmt(r.updatedAt):'']].filter(f=>f[1]);
   if(facts.length)parts.push(`<div class="gnt-row" style="gap:4px 16px;font-size:12.5px">${facts.map(([k,v])=>`<span><span style="color:var(--muted)">${k}:</span> ${esc(v)}</span>`).join('')}</div>`);
   if(r.enrichError)parts.push(`<div class="gnt-msg warn" style="margin:0">${esc(r.enrichError)}</div>`);
@@ -389,7 +406,7 @@ async function onClick(e){
     return;
   }
   const act=b.dataset.act,sku=b.dataset.sku;
-  if(act==='autoname'||act==='ai')return;
+  if(act==='autoname'||act==='ai'||act==='threshold')return;
   e.stopPropagation();
   if(act==='close')return close();
   if(act==='reload')return load();
@@ -415,6 +432,7 @@ async function onClick(e){
   if(act==='search')return rowAction('search',sku);
   if(act==='reload-card')return rowAction('search',sku,{reload:true});
   if(act==='choose')return rowAction('choose',sku,{ntin:b.dataset.ntin});
+  if(act==='refix'){if(!confirm(`Привязать ${sku} к «${b.dataset.name||b.dataset.ntin}» (NTIN ${b.dataset.ntin}) и отправить новый штрихкод в Kaspi?${S.data&&S.data.dryRun?'\n\nПробный режим: ничего не отправится.':''}`))return;return rowAction('choose',sku,{ntin:b.dataset.ntin})}
   if(act==='manual'){const v=prompt('NTIN товара (13 цифр, из карточки на nationalcatalog.kz):');if(!v)return;return rowAction('manual',sku,{ntin:v.replace(/\D/g,'')})}
   if(act==='create'){if(!confirm(`Создать заявку на NTIN в НКТ для ${sku} и отправить на модерацию?${S.data&&S.data.dryRun?'\n\nПробный режим: заявка не уйдёт, будет видно тело.':''}`))return;return rowAction('create',sku)}
   if(act==='fix')return rowAction('fix',sku,{overrides:fieldsOf(sku)});
@@ -449,6 +467,13 @@ async function aiChoice(){
 }
 
 async function onChange(e){
+  if(e.target.dataset.act==='threshold'){
+    const v=Math.round(Number(e.target.value));const before=S.data&&S.data.settings&&S.data.settings.autoThreshold||80;
+    if(!(v>=60&&v<=99)){e.target.value=before;return toast('Порог автопривязки — от 60 до 99 %','err')}
+    try{const r=await api('settings',{body:{autoThreshold:v}});if(S.data)S.data.settings=r.settings;toast(`Порог автопривязки: выше ${v}% — сразу в Kaspi`,'ok')}
+    catch(err){e.target.value=before;toast(err.message,'err')}
+    return;
+  }
   if(e.target.dataset.act==='ai'){
     const on=e.target.checked;
     try{const r=await api('settings',{body:{ai:on}});if(S.data)S.data.settings=r.settings;toast(on?'ИИ-выбор включён':'ИИ-выбор выключен','ok');render()}

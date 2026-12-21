@@ -42,6 +42,7 @@ const WORKER_RESEND_MS = 6 * 3600_000;
 const WORKER_MAX_TRIES = 3;
 const WORKER_UPLOAD_CHUNK = 500;
 const KASPI_LIMIT_BACKOFF_MS = 60 * 60_000;
+const KASPI_RESERVE_MS = 60_000; // время на загрузку файла в кабинет после пачки поиска
 // Kaspi: HTTP 429 / «Limit exceeded» — ограничение частоты, а не отказ по товарам.
 const limited = (res) => Boolean(res) && (Number(res.status) === 429 || /limit exceeded|too many requests/i.test(`${res.result || ''} ${res.message || ''}`));
 const SAVE_EVERY_MS = 60_000;
@@ -164,9 +165,27 @@ function setFound(rec, card, source, ctx, note = '') {
   rec.matchSource = source;
   rec.candidates = [];
   rec.aiPick = null;
+  rec.matchScore = null;
+  rec.autoCandidates = null;
   rec.lastError = '';
   rec.note = note;
   ctx.touch(rec);
+}
+
+// Автопривязка: схожесть и другие кандидаты (для вкладки «Привязано автоматически» → «Исправить»).
+function rememberAuto(rec, pick, scored) {
+  rec.matchScore = Math.round((Number(pick.score) || 0) * 1000) / 1000;
+  rec.autoCandidates = (scored || [])
+    .filter((c) => c && c.ntin && (c.score == null || c.score >= match.MIN_SCORE * 0.75))
+    .slice(0, match.MAX_CANDIDATES + 1)
+    .map(candidateView);
+  rec.autoFixed = false;
+  rec.prevNtin = '';
+}
+
+// В кабинете ещё старый штрихкод (до «Исправить»): товар ждёт новый NTIN, а не «Готово».
+function staleBarcode(rec, barcode) {
+  return Boolean(rec.prevNtin) && rec.prevNtin !== rec.ntin && String(barcode || '') === rec.prevNtin;
 }
 
 // ISBN/GTIN: официальный API, а если он недоступен — публичный поиск по коду. → карточки | null (не удалось)
@@ -203,7 +222,7 @@ async function nameSearch(rec, query, product, ctx, settings, action = 'Поис
     ctx.log({ sku: rec.sku, action, target: 'nkt', request: `search "${short(query, 120)}"`, response: errText(error), ok: false });
     throw error;
   }
-  return match.decide(product, res.items, { autoName: settings.autoName !== false });
+  return match.decide(product, res.items, { autoName: settings.autoName !== false, threshold: settings.autoThreshold });
 }
 
 // ИИ выбирает среди кандидатов НКТ. Уверен (и схожесть/автор в порядке) → «Найдено» с источником «ИИ»;
@@ -232,6 +251,7 @@ async function aiDecide(rec, candidates, ctx, settings) {
   const safe = c && c.ntin && answer.confidence >= aiMatch.CONFIDENT && Number(c.score) >= AI_MIN_SCORE && (c.authorOk || !rec.author);
   if (safe && settings.autoName !== false) {
     setFound(rec, c, 'ai', ctx, `ИИ: ${answer.reason || 'та же книга'} (уверенность ${Math.round(answer.confidence * 100)}%)`);
+    rememberAuto(rec, c, list);
     return true;
   }
   ctx.touch(rec);
@@ -267,7 +287,7 @@ async function searchOne(rec, ctx, { settings, generated, budgetMs = 45_000 } = 
     Object.assign(rec, await products.enrich(rec, { generated, budgetMs: Math.min(32_000, budgetMs - 10_000) }));
     ctx.touch(rec);
   }
-  const product = { name: rec.name, title: rec.title, author: rec.author };
+  const product = { name: rec.name, title: rec.title, author: rec.author, publisher: rec.publisher, language: rec.language };
   const gtin = codes.validEan13(rec.isbn) ? rec.isbn : '';
   if (gtin) {
     const cards = await cardsByGtin(gtin, ctx, rec);
@@ -308,7 +328,8 @@ async function searchOne(rec, ctx, { settings, generated, budgetMs = 45_000 } = 
   rec.searchedAt = Date.now();
   rec.searchMs = Date.now() - started;
   if (verdict.decision === 'auto') {
-    setFound(rec, verdict.pick, 'name', ctx, `Совпадение по названию ${Math.round(verdict.pick.score * 100)}%`);
+    setFound(rec, verdict.pick, 'name', ctx, `Автопривязка: ${verdict.reason}`);
+    rememberAuto(rec, verdict.pick, verdict.scored);
     return rec;
   }
   if (verdict.decision === 'choice') {
@@ -524,8 +545,10 @@ async function handleDuplicates(rec, ctx) {
     return;
   }
   rec.duplicates = list.slice(0, 10);
-  const nameNorm = match.normalize(rec.nktFields && rec.nktFields.name_ru || rec.name);
-  const sure = list.find((d) => d.similarity >= 95 && d.ntin && ((rec.isbn && d.gtin === rec.isbn) || match.similarity(d.name, nameNorm) >= match.AUTO_SCORE));
+  // Лучший дубль (наибольшая similarity) выше порога автопривязки (по умолчанию 80) → USE_EXISTING с его NTIN.
+  const limit = Math.round(match.threshold((await store.settings().catch(() => ({}))).autoThreshold) * 100);
+  const best = list.filter((d) => d.ntin && codes.validNtin(d.ntin)).sort((a, b) => b.similarity - a.similarity)[0];
+  const sure = best && best.similarity > limit ? best : null;
   if (sure) {
     if (ctx.dry) {
       rec.status = 'nkt_duplicates';
@@ -536,7 +559,7 @@ async function handleDuplicates(rec, ctx) {
     try {
       await nkt.duplicateDecision(rec.nktRequestId, 'USE_EXISTING', sure.ntin);
       rec.status = 'nkt_moderation';
-      rec.note = `НКТ нашёл дубль ${sure.ntin} (${sure.similarity}%) — выбран существующий`;
+      rec.note = `НКТ нашёл дубль ${sure.ntin} (${sure.similarity}% > ${limit}%) — выбран существующий`;
       ctx.log({ sku: rec.sku, action: 'Дубль: использовать существующий', target: 'nkt', request: JSON.stringify({ decision: 'USE_EXISTING', ntin: sure.ntin }), response: 'OK', ok: true });
     } catch (error) {
       rec.status = 'nkt_duplicates';
@@ -642,7 +665,7 @@ function confirmFromCabinet(list, records, ctx) {
   for (const r of Object.values(records)) {
     if (!waitingCabinet(r)) {
       const q = bySku.get(r.sku);
-      if (q && q.barcode && ALREADY_DONE_FROM.has(r.status) && !r.nktRequestId) {
+      if (q && q.barcode && ALREADY_DONE_FROM.has(r.status) && !r.nktRequestId && !staleBarcode(r, q.barcode)) {
         r.status = 'done';
         r.doneAt = r.doneAt || Date.now();
         r.lastError = '';
@@ -653,7 +676,7 @@ function confirmFromCabinet(list, records, ctx) {
       continue;
     }
     const p = bySku.get(r.sku);
-    if (p && p.barcode) {
+    if (p && p.barcode && !staleBarcode(r, p.barcode)) {
       r.status = 'done';
       r.doneAt = Date.now();
       r.lastError = '';
@@ -774,9 +797,10 @@ async function processBatch(skus, ctx, { records, list, settings, budgetMs = RUN
   let schemaPromise = null;
   const schema = () => (schemaPromise = schemaPromise || loadSchema(ctx));
   let next = 0;
+  const reserve = kaspiVia() === 'worker' ? KASPI_RESERVE_MS : 0;
   const worker = async () => {
     while (next < skus.length) {
-      if (ctx.left(budgetMs) < 50_000) return;
+      if (ctx.left(budgetMs) < 50_000 + reserve) return;
       const sku = skus[next++];
       const p = bySku.get(sku) || { sku };
       const rec = records[sku] ? { ...records[sku] } : newRecord(p);
@@ -797,8 +821,13 @@ async function processBatch(skus, ctx, { records, list, settings, budgetMs = RUN
   await Promise.all(Array.from({ length: Math.max(1, Math.min(concurrency, skus.length)) }, worker));
   // Через кабинет (воркер) найденные уходят одним файлом в cron (раз в 30 мин), а не после каждой пачки:
   // загрузка файла занимает до минуты. Через API — сразу.
+  // Найденные (в т.ч. автопривязка выше порога) — сразу в Kaspi; через кабинет — одним файлом на пачку.
+  // Кнопка «Отправить в Kaspi» сейчас грузит файл — эти уйдут с cron.
   const toKaspi = done.map((s) => records[s]).filter((r) => r && kaspiDue(r));
-  if (toKaspi.length && kaspiVia() !== 'worker') await sendKaspi(toKaspi, ctx);
+  if (toKaspi.length) {
+    if (kaspiVia() !== 'worker') await sendKaspi(toKaspi, ctx);
+    else if (ctx.left(budgetMs) > 40_000) await tryLock('kaspi', () => sendKaspi(toKaspi, ctx), 200_000);
+  }
   return done;
 }
 
@@ -878,7 +907,7 @@ async function cron() {
 function kaspiAllQueue(list, records) {
   const has = new Map(list.map((p) => [p.sku, p.barcode]));
   return Object.values(records).filter((r) => (r.status === 'found' || r.status === 'kaspi_error' || (r.status === 'kaspi_pending' && !waitingCabinet(r)))
-    && codes.kaspiBarcodeOk(r.ntin) && !has.get(r.sku));
+    && codes.kaspiBarcodeOk(r.ntin) && (!has.get(r.sku) || staleBarcode(r, has.get(r.sku))));
 }
 
 // «Отправить все найденные в Kaspi» — одним заходом (через кабинет: одним Excel-файлом).
@@ -953,8 +982,19 @@ async function action(op, b = {}) {
       return withRecord(sku, async (rec, ctx) => {
         const ntin = String(b.ntin || '').trim();
         if (!codes.validNtin(ntin)) throw bad('NTIN — 13 цифр с правильной контрольной цифрой');
-        const cand = (rec.candidates || []).find((c) => c.ntin === ntin);
+        const cand = [...(rec.candidates || []), ...(rec.autoCandidates || [])].find((c) => c.ntin === ntin);
+        // «Исправить» автопривязку: старый NTIN мог уже уйти в Kaspi — новый грузим поверх.
+        const wasAuto = rec.matchSource === 'name' || rec.matchSource === 'ai' || rec.autoFixed;
+        const prev = rec.ntin && rec.ntin !== ntin ? rec.ntin : rec.prevNtin || '';
+        const keep = { autoCandidates: rec.autoCandidates, matchScore: rec.matchScore, autoName: rec.ntinName };
         setFound(rec, { ntin, url: cand ? cand.url : '', nameRu: cand ? cand.name : '' }, 'manual', ctx, op === 'manual' ? 'NTIN введён вручную' : 'Кандидат выбран вручную');
+        if (wasAuto) {
+          Object.assign(rec, { autoCandidates: keep.autoCandidates, matchScore: cand && cand.score != null ? cand.score : null, autoFixed: true, prevNtin: prev });
+          rec.note = `Исправлено вручную${prev ? ` (было ${prev}${keep.autoName ? ` — ${short(keep.autoName, 60)}` : ''})` : ''}`;
+          ctx.log({ sku: rec.sku, action: 'Исправлена автопривязка', target: 'nkt', request: JSON.stringify({ from: prev, to: ntin }), response: 'OK', ok: true });
+        }
+        rec.kaspiTries = 0;
+        rec.kaspiRetryAt = 0;
         await sendKaspi([rec], ctx);
       });
     case 'create':
@@ -1044,7 +1084,7 @@ function cleanOverrides(o) {
 
 const COMPACT_KEYS = ['sku', 'status', 'ntin', 'ntinUrl', 'ntinName', 'matchSource', 'candidates', 'isbn', 'isbnRaw', 'isbnSource', 'author', 'publisher', 'country', 'language', 'isBook', 'title',
   'nktRequestId', 'nktStatus', 'nktStatusText', 'nktComment', 'nktProductUrl', 'revision', 'duplicates', 'photoModeration', 'missing', 'overrides', 'nktFields', 'preview',
-  'kaspiStatus', 'kaspiTries', 'lastError', 'note', 'enrichVia', 'enrichError', 'similar', 'updatedAt', 'doneAt', 'aiPick', 'aiCheckedAt', 'kaspiRetryAt'];
+  'kaspiStatus', 'kaspiTries', 'lastError', 'note', 'enrichVia', 'enrichError', 'similar', 'updatedAt', 'doneAt', 'aiPick', 'aiCheckedAt', 'kaspiRetryAt', 'matchScore', 'autoCandidates', 'autoFixed', 'prevNtin'];
 
 function compact(rec) {
   if (!rec) return null;
@@ -1194,6 +1234,11 @@ async function saveSettings(b) {
   if (typeof b.autoName === 'boolean') patch.autoName = b.autoName;
   if (typeof b.autoAll === 'boolean') patch.autoAll = b.autoAll;
   if (typeof b.ai === 'boolean') patch.ai = b.ai;
+  if (b.autoThreshold != null) {
+    const n = Math.round(Number(b.autoThreshold));
+    if (!Number.isFinite(n) || n < 60 || n > 99) throw bad('Порог автопривязки — от 60 до 99 %');
+    patch.autoThreshold = n;
+  }
   return { ok: true, ...(await store.saveSettings(patch)) };
 }
 
