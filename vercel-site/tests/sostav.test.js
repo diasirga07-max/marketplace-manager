@@ -227,3 +227,121 @@ test('health is public, everything else needs the access code', () => {
   assert.equal(sostav.isPublic({ query: { op: 'find' } }), false);
   assert.equal(sostav.isPublic({ query: { op: 'change' } }), false);
 });
+
+// ---------- заказы с отслеживаемыми артикулами ----------
+
+const watch = require('../lib/sostav/watch');
+const store = require('../lib/sostav/store');
+
+test('sku list: text or array, case-insensitive dedupe, junk dropped; default list has the 13 pens', () => {
+  assert.deepEqual(core.parseSkuList('KITAPENT1, kitapent1;\n 117155763_322446166  bad!sku'), ['KITAPENT1', '117155763_322446166']);
+  assert.deepEqual(core.parseSkuList(['  a1 ', 'A1', '']), ['a1']);
+  assert.equal(core.DEFAULT_WATCH_SKUS.length, 13);
+  assert.ok(core.DEFAULT_WATCH_SKUS.includes('KITAPENT23132157'));
+  assert.ok(core.DEFAULT_WATCH_SKUS.includes('143939533_807949210'));
+});
+
+test('watchedOrders: only orders with listed SKUs, editable first, newest first, onlyWatched flag', () => {
+  const orders = [
+    { code: '100', editable: true, items: [{ sku: 'PEN', quantity: 2 }, { sku: 'BOOK', quantity: 1 }] },
+    { code: '300', editable: false, items: [{ sku: 'pen', quantity: 1 }] },
+    { code: '200', editable: true, items: [{ sku: 'PEN', quantity: 1 }] },
+    { code: '400', editable: true, items: [{ sku: 'BOOK', quantity: 1 }] },
+  ];
+  const out = core.watchedOrders(orders, ['Pen']);
+  assert.deepEqual(out.map((o) => o.code), ['200', '100', '300']);
+  assert.equal(out[1].watchedQty, 2);
+  assert.equal(out[1].onlyWatched, false);
+  assert.equal(out[0].onlyWatched, true);
+  assert.deepEqual(out[1].items.map((i) => i.watched), [true, false]);
+});
+
+test('ordersFromRows groups the site order rows; «Передача» is not editable', () => {
+  const byCode = watch.ordersFromRows([
+    { orderCode: '111-1', sku: 'PEN', name: 'Ручка', quantity: 1, stage: 'Упаковка' },
+    { orderCode: '111', sku: 'BOOK', name: 'Книга', quantity: 2, stage: 'Упаковка' },
+    { orderCode: '222', sku: 'PEN', name: 'Ручка', quantity: 1, stage: 'Передача' },
+  ]);
+  assert.deepEqual([...byCode.keys()], ['111', '222']);
+  assert.equal(byCode.get('111').items.length, 2);
+  assert.equal(byCode.get('111').editable, true);
+  assert.equal(byCode.get('222').editable, false);
+});
+
+async function withWatchStubs(stubs, fn) {
+  const saved = {};
+  for (const [k, v] of Object.entries(stubs.internal || {})) { saved[k] = internal[k]; internal[k] = v; }
+  const savedStore = { getValue: store.getValue, set: store.set };
+  if (stubs.getValue) store.getValue = stubs.getValue;
+  if (stubs.set) store.set = stubs.set;
+  const prevToken = process.env.KASPI_API_TOKEN;
+  process.env.KASPI_API_TOKEN = 'test-token';
+  watch.forget();
+  try {
+    return await fn();
+  } finally {
+    for (const k of Object.keys(saved)) internal[k] = saved[k];
+    store.getValue = savedStore.getValue;
+    store.set = savedStore.set;
+    if (prevToken === undefined) delete process.env.KASPI_API_TOKEN;
+    else process.env.KASPI_API_TOKEN = prevToken;
+    watch.forget();
+  }
+}
+
+test('op=watch merges recent orders with older preorders and skips handed-over ones', async () => {
+  const listCalls = [];
+  await withWatchStubs({
+    getValue: async () => ({ skus: ['PEN-1'] }),
+    internal: {
+      getOrders: async () => ({ rows: [
+        { orderCode: '500', sku: 'PEN-1', name: 'Ручка шариковая Obama Run', quantity: 1, stage: 'Предзаказ' },
+        { orderCode: '500', sku: 'BOOK', name: 'Книга', quantity: 1, stage: 'Предзаказ' },
+        { orderCode: '501', sku: 'BOOK', name: 'Книга', quantity: 1, stage: 'Упаковка' },
+      ] }),
+      listOrders: async (token, q) => {
+        listCalls.push(q);
+        if (listCalls.length > 1) return [];
+        return [
+          order('OLD1', { code: '400', preOrder: true }),
+          order('OLD2', { code: '401', preOrder: true }, { courierTransmissionDate: Date.now() }),
+          order('OLD3', { code: '500' }),
+        ];
+      },
+      loadCatalog: async () => ({ bySku: new Map() }),
+      orderEntries: async (id) => ({ data: [{ id: `${id}-e`, attributes: { quantity: 3 } }] }),
+      enrichEntry: async (entry) => ({ sku: 'pen-1', name: 'Ручка', quantity: 3, basePrice: 10, totalPrice: 30, photo: '' }),
+    },
+  }, async () => {
+    const res = fakeRes();
+    await sostav.handler({ method: 'GET', query: { op: 'watch', force: '1' }, headers: {} }, res);
+    assert.equal(res.statusCode, 200, res.body);
+    const j = res.json();
+    assert.deepEqual(j.skus, ['PEN-1']);
+    assert.deepEqual(j.orders.map((o) => o.code), ['500', '400']);
+    assert.equal(j.totals.units, 4);
+    assert.equal(j.orders[0].onlyWatched, false);
+    assert.equal(j.orders[1].onlyWatched, true);
+    assert.equal(listCalls.length, 2);
+    assert.ok(listCalls.every((q) => q.state === 'KASPI_DELIVERY' && q.status === 'ACCEPTED_BY_MERCHANT'));
+  });
+});
+
+test('watch list falls back to the default pens and can be saved', async () => {
+  let saved = null;
+  await withWatchStubs({
+    getValue: async () => null,
+    set: async (key, value) => { saved = { key, value }; return { persisted: true }; },
+  }, async () => {
+    assert.deepEqual((await watch.getSkus()).skus, core.DEFAULT_WATCH_SKUS);
+    const bad = fakeRes();
+    await sostav.handler({ method: 'POST', query: { op: 'watch-skus' }, headers: {}, body: { skus: '  ' } }, bad);
+    assert.equal(bad.statusCode, 400);
+    const res = fakeRes();
+    await sostav.handler({ method: 'POST', query: { op: 'watch-skus' }, headers: {}, body: { skus: 'A1\nB2, a1' } }, res);
+    assert.equal(res.statusCode, 200, res.body);
+    assert.deepEqual(res.json().skus, ['A1', 'B2']);
+    assert.equal(saved.key, 'watch');
+    assert.deepEqual(saved.value.skus, ['A1', 'B2']);
+  });
+});

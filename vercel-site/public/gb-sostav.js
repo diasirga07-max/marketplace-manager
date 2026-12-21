@@ -10,13 +10,17 @@ const API='/api/data';
 const KASPI_ORDER='https://kaspi.kz/mc/#/orders/';
 const RECENT_KEY='gbSostavRecent';
 const REASONS={BUYER_CANCELLATION_BY_MERCHANT:'Отказ покупателя',MERCHANT_OUT_OF_STOCK:'Нет в наличии',BUYER_NOT_REACHABLE:'Не удалось связаться с покупателем'};
-const S={open:false,overflow:'',code:'',loading:false,error:'',order:null,items:[],warnings:[],draft:new Map(),reason:'',notes:'',consent:false,saving:false,log:[],seq:0,recheck:null};
+const S={open:false,overflow:'',code:'',loading:false,error:'',order:null,items:[],warnings:[],draft:new Map(),reason:'',notes:'',consent:false,saving:false,log:[],seq:0,recheck:null,
+  watch:{loading:false,error:'',data:null,at:0,saving:false,edit:false,text:''}};
+const WATCH_STALE_MS=60000;
 
 const $=(s,r=document)=>r.querySelector(s);
 const esc=v=>String(v==null?'':v).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const nf=new Intl.NumberFormat('ru-RU',{maximumFractionDigits:0});
 const money=v=>nf.format(Math.round(Number(v)||0))+' ₸';
 function toast(msg,kind='info',title){if(window.GBToast)return window.GBToast(msg,kind,title)}
+const plural=(n,a,b,c)=>{const x=Math.abs(n)%100,y=x%10;if(x>10&&x<20)return c;if(y>1&&y<5)return b;if(y===1)return a;return c};
+const shortName=n=>String(n||'Товар').replace(/^Ручка шариковая\s+/i,'Ручка ').slice(0,70);
 const cleanCode=v=>String(v||'').trim().replace(/^[#№\s]+/,'').replace(/[\s'"`,;]+/g,'').replace(/-\d+$/,'');
 function recent(){try{const a=JSON.parse(localStorage.getItem(RECENT_KEY)||'[]');return Array.isArray(a)?a.filter(x=>/^\d{4,20}$/.test(x)).slice(0,6):[]}catch{return []}}
 function remember(code){try{localStorage.setItem(RECENT_KEY,JSON.stringify([code,...recent().filter(x=>x!==code)].slice(0,6)))}catch{}}
@@ -75,6 +79,15 @@ function addStyle(){
 .gso-empty{color:var(--muted);text-align:center;padding:26px 10px;font-weight:600}
 .gso-spin{display:inline-block;width:14px;height:14px;border:2px solid currentColor;border-right-color:transparent;border-radius:50%;animation:gsoSpin .8s linear infinite;vertical-align:-2px;margin-right:6px}
 @keyframes gsoSpin{to{transform:rotate(360deg)}}
+.gso-wlist{display:grid;gap:8px;margin-top:12px}
+.gso-worder{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:6px 12px;align-items:center;width:100%;text-align:left;border:1px solid var(--line);background:var(--card);color:var(--ink);border-radius:14px;padding:10px 12px;font-family:inherit;cursor:pointer}
+.gso-worder:hover{border-color:var(--accent)}.gso-worder.locked{opacity:.6}
+.gso-worder .top{display:flex;flex-wrap:wrap;gap:6px 8px;align-items:center;font-size:15px;font-weight:800}
+.gso-worder .its{display:flex;flex-wrap:wrap;gap:6px;margin-top:6px}
+.gso-pill{display:inline-flex;gap:6px;align-items:center;background:var(--orange-bg);color:var(--orange);border-radius:999px;padding:3px 10px;font-size:12px;font-weight:700}
+.gso-worder .more{font-size:12px;color:var(--muted);margin-top:5px}
+.gso-worder .go{font-size:22px;color:var(--muted);font-weight:700}
+.gso-skus textarea{width:100%;min-height:150px;border:1px solid var(--line);background:var(--card);color:var(--ink);border-radius:10px;padding:9px 11px;font:600 13px/1.5 ui-monospace,Menlo,monospace}
 @media(max-width:700px){.gso-head{padding:10px 12px}.gso-title{font-size:20px}.gso-body{padding:12px 12px 50px}
   .gso-item{grid-template-columns:52px minmax(0,1fr)}.gso-ph{width:52px;height:52px}.gso-ctl{grid-column:1/-1;justify-content:space-between}}
 `;
@@ -102,7 +115,7 @@ function build(){
   const main=$('#gsoMain',root);
   main.addEventListener('click',onClick);
   main.addEventListener('change',onChange);
-  main.addEventListener('input',e=>{if(e.target.id==='gsoNotes')S.notes=e.target.value});
+  main.addEventListener('input',e=>{if(e.target.id==='gsoNotes')S.notes=e.target.value;else if(e.target.id==='gsoSkus')S.watch.text=e.target.value});
   return root;
 }
 
@@ -145,6 +158,28 @@ async function reload(){
   applyOrder(j);render();
 }
 
+// ---------- заказы с отслеживаемыми товарами ----------
+async function loadWatch(force){
+  const w=S.watch;if(w.loading)return;
+  w.loading=true;w.error='';render();
+  const j=await api('watch',{query:force?{force:'1'}:{},timeout:150000});
+  w.loading=false;
+  if(!j.ok)w.error=j.error||'Не удалось получить заказы';else{w.data=j;w.at=Date.now()}
+  render();
+}
+function watchIfStale(){if(!S.watch.data||Date.now()-S.watch.at>WATCH_STALE_MS)loadWatch(false)}
+async function saveSkus(){
+  const w=S.watch;if(w.saving)return;
+  w.saving=true;render();
+  const j=await api('watch-skus',{method:'POST',body:{skus:w.text}});
+  w.saving=false;
+  if(!j.ok){toast(j.error||'Не удалось сохранить список','err','Состав заказа');render();return}
+  w.edit=false;
+  toast(j.persisted?`Список сохранён: ${j.skus.length} арт.`:`Список сохранён временно${j.note?': '+j.note:''}`,j.persisted?'ok':'warn','Состав заказа');
+  loadWatch(true);
+}
+function back(){clearTimeout(S.recheck);S.seq++;S.code='';S.order=null;S.items=[];S.error='';S.loading=false;S.draft.clear();setUrl('');const i=$('#gsoCode',root);if(i)i.value='';render();watchIfStale()}
+
 // ---------- draft ----------
 const itemOf=id=>S.items.find(x=>x.entryId===id);
 const remainOf=it=>S.draft.has(it.entryId)?S.draft.get(it.entryId):it.quantity;
@@ -169,6 +204,12 @@ function onClick(e){
   else if(b.dataset.act==='reset'){S.draft.clear();render()}
   else if(b.dataset.act==='save')save();
   else if(b.dataset.act==='reload')reload();
+  else if(b.dataset.act==='open'){$('#gsoCode',root).value=b.dataset.code;find(b.dataset.code,{keepLog:true});root.scrollTop=0}
+  else if(b.dataset.act==='back')back();
+  else if(b.dataset.act==='wreload')loadWatch(true);
+  else if(b.dataset.act==='wedit'){const d=S.watch.data;S.watch.edit=true;S.watch.text=((d&&d.skus)||[]).join('\n');render();setTimeout(()=>{const t=$('#gsoSkus',root);if(t)t.focus()},30)}
+  else if(b.dataset.act==='wcancel'){S.watch.edit=false;render()}
+  else if(b.dataset.act==='wsave')saveSkus();
 }
 function onChange(e){
   const t=e.target;
@@ -195,7 +236,7 @@ async function save(){
     S.draft.delete(it.entryId);render();
   }
   S.saving=false;
-  if(done){S.consent=false;toast(`Kaspi принял ${done} ${done===1?'изменение':'изменения'}`,'ok','Состав заказа')}
+  if(done){S.consent=false;S.watch.at=0;toast(`Kaspi принял ${done} ${done===1?'изменение':'изменения'}`,'ok','Состав заказа')}
   if(failed)toast(failed,'err','Состав заказа');
   render();
   // Kaspi отвечает «в обработке»: перечитываем заказ, чтобы увидеть итоговый состав.
@@ -209,8 +250,8 @@ function render(){
   $('#gsoRecent',root).innerHTML=rec.length?'Недавние: '+rec.map(c=>`<button class="gso-chip" type="button" data-code="${esc(c)}">${esc(c)}</button>`).join(''):'Номер можно отсканировать сканером или вставить из кабинета Kaspi';
   const main=$('#gsoMain',root);
   if(S.loading&&!S.order){main.innerHTML=`<div class="gso-card gso-empty"><span class="gso-spin"></span>Ищу заказ ${esc(S.code)} в Kaspi…</div>`;return}
-  if(S.error){main.innerHTML=`<div class="gso-card"><div class="gso-banner bad" style="margin:0">${esc(S.error)}</div></div>`;return}
-  if(!S.order){main.innerHTML=`<div class="gso-card gso-empty">Введите номер заказа — покажу товары, и можно будет убрать лишнее или уменьшить количество.</div>`;return}
+  if(S.error){main.innerHTML=`<div class="gso-card"><div class="gso-banner bad" style="margin:0">${esc(S.error)}</div></div>`+watchHtml();return}
+  if(!S.order){main.innerHTML=watchHtml();return}
   const o=S.order,editable=o.editable&&!S.saving;
   const tagKind=o.editable?'ok':'bad';
   const items=S.items.map(it=>{
@@ -238,12 +279,38 @@ function render(){
     </div></div>`:'';
   const log=S.log.length?`<div class="gso-card"><div class="gso-ohead"><h2>Сделано</h2></div><ul class="gso-log">${S.log.map(x=>`<li>${esc(x)}</li>`).join('')}</ul></div>`:'';
   main.innerHTML=`<div class="gso-card">
-    <div class="gso-ohead"><h2>Заказ ${esc(o.code)}</h2><span class="gso-tag ${tagKind}">${esc(o.statusLabel)}</span>${o.preorder?'<span class="gso-tag warn">Предзаказ</span>':''}
+    <div class="gso-ohead"><button class="gso-btn" type="button" data-act="back" ${S.saving?'disabled':''}>← Все заказы</button><h2>Заказ ${esc(o.code)}</h2><span class="gso-tag ${tagKind}">${esc(o.statusLabel)}</span>${o.preorder?'<span class="gso-tag warn">Предзаказ</span>':''}
       <button class="gso-btn" type="button" data-act="reload" style="margin-left:auto" ${S.loading||S.saving?'disabled':''}>${S.loading?'<span class="gso-spin"></span>':'↻ '}Обновить</button></div>
     <div class="gso-meta"><span>${money(o.totalPrice)}</span>${o.deliveryMode?`<span>${esc(o.deliveryMode)}</span>`:''}${o.city?`<span>${esc(o.city)}</span>`:''}<a href="${KASPI_ORDER+encodeURIComponent(o.code)}" target="_blank" rel="noopener">Открыть в кабинете Kaspi ↗</a></div>
     ${o.editable?'':`<div class="gso-banner bad">${esc(o.why||'Состав этого заказа менять нельзя')}</div>`}
     ${S.warnings.map(w=>`<div class="gso-banner warn">${esc(w)}</div>`).join('')}
     <div class="gso-items">${items||'<div class="gso-empty">Kaspi не вернул товары этого заказа</div>'}</div></div>${summary}${log}`;
+}
+
+function watchRow(o){
+  const watched=o.items.filter(i=>i.watched);
+  const otherQty=o.items.filter(i=>!i.watched).reduce((s,i)=>s+(Number(i.quantity)||0),0);
+  const more=o.onlyWatched?'В заказе только эти товары — отказаться можно только отменой всего заказа в кабинете Kaspi':`Ещё ${otherQty} шт. других товаров`;
+  return `<button type="button" class="gso-worder${o.editable?'':' locked'}" data-act="open" data-code="${esc(o.code)}"><div>
+    <div class="top">№ ${esc(o.code)} <span class="gso-tag ${o.editable?'ok':'bad'}">${esc(o.stage)}</span>${o.editable?'':'<span class="gso-tag bad">нельзя менять</span>'}</div>
+    <div class="its">${watched.map(i=>`<span class="gso-pill">${esc(shortName(i.name))} × ${Number(i.quantity)||0}</span>`).join('')}</div>
+    <div class="more">${esc(more)}</div></div><span class="go">›</span></button>`;
+}
+function watchHtml(){
+  const w=S.watch,d=w.data,t=d&&d.totals;
+  let html=`<div class="gso-card"><div class="gso-ohead"><h2>Заказы с отслеживаемыми товарами</h2>${t?`<span class="gso-tag">${t.orders} ${plural(t.orders,'заказ','заказа','заказов')}</span>`:''}
+    <span style="margin-left:auto;display:flex;gap:6px;flex-wrap:wrap"><button class="gso-btn" type="button" data-act="wedit" ${w.edit||!d?'disabled':''}>Артикулы${d?` (${(d.skus||[]).length})`:''}</button>
+    <button class="gso-btn" type="button" data-act="wreload" ${w.loading?'disabled':''}>${w.loading?'<span class="gso-spin"></span>':'↻ '}Обновить</button></span></div>
+    <div class="gso-meta">${t?`${t.units} шт. в ${t.orders} ${plural(t.orders,'заказе','заказах','заказах')}, менять можно в ${t.editable}. `:''}Нажмите на заказ — откроется его состав.</div>`;
+  if(w.edit)html+=`<div class="gso-skus" style="margin-top:12px"><div class="gso-small" style="margin-bottom:6px">Артикулы — по одному в строке или через запятую. Список общий для всех ваших устройств.</div>
+    <textarea id="gsoSkus" spellcheck="false" ${w.saving?'disabled':''}>${esc(w.text)}</textarea>
+    <div class="gso-actions" style="margin-top:8px"><button class="gso-btn" type="button" data-act="wcancel" ${w.saving?'disabled':''}>Отмена</button>
+    <button class="gso-btn blue" type="button" data-act="wsave" ${w.saving?'disabled':''}>${w.saving?'<span class="gso-spin"></span>Сохраняю…':'Сохранить список'}</button></div></div>`;
+  if(w.error)html+=`<div class="gso-banner bad">${esc(w.error)}</div>`;
+  if(d&&Array.isArray(d.warnings))html+=d.warnings.map(x=>`<div class="gso-banner warn">${esc(x)}</div>`).join('');
+  if(!d&&w.loading)html+=`<div class="gso-empty"><span class="gso-spin"></span>Ищу заказы с этими товарами… первый раз это может занять до минуты</div>`;
+  else if(d)html+=d.orders.length?`<div class="gso-wlist">${d.orders.map(watchRow).join('')}</div>`:'<div class="gso-empty">Сейчас нет активных заказов с этими артикулами</div>';
+  return html+'</div>';
 }
 
 // ---------- open / close / nav ----------
@@ -252,7 +319,7 @@ function open(code){
   build();if(!S.open)S.overflow=document.body.style.overflow;S.open=true;root.style.display='flex';document.body.style.overflow='hidden';
   const c=cleanCode(code);
   if(/^\d{4,20}$/.test(c)){$('#gsoCode',root).value=c;find(c)}
-  else{setUrl(S.code||'');render();setTimeout(()=>{const i=$('#gsoCode',root);if(i&&!S.order)i.focus()},50)}
+  else{setUrl(S.code||'');render();if(!S.order)watchIfStale();setTimeout(()=>{const i=$('#gsoCode',root);if(i&&!S.order)i.focus()},50)}
 }
 function close(){S.open=false;clearTimeout(S.recheck);if(root)root.style.display='none';document.body.style.overflow=S.overflow||'';setUrl(false)}
 
