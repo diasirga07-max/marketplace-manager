@@ -11,6 +11,7 @@ const kaspiLogin = require('../lib/kaspi-login/handler');
 const kaspiRobot = require('../lib/kaspi-robot/handler');
 const priemka = require('../lib/priemka/handler');
 const ntin = require('../lib/ntin/handler');
+const sostav = require('../lib/sostav/handler');
 const { protect } = require('../lib/access-guard');
 
 // /api/analytics is rewritten here (vercel.json) as module=analytics:
@@ -64,7 +65,13 @@ function isNtin(req) {
   return Boolean(req.query && req.query.module === 'ntin');
 }
 
+// module=sostav — раздел «✂️ Состав заказа» (убрать товар или уменьшить количество в заказе Kaspi).
+function isSostav(req) {
+  return Boolean(req.query && req.query.module === 'sostav');
+}
+
 module.exports = protect((req, res) => {
+  if (isSostav(req)) return sostav.handler(req, res);
   if (isNtin(req)) return ntin.handler(req, res);
   if (isPriemka(req)) return priemka.handler(req, res);
   if (isKaspiRobot(req)) return kaspiRobot.handler(req, res);
@@ -77,6 +84,7 @@ module.exports = protect((req, res) => {
   return isAnalytics(req) ? analytics.handler(req, res) : handler(req, res);
 }, {
   isPublic: (req) => {
+    if (isSostav(req)) return sostav.isPublic(req);
     if (isNtin(req)) return ntin.isPublic(req);
     if (isPriemka(req)) return priemka.isPublic(req);
     if (isKaspiRobot(req)) return kaspiRobot.isPublic(req);
