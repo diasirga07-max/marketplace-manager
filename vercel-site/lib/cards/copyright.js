@@ -58,10 +58,48 @@ function limitWords(text, max = MAX_WORDS) {
   return cut.trim();
 }
 
+// ---------- bilingual description: Kazakh first, then Russian ----------
+
+// Letters that exist in Kazakh Cyrillic but never in Russian.
+const KK_LETTERS = /[әғқңөұүһіӘҒҚҢӨҰҮҺІ]/g;
+
+// A paragraph is Kazakh when Kazakh-only letters make at least 2% of its Cyrillic letters
+// (a Kazakh name inside a Russian paragraph does not count).
+function isKazakh(text) {
+  const s = String(text || '');
+  const kk = (s.match(KK_LETTERS) || []).length;
+  const cyr = (s.match(/[а-яёәғқңөұүһі]/gi) || []).length;
+  return kk >= 2 && kk / Math.max(1, cyr) >= 0.02;
+}
+
+// { kk, ru }: Kazakh paragraphs and the rest (Russian), each joined by an empty line.
+function splitLangs(text) {
+  const paras = String(text || '').split(/\n\s*\n/).map((p) => p.trim()).filter(Boolean);
+  return {
+    kk: paras.filter(isKazakh).join('\n\n'),
+    ru: paras.filter((p) => !isKazakh(p)).join('\n\n'),
+  };
+}
+
+function joinLangs(kk, ru) {
+  return [String(kk || '').trim(), String(ru || '').trim()].filter(Boolean).join('\n\n');
+}
+
+// Word limit for a description that has both languages: each half gets its share, so the
+// Russian part is not cut off entirely. A one-language text is cut as before.
+function limitBody(text, max) {
+  if (countWords(text) <= max) return String(text || '').trim();
+  const { kk, ru } = splitLangs(text);
+  if (!kk || !ru) return limitWords(text, max);
+  const half = Math.floor(max / 2);
+  const kkMax = Math.min(countWords(kk), Math.max(half, max - countWords(ru)));
+  return joinLangs(limitWords(kk, kkMax), limitWords(ru, max - kkMax));
+}
+
 function applyBlock(description, settings) {
   const text = String((settings && settings.copyrightText) || DEFAULT_TEXT).trim();
   const known = [text, DEFAULT_TEXT, ...((settings && settings.previousTexts) || [])];
-  const body = limitWords(stripBlock(description, known), Math.max(20, MAX_WORDS - countWords(text)));
+  const body = limitBody(stripBlock(description, known), Math.max(20, MAX_WORDS - countWords(text)));
   return body ? `${body}\n\n${text}` : text;
 }
 
@@ -77,4 +115,4 @@ function productPhotos(images, settings) {
 }
 
 module.exports = {
-  MAX_WORDS, countWords, limitWords, DEFAULT_IMAGE_PATH, DEFAULT_TEXT, MAX_PHOTOS, applyBlock, productPhotos, sheetUrl, stripBlock };
+  MAX_WORDS, countWords, limitWords, limitBody, isKazakh, splitLangs, joinLangs, DEFAULT_IMAGE_PATH, DEFAULT_TEXT, MAX_PHOTOS, applyBlock, productPhotos, sheetUrl, stripBlock };

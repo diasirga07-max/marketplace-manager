@@ -4,6 +4,8 @@
 // Flash-Lite model. Every helper has a deterministic fallback (WB transfer, keywords), so the
 // section keeps working without AI; errors are reported as one short line «AI недоступен…».
 
+const cr = require('./copyright');
+
 const GEMINI = 'https://generativelanguage.googleapis.com/v1beta/models';
 // First available wins; GEMINI_MODEL overrides. A model that answers 404 is skipped and remembered.
 const MODELS = [String(process.env.GEMINI_MODEL || '').trim(), 'gemini-3.5-flash-lite', 'gemini-3.1-flash-lite', 'gemini-2.5-flash-lite'].filter(Boolean);
@@ -315,19 +317,35 @@ async function rewriteTitle(req, { title, brand, wb }) {
   }
 }
 
+// Kaspi description in two languages: first the Kazakh translation, then the Russian text
+// (each ≈ 80–100 words, so both fit the 250-word limit together with the copyright block).
 async function rewriteDescription(req, { title, description, wb }) {
+  let raw;
   try {
     const out = await chat(req,
-      'Ты пишешь уникальные описания товаров для Kaspi.kz. Перепиши описание своими словами по-русски: 120–200 слов (строго не больше 220 слов), 2–4 абзаца, без упоминаний Wildberries/WB, '
-      + 'без цен в рублях, без ссылок, без эмодзи, без выдуманных фактов. Ответь только текстом описания.',
+      'Ты пишешь уникальные описания товаров для Kaspi.kz на двух языках. '
+      + 'Сначала напиши описание своими словами по-русски: 80–100 слов (строго не больше 105 слов), 1–3 абзаца, без упоминаний Wildberries/WB, '
+      + 'без цен в рублях, без ссылок, без эмодзи, без выдуманных фактов. '
+      + 'Затем переведи это русское описание на казахский язык (кириллица, грамотный литературный казахский, с буквами ә, ғ, қ, ң, ө, ұ, ү, һ, і), '
+      + 'по смыслу полностью, с тем же числом абзацев. Название книги, автора и бренд не переводи. '
+      + 'Ответь только JSON {"kk":"<описание на казахском>","ru":"<описание на русском>"}; абзацы внутри текста разделяй \\n\\n.',
       `Название: ${title}\nИсходное описание:\n${String(description || '').slice(0, 4000)}\n\nХарактеристики:\n${optionsText(wb && wb.options).slice(0, 1500)}`,
-      { maxTokens: 1500 });
-    return cleanDescription(out);
+      { maxTokens: 4000, timeout: 40000, json: true });
+    raw = extractJson(out);
   } catch (error) {
     const err = new Error(error.message.startsWith('AI') ? error.message : `AI недоступен: ${error.message}`);
     err.code = 'ai_unavailable';
     throw err;
   }
+  const kk = cleanDescription(raw && raw.kk);
+  const ru = cleanDescription(raw && raw.ru);
+  if (!ru) return '';
+  if (!kk || !cr.isKazakh(kk)) {
+    const err = new Error('ИИ не вернул перевод на казахский — попробуйте ещё раз');
+    err.code = 'ai_unavailable';
+    throw err;
+  }
+  return cr.joinLangs(kk, ru);
 }
 
 // Russian names for Kaspi attribute codes / values that came without a Russian title.
