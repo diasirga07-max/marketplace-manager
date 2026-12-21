@@ -89,7 +89,7 @@ html.gbx[data-gb-theme="dark"]{
 
 /* Module palettes are driven by the design tokens, so their own var()-based
    rules follow the theme automatically. */
-html.gbx #gbDyn,html.gbx #gbFlip,html.gbx #gbReviews,html.gbx #gbPriemka{--bg:var(--gb-bg);--card:var(--gb-surface);--line:var(--gb-line);--ink:var(--gb-text);--muted:var(--gb-text-2);--soft:var(--gb-fill);--accent:var(--gb-accent)}
+html.gbx #gbDyn,html.gbx #gbFlip,html.gbx #gbReviews,html.gbx #gbPriemka,html.gbx #gbSostav{--bg:var(--gb-bg);--card:var(--gb-surface);--line:var(--gb-line);--ink:var(--gb-text);--muted:var(--gb-text-2);--soft:var(--gb-fill);--accent:var(--gb-accent)}
 html.gbx #gbConsumables{--gc-line:var(--gb-line);--gc-ink:var(--gb-text);--gc-mute:var(--gb-text-2);--gc-good:var(--gb-green-text);--gc-good-bg:var(--gb-green-soft);--gc-warn:var(--gb-orange-text);--gc-warn-bg:var(--gb-orange-soft);--gc-bad:var(--gb-red-text);--gc-bad-bg:var(--gb-red-soft);--gc-info:var(--gb-accent-text);--gc-info-bg:var(--gb-accent-soft)}
 html.gbx{--gq-bg:var(--gb-bg);--gq-card:var(--gb-surface);--gq-line:var(--gb-line);--gq-ink:var(--gb-text);--gq-mute:var(--gb-text-2);--gq-good:var(--gb-green-text);--gq-good-bg:var(--gb-green-soft);--gq-norm:var(--gb-orange-text);--gq-norm-bg:var(--gb-orange-soft);--gq-bad:var(--gb-red-text);--gq-bad-bg:var(--gb-red-soft);--gq-info:var(--gb-accent-text);--gq-info-bg:var(--gb-accent-soft)}
 
@@ -188,7 +188,7 @@ html.gbx .warn{color:var(--gb-orange-text)}
 html.gbx .muted{color:var(--gb-text-2)}
 
 /* full-screen module overlays sit to the right of the sidebar */
-html.gbx :is(#gbNewOrders,#gbPre,#gbAccept,#gbWh,#gbChat,#gbConsumables,#gbCalendar,#gbDyn,#gbQualityV2,#gbFlip,#gbReviews,#gbPriceOverlay,#gbDemping,#gbPriemka){
+html.gbx :is(#gbNewOrders,#gbPre,#gbAccept,#gbWh,#gbChat,#gbConsumables,#gbCalendar,#gbDyn,#gbQualityV2,#gbFlip,#gbReviews,#gbPriceOverlay,#gbDemping,#gbPriemka,#gbSostav){
   top:var(--gb-topbar)!important;left:var(--gb-sb)!important;right:0!important;bottom:0!important;
   background:var(--gb-bg)!important;color:var(--gb-text);font-family:var(--gb-font)!important;
   transition:left var(--gb-slow) var(--gb-ease);

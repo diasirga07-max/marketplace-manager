@@ -19,13 +19,32 @@ const match = require('./match');
 const builder = require('./builder');
 const codes = require('./codes');
 const products = require('./products');
+const aiMatch = require('./ai-match');
 const store = require('./store');
 
 const DEADLINE = new Date('2027-01-01T00:00:00+05:00');
 const RUN_BUDGET_MS = 235_000; // функция живёт 300 с; запас на сохранение
-const DEFAULT_LIMIT = 25;
+const DEFAULT_LIMIT = 40;
+// Товары пачки обрабатываются по CONCURRENCY одновременно: основное время — ожидание карточек Kaspi/WB и НКТ;
+// общий лимит НКТ (≤ 2 запросов в секунду) держит очередь в nkt.js.
+const CONCURRENCY = 4;
+// ИИ (Gemini Flash-Lite, как в «Копировании карточек») выбирает среди кандидатов НКТ. Сам привязывает только
+// при уверенности ≥ 0.8, схожести названия ≥ 60% и совпавшем авторе; иначе — подсказка «ИИ советует».
+const AI_MIN_SCORE = 0.6;
+const AI_BATCH = 80;
 const KASPI_RETRY_MS = 3 * 86_400_000;
 const CABINET_MAX_AGE_MS = 12 * 3600_000;
+// После загрузки штрихкодов через кабинет итог видно только в следующем файле артикулов:
+// пока есть ждущие подтверждения, снимок кабинета обновляется раз в час; без подтверждения
+// файл загружается повторно через 6 часов, не больше 3 раз.
+const CABINET_PENDING_AGE_MS = 3600_000;
+const WORKER_RESEND_MS = 6 * 3600_000;
+const WORKER_MAX_TRIES = 3;
+const WORKER_UPLOAD_CHUNK = 500;
+const KASPI_LIMIT_BACKOFF_MS = 60 * 60_000;
+const KASPI_RESERVE_MS = 60_000; // время на загрузку файла в кабинет после пачки поиска
+// Kaspi: HTTP 429 / «Limit exceeded» — ограничение частоты, а не отказ по товарам.
+const limited = (res) => Boolean(res) && (Number(res.status) === 429 || /limit exceeded|too many requests/i.test(`${res.result || ''} ${res.message || ''}`));
 const SAVE_EVERY_MS = 60_000;
 
 const STATUS = Object.freeze({
@@ -50,6 +69,9 @@ const STATUS = Object.freeze({
 
 const IN_NKT_WORK = new Set(['nkt_draft', 'nkt_moderation', 'nkt_revision', 'nkt_duplicates']);
 const TO_KASPI = new Set(['found', 'kaspi_pending']);
+// Эти статусы закрываются сами, если в полном файле кабинета у товара уже есть штрихкод (поставили вручную
+// или раньше). Заявки НКТ в работе не трогаем — их ведёт cron.
+const ALREADY_DONE_FROM = new Set(['no_barcode', 'found', 'need_choice', 'not_in_nkt', 'need_data', 'need_category', 'error', 'kaspi_error', 'sku_error']);
 
 function dryRun(env = process.env) {
   const v = String(env.NTIN_DRY_RUN == null ? '' : env.NTIN_DRY_RUN).trim().toLowerCase();
@@ -96,7 +118,9 @@ async function flush(ctx) {
 }
 
 async function maybeFlush(ctx) {
-  if (Date.now() - ctx.savedAt > SAVE_EVERY_MS) await flush(ctx);
+  if (ctx.flushing || Date.now() - ctx.savedAt <= SAVE_EVERY_MS) return;
+  ctx.flushing = true;
+  try { await flush(ctx); } finally { ctx.flushing = false; }
 }
 
 // ---------- товары ----------
@@ -140,9 +164,28 @@ function setFound(rec, card, source, ctx, note = '') {
   rec.ntinName = card.nameRu || card.name || '';
   rec.matchSource = source;
   rec.candidates = [];
+  rec.aiPick = null;
+  rec.matchScore = null;
+  rec.autoCandidates = null;
   rec.lastError = '';
   rec.note = note;
   ctx.touch(rec);
+}
+
+// Автопривязка: схожесть и другие кандидаты (для вкладки «Привязано автоматически» → «Исправить»).
+function rememberAuto(rec, pick, scored) {
+  rec.matchScore = Math.round((Number(pick.score) || 0) * 1000) / 1000;
+  rec.autoCandidates = (scored || [])
+    .filter((c) => c && c.ntin && (c.score == null || c.score >= match.MIN_SCORE * 0.75))
+    .slice(0, match.MAX_CANDIDATES + 1)
+    .map(candidateView);
+  rec.autoFixed = false;
+  rec.prevNtin = '';
+}
+
+// В кабинете ещё старый штрихкод (до «Исправить»): товар ждёт новый NTIN, а не «Готово».
+function staleBarcode(rec, barcode) {
+  return Boolean(rec.prevNtin) && rec.prevNtin !== rec.ntin && String(barcode || '') === rec.prevNtin;
 }
 
 // ISBN/GTIN: официальный API, а если он недоступен — публичный поиск по коду. → карточки | null (не удалось)
@@ -165,6 +208,78 @@ async function cardsByGtin(gtin, ctx, rec) {
   }
 }
 
+function aiOn(settings) {
+  return Boolean(settings) && settings.ai !== false && aiMatch.configured();
+}
+
+// Поиск НКТ по названию + решение по схожести. Ошибка поиска — исключение (в журнал уже записана).
+async function nameSearch(rec, query, product, ctx, settings, action = 'Поиск НКТ по названию') {
+  let res;
+  try {
+    res = await nkt.searchPublic(query, { size: 20 });
+    ctx.log({ sku: rec.sku, action, target: 'nkt', request: `search "${short(query, 120)}"`, response: `${res.items.length} из ${res.total}`, ok: true });
+  } catch (error) {
+    ctx.log({ sku: rec.sku, action, target: 'nkt', request: `search "${short(query, 120)}"`, response: errText(error), ok: false });
+    throw error;
+  }
+  return match.decide(product, res.items, { autoName: settings.autoName !== false, threshold: settings.autoThreshold });
+}
+
+// ИИ выбирает среди кандидатов НКТ. Уверен (и схожесть/автор в порядке) → «Найдено» с источником «ИИ»;
+// иначе — подсказка rec.aiPick для «Нужен выбор». true — товар привязан.
+async function aiDecide(rec, candidates, ctx, settings) {
+  if (!aiOn(settings) || !Array.isArray(candidates) || !candidates.length) return false;
+  const list = candidates.slice(0, match.MAX_CANDIDATES);
+  const nameOf = (c) => c.nameRu || c.shortNameRu || c.name || c.nameKk || '';
+  let answer;
+  try {
+    answer = await aiMatch.pick(
+      { name: rec.name, title: rec.title, author: rec.author, isbn: rec.isbn, publisher: rec.publisher, year: rec.year, language: rec.language },
+      list.map((c) => ({ name: nameOf(c), gtin: c.gtin, category: c.category, score: c.score })),
+    );
+  } catch (error) {
+    ctx.log({ sku: rec.sku, action: 'ИИ: выбор карточки НКТ', target: 'ai', response: errText(error), ok: false });
+    return false;
+  }
+  rec.aiCheckedAt = Date.now();
+  if (!answer) { ctx.touch(rec); return false; }
+  const c = answer.index >= 0 ? list[answer.index] : null;
+  rec.aiPick = c
+    ? { ntin: c.ntin, name: nameOf(c), confidence: answer.confidence, reason: answer.reason }
+    : { ntin: '', confidence: answer.confidence, reason: answer.reason || 'подходящей карточки нет' };
+  ctx.log({ sku: rec.sku, action: 'ИИ: выбор карточки НКТ', target: 'ai', response: c ? `${c.ntin} · ${Math.round(answer.confidence * 100)}% · ${answer.reason}` : `нет подходящей · ${answer.reason}`, ok: true });
+  const safe = c && c.ntin && answer.confidence >= aiMatch.CONFIDENT && Number(c.score) >= AI_MIN_SCORE && (c.authorOk || !rec.author);
+  if (safe && settings.autoName !== false) {
+    setFound(rec, c, 'ai', ctx, `ИИ: ${answer.reason || 'та же книга'} (уверенность ${Math.round(answer.confidence * 100)}%)`);
+    rememberAuto(rec, c, list);
+    return true;
+  }
+  ctx.touch(rec);
+  return false;
+}
+
+// «Нужен выбор», которые ИИ ещё не смотрел: до AI_BATCH за раз, по 4 одновременно.
+async function aiResolve(ctx, { records, settings, limit = AI_BATCH, budgetMs = RUN_BUDGET_MS } = {}) {
+  if (!aiOn(settings)) return { checked: 0, found: 0, left: 0 };
+  const queue = Object.values(records).filter((r) => r.status === 'need_choice' && Array.isArray(r.candidates) && r.candidates.length && !r.aiCheckedAt);
+  const take = queue.slice(0, limit);
+  let next = 0;
+  let found = 0;
+  let checked = 0;
+  const worker = async () => {
+    while (next < take.length && ctx.left(budgetMs) > 30_000) {
+      const rec = { ...take[next++] };
+      records[rec.sku] = rec;
+      if (await aiDecide(rec, rec.candidates, ctx, settings)) found += 1;
+      if (!rec.aiCheckedAt) { rec.aiCheckedAt = Date.now(); ctx.touch(rec); }
+      checked += 1;
+      await maybeFlush(ctx);
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(CONCURRENCY, take.length) }, worker));
+  return { checked, found, left: queue.length - checked };
+}
+
 async function searchOne(rec, ctx, { settings, generated, budgetMs = 45_000 } = {}) {
   const started = Date.now();
   rec.searchTries = (rec.searchTries || 0) + 1;
@@ -172,7 +287,7 @@ async function searchOne(rec, ctx, { settings, generated, budgetMs = 45_000 } = 
     Object.assign(rec, await products.enrich(rec, { generated, budgetMs: Math.min(32_000, budgetMs - 10_000) }));
     ctx.touch(rec);
   }
-  const product = { name: rec.name, title: rec.title, author: rec.author };
+  const product = { name: rec.name, title: rec.title, author: rec.author, publisher: rec.publisher, language: rec.language };
   const gtin = codes.validEan13(rec.isbn) ? rec.isbn : '';
   if (gtin) {
     const cards = await cardsByGtin(gtin, ctx, rec);
@@ -190,26 +305,35 @@ async function searchOne(rec, ctx, { settings, generated, budgetMs = 45_000 } = 
   const title = builder.bookTitle(rec.title || rec.name, rec.author) || rec.name;
   const surname = String(rec.author || '').split(/[\s,.]+/).find((w) => w.length >= 3) || '';
   const query = `${title}${surname && !match.normalize(title).includes(match.normalize(surname)) ? ` ${surname}` : ''}`.slice(0, 200);
-  let res;
+  let verdict;
   try {
-    res = await nkt.searchPublic(query, { size: 20 });
-    ctx.log({ sku: rec.sku, action: 'Поиск НКТ по названию', target: 'nkt', request: `search "${short(query, 120)}"`, response: `${res.items.length} из ${res.total}`, ok: true });
+    verdict = await nameSearch(rec, query, { ...product, title }, ctx, settings);
   } catch (error) {
-    ctx.log({ sku: rec.sku, action: 'Поиск НКТ по названию', target: 'nkt', request: `search "${short(query, 120)}"`, response: errText(error), ok: false });
     rec.status = 'error';
     rec.lastError = `Поиск НКТ: ${errText(error)}`;
     ctx.touch(rec);
     return rec;
   }
-  const verdict = match.decide({ ...product, title }, res.items, { autoName: settings.autoName !== false });
+  // Ничего похожего — ИИ чистит название («Книга … твёрдый переплёт 2023» → название + автор), ищем ещё раз.
+  if (verdict.decision === 'none' && aiOn(settings)) {
+    const q = await aiMatch.cleanQuery({ name: rec.name, title: rec.title }).catch(() => null);
+    const qSurname = q && q.author ? q.author.split(/[\s,.]+/).find((w) => w.length >= 3) || '' : '';
+    const query2 = q ? `${q.title}${qSurname ? ` ${qSurname}` : ''}`.trim().slice(0, 200) : '';
+    if (query2 && match.normalize(query2) !== match.normalize(query)) {
+      const again = await nameSearch(rec, query2, { ...product, title: q.title, author: rec.author || q.author }, ctx, settings, 'Поиск НКТ (запрос от ИИ)').catch(() => null);
+      if (again && again.decision !== 'none') verdict = again;
+    }
+  }
   rec.similar = similarFrom(rec, verdict.scored);
   rec.searchedAt = Date.now();
   rec.searchMs = Date.now() - started;
   if (verdict.decision === 'auto') {
-    setFound(rec, verdict.pick, 'name', ctx, `Совпадение по названию ${Math.round(verdict.pick.score * 100)}%`);
+    setFound(rec, verdict.pick, 'name', ctx, `Автопривязка: ${verdict.reason}`);
+    rememberAuto(rec, verdict.pick, verdict.scored);
     return rec;
   }
   if (verdict.decision === 'choice') {
+    if (await aiDecide(rec, verdict.candidates, ctx, settings)) return rec;
     rec.status = 'need_choice';
     rec.candidates = verdict.candidates.map(candidateView);
     rec.note = settings.autoName === false ? 'Автопривязка по названию выключена' : 'Похожие карточки — выберите свою или создайте NTIN';
@@ -421,8 +545,10 @@ async function handleDuplicates(rec, ctx) {
     return;
   }
   rec.duplicates = list.slice(0, 10);
-  const nameNorm = match.normalize(rec.nktFields && rec.nktFields.name_ru || rec.name);
-  const sure = list.find((d) => d.similarity >= 95 && d.ntin && ((rec.isbn && d.gtin === rec.isbn) || match.similarity(d.name, nameNorm) >= match.AUTO_SCORE));
+  // Лучший дубль (наибольшая similarity) выше порога автопривязки (по умолчанию 80) → USE_EXISTING с его NTIN.
+  const limit = Math.round(match.threshold((await store.settings().catch(() => ({}))).autoThreshold) * 100);
+  const best = list.filter((d) => d.ntin && codes.validNtin(d.ntin)).sort((a, b) => b.similarity - a.similarity)[0];
+  const sure = best && best.similarity > limit ? best : null;
   if (sure) {
     if (ctx.dry) {
       rec.status = 'nkt_duplicates';
@@ -433,7 +559,7 @@ async function handleDuplicates(rec, ctx) {
     try {
       await nkt.duplicateDecision(rec.nktRequestId, 'USE_EXISTING', sure.ntin);
       rec.status = 'nkt_moderation';
-      rec.note = `НКТ нашёл дубль ${sure.ntin} (${sure.similarity}%) — выбран существующий`;
+      rec.note = `НКТ нашёл дубль ${sure.ntin} (${sure.similarity}% > ${limit}%) — выбран существующий`;
       ctx.log({ sku: rec.sku, action: 'Дубль: использовать существующий', target: 'nkt', request: JSON.stringify({ decision: 'USE_EXISTING', ntin: sure.ntin }), response: 'OK', ok: true });
     } catch (error) {
       rec.status = 'nkt_duplicates';
@@ -450,15 +576,129 @@ async function handleDuplicates(rec, ctx) {
 // Артикул для Kaspi: наш SKU из прайса; если Kaspi его не знает — код товара Kaspi (запоминается после удачного ответа).
 const masterSku = (r) => r.kaspiMasterSku || r.sku;
 
+// Куда писать штрихкоды: через кабинет (воркер, «Штрихкоды» → Excel) — если воркер подключён;
+// NTIN_KASPI_VIA=api — через API Kaspi (/shop/api/v2/nct).
+function kaspiVia(env = process.env) {
+  const v = String(env.NTIN_KASPI_VIA || '').trim().toLowerCase();
+  if (v === 'api') return 'api';
+  return products.workerConfig(env) ? 'worker' : 'api';
+}
+
+function waitingCabinet(rec) {
+  return rec.status === 'kaspi_pending' && rec.kaspiVia === 'worker';
+}
+
 function kaspiDue(rec, now = Date.now()) {
   if (!TO_KASPI.has(rec.status) || !codes.kaspiBarcodeOk(rec.ntin)) return false;
+  if (rec.kaspiRetryAt && now < rec.kaspiRetryAt) return false; // Kaspi ответил «Limit exceeded» — ждём
+  if (waitingCabinet(rec)) return !rec.kaspiSentAt || now - rec.kaspiSentAt > WORKER_RESEND_MS;
   if (rec.status === 'kaspi_pending' && rec.kaspiSentAt && now - rec.kaspiSentAt < 25 * 60_000) return false; // не чаще раза за запуск cron
   return true;
+}
+
+async function sendKaspiWorker(list, ctx) {
+  const row = (r) => ({ sku: r.sku, barcode: r.ntin });
+  if (ctx.dry) {
+    for (const r of list) {
+      r.preview = { ...(r.preview || {}), kaspi: { method: 'POST', path: 'воркер /barcodes-upload (кабинет → Штрихкоды → Загрузить)', body: { items: [row(r)] } } };
+      r.note = 'Пробный режим: в Kaspi не отправлено';
+      ctx.touch(r);
+    }
+    ctx.log({ action: `Загрузить штрихкоды в кабинет Kaspi (пробно, ${list.length})`, target: 'kaspi', request: short(JSON.stringify(list.slice(0, 20).map(row)), 900), response: 'не отправлено (NTIN_DRY_RUN)', ok: true });
+    return { sent: 0, dry: list.length };
+  }
+  let sent = 0;
+  for (let i = 0; i < list.length; i += WORKER_UPLOAD_CHUNK) {
+    const part = list.slice(i, i + WORKER_UPLOAD_CHUNK);
+    const now = Date.now();
+    let res;
+    try {
+      res = await products.uploadViaWorker(part.map(row));
+    } catch (error) {
+      for (const r of part) { r.lastError = `Кабинет Kaspi: ${errText(error)}`; ctx.touch(r); }
+      ctx.log({ action: `Загрузить штрихкоды в кабинет Kaspi (${part.length})`, target: 'kaspi', request: short(JSON.stringify(part.slice(0, 20).map(row)), 900), response: errText(error), ok: false });
+      return { sent, error: errText(error) };
+    }
+    const answer = [res.status ? `HTTP ${res.status}` : 'нет ответа', res.message, res.result].filter(Boolean).join(' · ');
+    if (limited(res)) {
+      // Kaspi ограничил частоту загрузок — это не ошибка товара: попытку не считаем, повтор через час (cron).
+      for (const r of list.slice(i)) {
+        r.status = r.status === 'kaspi_error' ? 'found' : r.status;
+        r.kaspiRetryAt = now + KASPI_LIMIT_BACKOFF_MS;
+        r.lastError = '';
+        r.note = 'Kaspi временно ограничил загрузку файлов (лимит запросов) — раздел повторит сам через час';
+        ctx.touch(r);
+      }
+      ctx.log({ action: `Загрузить штрихкоды в кабинет Kaspi (${list.length - i})`, target: 'kaspi', request: short(JSON.stringify(part.slice(0, 20).map(row)), 900), response: `лимит Kaspi: ${short(answer, 400)}`, ok: false });
+      return { sent, limited: true, error: 'Kaspi временно ограничил загрузку файлов (лимит запросов). Раздел повторит сам через час — нажимать ещё раз не нужно.' };
+    }
+    for (const r of part) {
+      r.kaspiRetryAt = 0;
+      r.kaspiVia = 'worker';
+      r.kaspiSentAt = now;
+      r.kaspiTries = (r.kaspiTries || 0) + 1;
+      r.kaspiStatus = res.accepted ? 'загружено в кабинет' : 'кабинет не принял файл';
+      if (res.accepted) {
+        r.status = 'kaspi_pending';
+        r.lastError = '';
+        r.note = 'Загружено в кабинет Kaspi — ждём, когда штрихкод появится у товара (проверка раз в час)';
+        sent += 1;
+      } else if (r.kaspiTries >= WORKER_MAX_TRIES) {
+        r.status = 'kaspi_error';
+        r.lastError = `Кабинет Kaspi не принял файл: ${short(answer || (res.responses || []).join('; '), 400)}`;
+      } else {
+        r.status = 'found';
+        r.lastError = `Кабинет Kaspi не принял файл (попытка ${r.kaspiTries}): ${short(answer || (res.responses || []).join('; '), 400)}`;
+      }
+      ctx.touch(r);
+    }
+    ctx.log({ action: `Загрузить штрихкоды в кабинет Kaspi (${part.length})`, target: 'kaspi', request: short(JSON.stringify(part.slice(0, 20).map(row)), 900), response: short(answer || (res.responses || []).join('; '), 900), ok: Boolean(res.accepted) });
+  }
+  return { sent };
+}
+
+// Подтверждение загрузок через кабинет: в полном файле артикулов у товара появился штрихкод.
+function confirmFromCabinet(list, records, ctx) {
+  const bySku = new Map(list.map((p) => [p.sku, p]));
+  let done = 0;
+  let already = 0;
+  for (const r of Object.values(records)) {
+    if (!waitingCabinet(r)) {
+      const q = bySku.get(r.sku);
+      if (q && q.barcode && ALREADY_DONE_FROM.has(r.status) && !r.nktRequestId && !staleBarcode(r, q.barcode)) {
+        r.status = 'done';
+        r.doneAt = r.doneAt || Date.now();
+        r.lastError = '';
+        r.note = `В кабинете Kaspi у товара уже есть штрихкод ${q.barcode}`;
+        ctx.touch(r);
+        already += 1;
+      }
+      continue;
+    }
+    const p = bySku.get(r.sku);
+    if (p && p.barcode && !staleBarcode(r, p.barcode)) {
+      r.status = 'done';
+      r.doneAt = Date.now();
+      r.lastError = '';
+      r.kaspiStatus = p.barcode === r.ntin ? 'штрихкод появился в кабинете' : `в кабинете другой штрихкод: ${p.barcode}`;
+      r.note = p.barcode === r.ntin ? '' : `У товара в Kaspi штрихкод ${p.barcode}, а не ${r.ntin}`;
+      ctx.touch(r);
+      done += 1;
+    } else if (r.kaspiTries >= WORKER_MAX_TRIES && r.kaspiSentAt && Date.now() - r.kaspiSentAt > WORKER_RESEND_MS) {
+      r.status = 'kaspi_error';
+      r.lastError = `Загружено в кабинет ${r.kaspiTries} раза, но штрихкод у товара не появился`;
+      ctx.touch(r);
+    }
+  }
+  if (done) ctx.log({ action: `Kaspi подтвердил штрихкоды (${done})`, target: 'kaspi', ok: true });
+  if (already) ctx.log({ action: `Уже со штрихкодом в кабинете — «Готово» (${already})`, target: 'kaspi', ok: true });
+  return done + already;
 }
 
 async function sendKaspi(recs, ctx) {
   const list = recs.filter((r) => codes.kaspiBarcodeOk(r.ntin));
   if (!list.length) return { sent: 0 };
+  if (kaspiVia() === 'worker') return sendKaspiWorker(list, ctx);
   if (ctx.dry) {
     for (const part of kaspi.chunks(list)) {
       const body = kaspi.body(part.map((r) => ({ masterSku: masterSku(r), barcode: r.ntin })));
@@ -523,8 +763,15 @@ async function sendKaspi(recs, ctx) {
 
 // ---------- запуск ----------
 
-async function withLock(name, fn, ttlMs = 290_000) {
-  if (await store.hasLock(name)) throw bad('Уже выполняется другой запуск — подождите пару минут', 409);
+// Без ожидания: блокировка занята — null (cron просто пропускает шаг).
+async function tryLock(name, fn, ttlMs = 290_000) {
+  if (await store.hasLock(name)) return null;
+  await store.setLock(name, ttlMs);
+  try { return await fn(); } finally { await store.releaseLock(name).catch(() => {}); }
+}
+
+async function withLock(name, fn, ttlMs = 290_000, busy = 'Уже выполняется другой запуск — подождите пару минут') {
+  if (await store.hasLock(name)) throw bad(busy, 409);
   await store.setLock(name, ttlMs);
   try { return await fn(); } finally { await store.releaseLock(name).catch(() => {}); }
 }
@@ -536,38 +783,51 @@ function pendingSearch(list, records) {
     const r = records[p.sku];
     if (!r) return true;
     if (r.nktRequestId) return false;
+    // остались с пробного режима: заявка НКТ «не отправлена» — в боевом режиме проходим ещё раз
+    if (r.status === 'not_in_nkt' && /^Пробный режим/.test(r.note || '') && !dryRun()) return true;
     return r.status === 'no_barcode' || (r.status === 'error' && (r.searchTries || 0) < 3);
   });
 }
 
 // Пачка: поиск → создание заявок для «Нет в НКТ» → Kaspi для найденных.
-async function processBatch(skus, ctx, { records, list, settings, budgetMs = RUN_BUDGET_MS, create = true } = {}) {
+async function processBatch(skus, ctx, { records, list, settings, budgetMs = RUN_BUDGET_MS, create = true, concurrency = CONCURRENCY } = {}) {
   const bySku = new Map(list.map((p) => [p.sku, p]));
   const generated = await products.generatedIsbns();
   const done = [];
-  let schema = null;
-  for (const sku of skus) {
-    if (ctx.left(budgetMs) < 50_000) break;
-    const p = bySku.get(sku) || { sku };
-    const rec = records[sku] ? { ...records[sku] } : newRecord(p);
-    if (!records[sku]) Object.assign(rec, { name: p.name || rec.name, photo: p.photo || rec.photo, kaspiUrl: p.kaspiUrl || rec.kaspiUrl, kaspiCode: p.kaspiCode || rec.kaspiCode });
-    records[sku] = rec;
-    try {
-      await searchOne(rec, ctx, { settings, generated, budgetMs: Math.min(60_000, ctx.left(budgetMs) - 20_000) });
-      if (create && rec.status === 'not_in_nkt' && ctx.left(budgetMs) > 40_000) {
-        if (!schema) schema = await loadSchema(ctx);
-        await createOne(rec, ctx, { schema, generated });
+  let schemaPromise = null;
+  const schema = () => (schemaPromise = schemaPromise || loadSchema(ctx));
+  let next = 0;
+  const reserve = kaspiVia() === 'worker' ? KASPI_RESERVE_MS : 0;
+  const worker = async () => {
+    while (next < skus.length) {
+      if (ctx.left(budgetMs) < 50_000 + reserve) return;
+      const sku = skus[next++];
+      const p = bySku.get(sku) || { sku };
+      const rec = records[sku] ? { ...records[sku] } : newRecord(p);
+      if (!records[sku]) Object.assign(rec, { name: p.name || rec.name, photo: p.photo || rec.photo, kaspiUrl: p.kaspiUrl || rec.kaspiUrl, kaspiCode: p.kaspiCode || rec.kaspiCode });
+      records[sku] = rec;
+      try {
+        await searchOne(rec, ctx, { settings, generated, budgetMs: Math.min(60_000, ctx.left(budgetMs) - 20_000) });
+        if (create && rec.status === 'not_in_nkt' && ctx.left(budgetMs) > 40_000) await createOne(rec, ctx, { schema: await schema(), generated });
+      } catch (error) {
+        rec.status = 'error';
+        rec.lastError = errText(error);
+        ctx.touch(rec);
       }
-    } catch (error) {
-      rec.status = 'error';
-      rec.lastError = errText(error);
-      ctx.touch(rec);
+      done.push(sku);
+      await maybeFlush(ctx);
     }
-    done.push(sku);
-    await maybeFlush(ctx);
-  }
+  };
+  await Promise.all(Array.from({ length: Math.max(1, Math.min(concurrency, skus.length)) }, worker));
+  // Через кабинет (воркер) найденные уходят одним файлом в cron (раз в 30 мин), а не после каждой пачки:
+  // загрузка файла занимает до минуты. Через API — сразу.
+  // Найденные (в т.ч. автопривязка выше порога) — сразу в Kaspi; через кабинет — одним файлом на пачку.
+  // Кнопка «Отправить в Kaspi» сейчас грузит файл — эти уйдут с cron.
   const toKaspi = done.map((s) => records[s]).filter((r) => r && kaspiDue(r));
-  if (toKaspi.length) await sendKaspi(toKaspi, ctx);
+  if (toKaspi.length) {
+    if (kaspiVia() !== 'worker') await sendKaspi(toKaspi, ctx);
+    else if (ctx.left(budgetMs) > 40_000) await tryLock('kaspi', () => sendKaspi(toKaspi, ctx), 200_000);
+  }
   return done;
 }
 
@@ -595,11 +855,15 @@ async function cron() {
   return withLock('work', async () => {
     const summary = { dryRun: ctx.dry, polled: 0, kaspi: 0, searched: 0, cabinet: '' };
     const cab = await store.cabinet().catch(() => null);
-    if (products.workerConfig() && (!cab || Date.now() - (cab.at || 0) > CABINET_MAX_AGE_MS)) {
-      const r = await refreshCabinet({ timeoutMs: 90_000 }).catch((e) => ({ ok: false, error: errText(e) }));
+    const before = await store.records({ fresh: true });
+    const maxAge = Object.values(before).some(waitingCabinet) ? CABINET_PENDING_AGE_MS : CABINET_MAX_AGE_MS;
+    if (products.workerConfig() && (!cab || Date.now() - (cab.at || 0) > maxAge)) {
+      const r = await refreshCabinet({ timeoutMs: 120_000 }).catch((e) => ({ ok: false, error: errText(e) }));
       summary.cabinet = r.ok ? `обновлён: ${r.total}` : r.error;
     }
-    const [{ list }, records, settings] = await Promise.all([loadProducts(), store.records({ fresh: true }), store.settings()]);
+    const [{ list, cabinet }, records, settings] = await Promise.all([loadProducts(), store.records({ fresh: true }), store.settings()]);
+    // 0) загрузки через кабинет: штрихкод появился у товара → «Готово»
+    if (cabinet && cabinet.complete) summary.confirmed = confirmFromCabinet(list, records, ctx);
     // 1) заявки НКТ в работе (самые давно проверенные — первыми)
     const work = Object.values(records).filter((r) => r.nktRequestId && IN_NKT_WORK.has(r.status)).sort((a, b) => (a.nktCheckedAt || 0) - (b.nktCheckedAt || 0));
     for (const r of work) {
@@ -610,8 +874,16 @@ async function cron() {
       await maybeFlush(ctx);
     }
     // 2) Kaspi: найденные и ждущие (NOT_FOUND до 3 суток)
-    const due = Object.values(records).filter((r) => kaspiDue(r));
-    if (due.length && ctx.left() > 40_000) { const k = await sendKaspi(due, ctx); summary.kaspi = k.sent || k.dry || 0; }
+    if (Object.values(records).some((r) => kaspiDue(r)) && ctx.left() > 40_000) {
+      const k = await tryLock('kaspi', async () => {
+        // свежие записи: кнопка «Отправить все» могла только что их отправить
+        const fresh = await store.records({ fresh: true });
+        const due = Object.values(fresh).filter((r) => kaspiDue(r)).map((r) => ({ ...r }));
+        for (const r of due) records[r.sku] = r;
+        return due.length ? sendKaspi(due, ctx) : { sent: 0 };
+      }, 200_000);
+      summary.kaspi = k ? k.sent || k.dry || 0 : 'занято кнопкой';
+    }
     // 3) «Запустить автоматически» — следующая пачка поиска
     if (settings.autoAll && ctx.left() > 90_000) {
       const queue = pendingSearch(list, records).map((p) => p.sku).slice(0, DEFAULT_LIMIT);
@@ -619,9 +891,51 @@ async function cron() {
       summary.searched = done.length;
       if (!pendingSearch(list, records).length) await store.saveSettings({ autoAll: false });
     }
+    // 4) ИИ разбирает «Нужен выбор», которые ещё не смотрел
+    if (ctx.left() > 70_000) {
+      const a = await tryLock('ai', () => aiResolve(ctx, { records, settings, budgetMs: RUN_BUDGET_MS }));
+      summary.ai = a ? a.checked : 'занято кнопкой';
+      summary.aiFound = a ? a.found : 0;
+    }
     await flush(ctx);
     return { ok: true, ...summary, ms: Date.now() - ctx.started };
   });
+}
+
+// Кандидаты для «Отправить все в Kaspi»: найденный NTIN, у товара в кабинете штрихкода ещё нет,
+// и он не ждёт подтверждения после недавней загрузки.
+function kaspiAllQueue(list, records) {
+  const has = new Map(list.map((p) => [p.sku, p.barcode]));
+  return Object.values(records).filter((r) => (r.status === 'found' || r.status === 'kaspi_error' || (r.status === 'kaspi_pending' && !waitingCabinet(r)))
+    && codes.kaspiBarcodeOk(r.ntin) && (!has.get(r.sku) || staleBarcode(r, has.get(r.sku))));
+}
+
+// «Отправить все найденные в Kaspi» — одним заходом (через кабинет: одним Excel-файлом).
+async function sendAllKaspi({ skus } = {}) {
+  const ctx = createContext({ source: 'user' });
+  return withLock('kaspi', async () => {
+    const [{ list }, records] = await Promise.all([loadProducts(), store.records({ fresh: true })]);
+    let queue = kaspiAllQueue(list, records);
+    if (Array.isArray(skus) && skus.length) { const want = new Set(skus.map(String)); queue = queue.filter((r) => want.has(r.sku)); }
+    const todo = queue.map((r) => ({ ...r, status: r.status === 'kaspi_error' ? 'found' : r.status, kaspiTries: 0 }));
+    if (!todo.length) return { ok: true, dryRun: ctx.dry, total: 0, sent: 0, message: 'Нет найденных товаров для отправки в Kaspi' };
+    const res = await sendKaspi(todo, ctx);
+    await flush(ctx);
+    return { ok: !res.error, dryRun: ctx.dry, total: todo.length, sent: res.sent || 0, dry: res.dry || 0, limited: Boolean(res.limited), error: res.error || '' };
+  }, 290_000, 'Штрихкоды уже загружаются в Kaspi — подождите пару минут');
+}
+
+// «🤖 ИИ: разобрать «Нужен выбор»» по кнопке.
+async function aiChoice() {
+  const ctx = createContext({ source: 'user' });
+  return withLock('ai', async () => {
+    const [records, settings] = await Promise.all([store.records({ fresh: true }), store.settings()]);
+    if (!aiMatch.configured()) throw bad('Нет GEMINI_API_KEY в Vercel — ИИ недоступен', 400);
+    if (settings.ai === false) throw bad('ИИ выключен — включите галочку «ИИ-выбор»', 400);
+    const r = await aiResolve(ctx, { records, settings });
+    await flush(ctx);
+    return { ok: true, dryRun: ctx.dry, ...r };
+  }, 290_000, 'ИИ уже разбирает «Нужен выбор» — подождите пару минут');
 }
 
 async function refreshCabinet(options = {}) {
@@ -668,8 +982,19 @@ async function action(op, b = {}) {
       return withRecord(sku, async (rec, ctx) => {
         const ntin = String(b.ntin || '').trim();
         if (!codes.validNtin(ntin)) throw bad('NTIN — 13 цифр с правильной контрольной цифрой');
-        const cand = (rec.candidates || []).find((c) => c.ntin === ntin);
+        const cand = [...(rec.candidates || []), ...(rec.autoCandidates || [])].find((c) => c.ntin === ntin);
+        // «Исправить» автопривязку: старый NTIN мог уже уйти в Kaspi — новый грузим поверх.
+        const wasAuto = rec.matchSource === 'name' || rec.matchSource === 'ai' || rec.autoFixed;
+        const prev = rec.ntin && rec.ntin !== ntin ? rec.ntin : rec.prevNtin || '';
+        const keep = { autoCandidates: rec.autoCandidates, matchScore: rec.matchScore, autoName: rec.ntinName };
         setFound(rec, { ntin, url: cand ? cand.url : '', nameRu: cand ? cand.name : '' }, 'manual', ctx, op === 'manual' ? 'NTIN введён вручную' : 'Кандидат выбран вручную');
+        if (wasAuto) {
+          Object.assign(rec, { autoCandidates: keep.autoCandidates, matchScore: cand && cand.score != null ? cand.score : null, autoFixed: true, prevNtin: prev });
+          rec.note = `Исправлено вручную${prev ? ` (было ${prev}${keep.autoName ? ` — ${short(keep.autoName, 60)}` : ''})` : ''}`;
+          ctx.log({ sku: rec.sku, action: 'Исправлена автопривязка', target: 'nkt', request: JSON.stringify({ from: prev, to: ntin }), response: 'OK', ok: true });
+        }
+        rec.kaspiTries = 0;
+        rec.kaspiRetryAt = 0;
         await sendKaspi([rec], ctx);
       });
     case 'create':
@@ -759,7 +1084,7 @@ function cleanOverrides(o) {
 
 const COMPACT_KEYS = ['sku', 'status', 'ntin', 'ntinUrl', 'ntinName', 'matchSource', 'candidates', 'isbn', 'isbnRaw', 'isbnSource', 'author', 'publisher', 'country', 'language', 'isBook', 'title',
   'nktRequestId', 'nktStatus', 'nktStatusText', 'nktComment', 'nktProductUrl', 'revision', 'duplicates', 'photoModeration', 'missing', 'overrides', 'nktFields', 'preview',
-  'kaspiStatus', 'kaspiTries', 'lastError', 'note', 'enrichVia', 'enrichError', 'similar', 'updatedAt', 'doneAt'];
+  'kaspiStatus', 'kaspiTries', 'lastError', 'note', 'enrichVia', 'enrichError', 'similar', 'updatedAt', 'doneAt', 'aiPick', 'aiCheckedAt', 'kaspiRetryAt', 'matchScore', 'autoCandidates', 'autoFixed', 'prevNtin'];
 
 function compact(rec) {
   if (!rec) return null;
@@ -887,6 +1212,7 @@ async function ping() {
       const j = await r.json().catch(() => ({}));
       const fresh = Array.isArray(j.features) && j.features.includes('products-barcodes-file');
       if (!fresh) throw new Error('на связи, но версия старая — без файла штрихкодов: сделайте Redeploy воркера на Railway');
+      if (kaspiVia() === 'worker' && !j.features.includes('barcodes-upload')) throw new Error('на связи, но версия без загрузки штрихкодов в кабинет — Railway ещё собирает новую версию');
       return `на связи, версия ${j.commit || 'новая'}`;
     }),
   ]);
@@ -907,10 +1233,20 @@ async function saveSettings(b) {
   const patch = {};
   if (typeof b.autoName === 'boolean') patch.autoName = b.autoName;
   if (typeof b.autoAll === 'boolean') patch.autoAll = b.autoAll;
+  if (typeof b.ai === 'boolean') patch.ai = b.ai;
+  if (b.autoThreshold != null) {
+    const n = Math.round(Number(b.autoThreshold));
+    if (!Number.isFinite(n) || n < 60 || n > 99) throw bad('Порог автопривязки — от 60 до 99 %');
+    patch.autoThreshold = n;
+  }
   return { ok: true, ...(await store.saveSettings(patch)) };
 }
 
 module.exports = {
+  aiChoice,
+  sendAllKaspi,
+  confirmFromCabinet,
+  kaspiVia,
   DEADLINE,
   STATUS,
   action,
@@ -926,5 +1262,5 @@ module.exports = {
   saveSettings,
   state,
   tab,
-  __test: { createContext, handleDuplicates, kaspiDue, pendingSearch, pollOne, searchOne, sendKaspi, createOne, cleanOverrides },
+  __test: { aiDecide, aiResolve, kaspiAllQueue, createContext, handleDuplicates, kaspiDue, pendingSearch, pollOne, processBatch, searchOne, sendKaspi, createOne, cleanOverrides },
 };

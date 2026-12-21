@@ -66,6 +66,30 @@ async function fromCabinet({ fetchImpl = fetch, timeoutMs = CABINET_TIMEOUT_MS }
   return { ok: true, field: String(j.field), items, pages: j.pages || 0, complete, fileError: complete ? '' : fileError };
 }
 
+// Запись штрихкодов в Kaspi через кабинет (воркер: «Штрихкоды» → Excel → «Загрузить»).
+// items: [{ sku, barcode }] → { uploaded, accepted, status, result, responses, message }.
+async function uploadViaWorker(items, { fetchImpl = fetch, timeoutMs = 170_000 } = {}) {
+  const cfg = workerConfig();
+  if (!cfg) throw Object.assign(new Error('Воркер кабинета не подключён (нет KASPI_WORKER_URL)'), { code: 'not_configured' });
+  let r;
+  try {
+    r = await fetchImpl(`${cfg.url}/barcodes-upload`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${cfg.secret}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ items }),
+      cache: 'no-store',
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+  } catch (error) {
+    const timeout = error && (error.name === 'TimeoutError' || error.name === 'AbortError');
+    throw new Error(timeout ? `воркер не ответил за ${Math.round(timeoutMs / 1000)} с` : 'воркер недоступен');
+  }
+  const j = await r.json().catch(() => null);
+  if (r.status === 404 || (r.status === 401 && !j)) throw Object.assign(new Error('старая версия воркера без /barcodes-upload'), { code: 'old_worker' });
+  if (!r.ok || !j || j.ok === false) throw new Error(String((j && j.error) || `HTTP ${r.status}`).slice(0, 500));
+  return j;
+}
+
 // Каталог ∪ кабинет → [{ sku, name, kaspiUrl, kaspiCode, photo, barcode }].
 // complete — список кабинета полный (файл штрихкодов): товары только из «Прайс KASPI» не берутся,
 // из каталога — лишь название, ссылка и фото.
@@ -263,4 +287,4 @@ async function photoBytes(url) {
   return jpeg;
 }
 
-module.exports = { enrich, fromCabinet, fromCatalog, fromKaspiCard, fromWbCard, generatedIsbns, looksLikeBook, merge, photoBytes, wbLinks, workerConfig };
+module.exports = { enrich, fromCabinet, fromCatalog, fromKaspiCard, fromWbCard, generatedIsbns, looksLikeBook, merge, photoBytes, uploadViaWorker, wbLinks, workerConfig };

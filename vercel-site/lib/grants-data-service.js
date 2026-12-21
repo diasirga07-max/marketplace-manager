@@ -460,6 +460,7 @@ async function freshOrders(kaspiToken) {
       wbUrl: item.wbUrl,
       totalPrice: item.totalPrice,
       basePrice: item.basePrice,
+      entryId: item.entryId,
     }));
   });
 
