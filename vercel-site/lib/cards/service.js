@@ -486,7 +486,8 @@ function createService({ store, wb, kaspi, ai, images, price, design, isbn: isbn
     if ('title' in out) out.title = String(out.title || '').slice(0, 300);
     if ('brand' in out) out.brand = String(out.brand || '').trim();
     if ('price' in out) out.price = out.price === '' || out.price == null ? null : Math.round(Number(out.price)) || null;
-    if ('description' in out) out.description = cr.limitWords(String(out.description || ''), cr.MAX_WORDS);
+    // the 250-word limit is applied in save() by cr.applyBlock — per language, after the copyright block is removed
+    if ('description' in out) out.description = String(out.description || '').slice(0, 20000);
     if ('images' in out) out.images = (Array.isArray(out.images) ? out.images : []).map(String).filter(Boolean).slice(0, MAX_DRAFT_IMAGES);
     if ('isbn' in out) out.isbn = String(out.isbn || '').toUpperCase().replace(/[^\dX]/g, '').slice(0, 13);
     if ('attributes' in out) out.attributes = out.attributes && typeof out.attributes === 'object' ? out.attributes : {};
@@ -608,8 +609,10 @@ function createService({ store, wb, kaspi, ai, images, price, design, isbn: isbn
   async function aiDescription(req, { title, description, id }) {
     const card = id ? await find(id).catch(() => null) : null;
     const st = await getSettings();
-    const source = cr.stripBlock(description || (card && card.description), [st.copyrightText, cr.DEFAULT_TEXT, ...st.previousTexts]);
-    const text = await timed('AI описание', () => ai.rewriteDescription(req, { title: title || (card && card.title), description: source, wb: card && card.wb }));
+    const stripped = cr.stripBlock(description || (card && card.description), [st.copyrightText, cr.DEFAULT_TEXT, ...st.previousTexts]);
+    // the old Kazakh translation is not sent back: the AI writes Russian and translates it again
+    const source = cr.splitLangs(stripped).ru || stripped;
+    const text = await timed('AI описание KZ/RU', () => ai.rewriteDescription(req, { title: title || (card && card.title), description: source, wb: card && card.wb }), { budget: 45000 });
     return { description: cr.applyBlock(text, st) };
   }
 
