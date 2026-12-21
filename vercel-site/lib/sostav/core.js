@@ -5,10 +5,12 @@
 // (0 — позиция удаляется). Правила Kaspi: менять состав можно только с согласия покупателя,
 // а у заказов Kaspi Доставки — только до формирования накладной.
 
+// BUYER_NOT_REACHABLE в справке Kaspi есть, но на удаление товара Kaspi отвечает
+// «HTTP 400: Invalid value BUYER_NOT_REACHABLE of field reason» (проверено 21.12.2026):
+// эта причина — только для отмены всего заказа.
 const REASONS = {
   BUYER_CANCELLATION_BY_MERCHANT: 'Отказ покупателя',
   MERCHANT_OUT_OF_STOCK: 'Нет в наличии',
-  BUYER_NOT_REACHABLE: 'Не удалось связаться с покупателем',
 };
 
 const STATUS_LABELS = {
@@ -123,6 +125,9 @@ function validateChange(items, change) {
   const c = change || {};
   if (c.consent !== true) {
     return { ok: false, error: 'Отметьте, что покупатель согласен: без согласия Kaspi запрещает менять состав' };
+  }
+  if (c.reason === 'BUYER_NOT_REACHABLE') {
+    return { ok: false, error: 'Kaspi не принимает причину «Не удалось связаться с покупателем» при удалении товара — выберите «Отказ покупателя» или «Нет в наличии»' };
   }
   if (!Object.prototype.hasOwnProperty.call(REASONS, c.reason)) {
     return { ok: false, error: 'Выберите причину изменения' };

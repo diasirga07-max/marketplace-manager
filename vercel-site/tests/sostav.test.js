@@ -359,3 +359,11 @@ test('list editing data: entry ids are kept and already-removed (0 шт.) items 
   // an order whose only listed item is already at 0 drops out of the list
   assert.equal(core.watchedOrders([{ code: '701', editable: true, items: [{ entryId: 'X', sku: 'PEN', quantity: 0 }] }], ['PEN']).length, 0);
 });
+
+test('BUYER_NOT_REACHABLE is refused before Kaspi (Kaspi answers 400 for item removal)', () => {
+  const items = [{ entryId: 'e1', quantity: 2 }];
+  const r = core.validateChange(items, { entryId: 'e1', remainedQuantity: 1, reason: 'BUYER_NOT_REACHABLE', consent: true });
+  assert.equal(r.ok, false);
+  assert.match(r.error, /не принимает/);
+  assert.deepEqual(Object.keys(core.REASONS), ['BUYER_CANCELLATION_BY_MERCHANT', 'MERCHANT_OUT_OF_STOCK']);
+});

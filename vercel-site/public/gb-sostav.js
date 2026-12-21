@@ -9,7 +9,8 @@ window.GB_SOSTAV_LOADED=true;
 const API='/api/data';
 const KASPI_ORDER='https://kaspi.kz/mc/#/orders/';
 const RECENT_KEY='gbSostavRecent';
-const REASONS={BUYER_CANCELLATION_BY_MERCHANT:'Отказ покупателя',MERCHANT_OUT_OF_STOCK:'Нет в наличии',BUYER_NOT_REACHABLE:'Не удалось связаться с покупателем'};
+// BUYER_NOT_REACHABLE Kaspi при удалении товара не принимает (HTTP 400) — только для отмены всего заказа.
+const REASONS={BUYER_CANCELLATION_BY_MERCHANT:'Отказ покупателя',MERCHANT_OUT_OF_STOCK:'Нет в наличии'};
 const S={open:false,overflow:'',code:'',loading:false,error:'',order:null,items:[],warnings:[],draft:new Map(),reason:'',notes:'',consent:false,saving:false,log:[],seq:0,recheck:null,
   watch:{loading:false,error:'',data:null,at:0,saving:false,edit:false,text:''},
   // правка прямо в списке: code → Map(entryId → сколько оставить); причина и согласие — одни на весь список
