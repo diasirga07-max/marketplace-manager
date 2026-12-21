@@ -345,3 +345,17 @@ test('watch list falls back to the default pens and can be saved', async () => {
     assert.deepEqual(saved.value.skus, ['A1', 'B2']);
   });
 });
+
+test('list editing data: entry ids are kept and already-removed (0 шт.) items are hidden', () => {
+  const byCode = watch.ordersFromRows([
+    { orderCode: '700', entryId: 'E1', sku: 'PEN', quantity: 1, stage: 'Упаковка' },
+    { orderCode: '700', entryId: 'E2', sku: 'PEN2', quantity: 0, stage: 'Упаковка' },
+  ]);
+  assert.equal(byCode.get('700').items[0].entryId, 'E1');
+  const out = core.watchedOrders([...byCode.values()], ['PEN', 'PEN2']);
+  assert.equal(out.length, 1);
+  assert.deepEqual(out[0].items.map((i) => i.entryId), ['E1']);
+  assert.equal(out[0].watchedQty, 1);
+  // an order whose only listed item is already at 0 drops out of the list
+  assert.equal(core.watchedOrders([{ code: '701', editable: true, items: [{ entryId: 'X', sku: 'PEN', quantity: 0 }] }], ['PEN']).length, 0);
+});
