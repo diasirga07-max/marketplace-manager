@@ -23,7 +23,7 @@ const kv = createSheetStore({
   label: 'NTIN',
 });
 
-const DEFAULT_SETTINGS = Object.freeze({ autoName: true, autoAll: false, ai: true });
+const DEFAULT_SETTINGS = Object.freeze({ autoName: true, autoAll: false, ai: true, autoThreshold: 80 });
 
 // Основное хранилище — Vercel Blob (lib/ntin/blob-kv.js), если задан BLOB_READ_WRITE_TOKEN (он уже есть
 // у раздела карточек). Без него — скрытый лист GB_Ntin, как раньше. Блокировки — всегда Runtime Cache.

@@ -193,3 +193,31 @@ test('загрузка штрихкодов в кабинет: Excel «Арти�
   assert.match(r.message, /успешно загружен/);
   assert.ok(!JSON.stringify(r).includes('30000000'));
 });
+
+test('загрузка штрихкодов: чужой POST не считается ответом; 429 «Limit exceeded» → один повтор', async () => {
+  const { createBarcodesUpload, pickResult } = require('../src/barcodes-upload');
+  assert.equal(pickResult([{ url: 'https://x/analytics/event', status: 429 }, { url: 'https://x/bff/barcodes/upload', status: 200 }]).status, 200);
+  assert.equal(pickResult([]), null);
+
+  let listener = null;
+  let clicks = 0;
+  const resp = (url, status, body) => ({ url: () => url, status: () => status, headers: () => ({ 'content-type': 'application/json' }), json: async () => body, request: () => ({ resourceType: () => 'xhr', method: () => 'POST' }) });
+  const page = {
+    on: (_, fn) => { listener = fn; },
+    off: () => {},
+    goto: async () => {},
+    locator: (sel) => sel === 'body' ? { innerText: async () => '' } : { first: () => ({ waitFor: async () => {}, setInputFiles: async () => {} }) },
+    getByRole: () => ({ first: () => ({ waitFor: async () => {}, isEnabled: async () => true, click: async () => {
+      clicks += 1;
+      await listener(resp('https://mc.shop.kaspi.kz/notifications/read', 200, { ok: true }));
+      await listener(clicks === 1 ? resp('https://mc.shop.kaspi.kz/bff/barcodes/upload', 429, { msg: 'Limit exceeded' }) : resp('https://mc.shop.kaspi.kz/bff/barcodes/upload', 200, { success: true }));
+    } }) }),
+    waitForTimeout: async () => {},
+  };
+  const up = createBarcodesUpload({ withCabinetPage: (fn) => fn(page), cabinetUrl: 'https://kaspi.kz/mc/', waitMs: 50 });
+  const r = await up({ items: [{ sku: 'A', barcode: '0200356133364' }] });
+  assert.equal(clicks, 2);
+  assert.equal(r.status, 200);
+  assert.equal(r.accepted, true);
+  assert.match(r.url, /barcodes\/upload/);
+});

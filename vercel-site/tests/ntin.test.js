@@ -52,7 +52,7 @@ test('нормализация названий: регистр, ё, кавыч�
   assert.ok(match.similarity('Мастер и Маргарита', 'Собачье сердце') < 0.6);
 });
 
-test('решение по названию: авто только при одном ≥0.92 и совпавшем авторе', () => {
+test('решение по названию: выше порога (80 %) — авто; 60–80 % — выбор; ниже 60 % — нет в НКТ', () => {
   const items = [
     { ntin: '0200256359062', nameRu: 'Книга: Мастер и Маргарита, Булгаков М.' },
     { ntin: '0200000000001', nameRu: 'Собачье сердце' },
@@ -60,17 +60,46 @@ test('решение по названию: авто только при одн�
   const auto = match.decide({ name: 'Мастер и Маргарита', author: 'Булгаков Михаил' }, items);
   assert.equal(auto.decision, 'auto');
   assert.equal(auto.pick.ntin, '0200256359062');
-  // автор не совпал → выбор
-  const noAuthor = match.decide({ name: 'Мастер и Маргарита', author: 'Иванов Иван' }, items);
-  assert.equal(noAuthor.decision, 'choice');
-  // два сильных кандидата (разные издания) → выбор
-  const two = match.decide({ name: 'Мастер и Маргарита' }, [{ ntin: '0200256359062', nameRu: 'Книга: Мастер и Маргарита' }, { ntin: '0200325650984', nameRu: 'МАСТЕР И МАРГАРИТА' }]);
-  assert.equal(two.decision, 'choice');
-  assert.ok(two.candidates.length <= 5);
+  assert.match(auto.reason, /схожесть \d+%/);
+  // автор в названии карточки чужой — схожесть падает (≈70 %) → выбор
+  assert.equal(match.decide({ name: 'Мастер и Маргарита', author: 'Иванов Иван' }, items).decision, 'choice');
+  // одинаковые названия выше порога — авто, даже если автор не совпал (автор решает только между несколькими)
+  assert.equal(match.decide({ name: 'Мастер и Маргарита', author: 'Иванов Иван' }, [{ ntin: '0200256359062', nameRu: 'Мастер и Маргарита' }]).decision, 'auto');
+  // порог из настроек: 99 % — уже выбор
+  assert.equal(match.decide({ name: 'Мастер и Маргарита' }, [{ ntin: '0200325650984', nameRu: 'Мастер и Маргарита (комментарии)' }], { threshold: 99 }).decision, 'choice');
+  // 60–80 % → выбор
+  const mid = match.decide({ name: 'Мастер и Маргарита' }, [{ ntin: '0200256359062', nameRu: 'Мастер и Маргарита. Булгаков М.А.' }]);
+  assert.equal(mid.decision, 'choice');
+  assert.ok(mid.candidates[0].score >= 0.6 && mid.candidates[0].score <= 0.8);
   // выключенная автопривязка → выбор
   assert.equal(match.decide({ name: 'Мастер и Маргарита' }, items.slice(0, 1), { autoName: false }).decision, 'choice');
   // ничего похожего → none
   assert.equal(match.decide({ name: 'Гарри Поттер и философский камень' }, items).decision, 'none');
+});
+
+test('несколько выше порога: схожесть → автор → издательство → язык → GTIN → свежая', () => {
+  const base = { nameRu: 'Мастер и Маргарита' };
+  const pick = (product, list) => match.decide(product, list).pick.ntin;
+  // одинаковая схожесть, у одной совпал автор
+  assert.equal(pick({ name: 'Мастер и Маргарита', author: 'Булгаков' }, [
+    { ...base, ntin: 'A1' }, { ...base, ntin: 'A2', brand: 'Булгаков' },
+  ]), 'A2');
+  // автор одинаково, совпало издательство
+  assert.equal(pick({ name: 'Мастер и Маргарита', publisher: 'Эксмо' }, [
+    { ...base, ntin: 'P1', brand: 'АСТ' }, { ...base, ntin: 'P2', brand: 'ЭКСМО' },
+  ]), 'P2');
+  // язык: казахское издание
+  assert.equal(pick({ name: 'Абай жолы', language: 'Казахский' }, [
+    { ntin: 'L1', nameRu: 'Abai zholy' }, { ntin: 'L2', nameRu: 'Абай жолы' },
+  ]), 'L2');
+  // у одной есть GTIN
+  assert.equal(pick({ name: 'Мастер и Маргарита' }, [{ ...base, ntin: 'G1' }, { ...base, ntin: 'G2', gtin: '9785699815272' }]), 'G2');
+  // всё равно — самая свежая
+  const fresh = match.decide({ name: 'Мастер и Маргарита' }, [{ ...base, ntin: 'F1', updatedAt: 1000 }, { ...base, ntin: 'F2', updatedAt: 5000 }]);
+  assert.equal(fresh.pick.ntin, 'F2');
+  assert.match(fresh.reason, /2 карточек — выбрана по признаку «свежее»/);
+  // максимальная схожесть важнее всего
+  assert.equal(pick({ name: 'Мастер и Маргарита', author: 'Булгаков' }, [{ ...base, ntin: 'S1' }, { ntin: 'S2', nameRu: 'Мастер и Маргарита роман', brand: 'Булгаков' }]), 'S1');
 });
 
 // ---------- builder ----------
@@ -194,13 +223,23 @@ test('поиск: ISBN → одна карточка → found (isbn); проб�
   } finally { undo.reverse().forEach((u) => u()); }
 });
 
-test('поиск: без ISBN, похожие по названию → need_choice; ничего → not_in_nkt', async () => {
+test('поиск: без ISBN — выше 80 % авто (схожесть сохраняется), 60–80 % need_choice; ничего → not_in_nkt', async () => {
   const undo = [
     stub(products, 'enrich', async () => ({ enrichedAt: 1, isBook: true })),
-    stub(nkt, 'searchPublic', async () => ({ total: 2, items: [{ ntin: '0200256359062', nameRu: 'Книга: Мастер и Маргарита', category: 'Печатные книги', categoryCode: '1028-0001-0001-100008367', tnved: '4901990000', country: 'RU' }, { ntin: '0200325650984', nameRu: 'МАСТЕР И МАРГАРИТА', category: 'Печатные книги' }] })),
+    stub(nkt, 'searchPublic', async () => ({ total: 2, items: [{ ntin: '0200256359062', nameRu: 'Книга: Мастер и Маргарита', category: 'Печатные книги', categoryCode: '1028-0001-0001-100008367', tnved: '4901990000', country: 'RU', updatedAt: 1 }, { ntin: '0200325650984', nameRu: 'МАСТЕР И МАРГАРИТА', category: 'Печатные книги', updatedAt: 2 }] })),
   ];
   try {
     const ctx = service.__test.createContext({ dry: true });
+    const auto = { sku: 'A0', name: 'Мастер и Маргарита', status: 'no_barcode' };
+    await service.__test.searchOne(auto, ctx, { settings: { autoName: true }, generated: new Set() });
+    assert.equal(auto.status, 'found');
+    assert.equal(auto.matchSource, 'name');
+    assert.equal(auto.ntin, '0200325650984'); // обе 100 % — самая свежая
+    assert.equal(auto.matchScore, 1);
+    assert.equal(auto.autoCandidates.length, 2);
+    assert.match(auto.note, /Автопривязка: схожесть 100%/);
+
+    undo.push(stub(nkt, 'searchPublic', async () => ({ total: 2, items: [{ ntin: '0200256359062', nameRu: 'Мастер и Маргарита. Булгаков М.А.', category: 'Печатные книги', categoryCode: '1028-0001-0001-100008367', tnved: '4901990000', country: 'RU' }, { ntin: '0200325650984', nameRu: 'Мастер и Маргарита. Комментарии к роману', category: 'Печатные книги' }] })));
     const rec = { sku: 'A1', name: 'Мастер и Маргарита', status: 'no_barcode' };
     await service.__test.searchOne(rec, ctx, { settings: { autoName: true }, generated: new Set() });
     assert.equal(rec.status, 'need_choice');
@@ -506,10 +545,10 @@ test('ИИ: уверенный выбор → «Найдено» (ИИ); сом�
   const aiMatch = require('../lib/ntin/ai-match');
   const cands = [
     { ntin: '0200256359062', nameRu: 'Мастер и Маргарита. Булгаков М.А.', category: 'Печатные книги' },
-    { ntin: '0200325650984', nameRu: 'Мастер и Маргарита (комментарии)', category: 'Печатные книги' },
+    { ntin: '0200325650984', nameRu: 'Мастер и Маргарита. Комментарии к роману', category: 'Печатные книги' },
   ];
   const BULG = 'Мастер и Маргарита. Булгаков М.А.';
-  const COMM = 'Мастер и Маргарита (комментарии)';
+  const COMM = 'Мастер и Маргарита. Комментарии к роману';
   let answer = { name: BULG, confidence: 0.93, reason: 'то же издание' };
   const queries = [];
   const undo = [
@@ -591,4 +630,97 @@ test('Отправить все в Kaspi: только найденные без
   assert.equal(records.F.status, 'done');
   assert.match(records.F.note, /уже есть штрихкод/);
   assert.equal(records.A.status, 'found');
+});
+
+test('Kaspi через кабинет: 429 «Limit exceeded» — попытка не считается, повтор через час', async () => {
+  const env = { url: process.env.KASPI_WORKER_URL, code: process.env.GB_ACCESS_CODE, via: process.env.NTIN_KASPI_VIA };
+  process.env.KASPI_WORKER_URL = 'https://worker.example';
+  process.env.GB_ACCESS_CODE = 'test-secret';
+  delete process.env.NTIN_KASPI_VIA;
+  const undo = [stub(products, 'uploadViaWorker', async () => ({ uploaded: 2, accepted: false, status: 429, result: '{"logUid":"x","msg":"Limit exceeded"}', responses: [] }))];
+  try {
+    const ctx = service.__test.createContext({ dry: false });
+    const recs = [{ sku: 'A', status: 'found', ntin: '0200256359062', kaspiTries: 1 }, { sku: 'B', status: 'kaspi_error', ntin: '0200256359062' }];
+    const res = await service.__test.sendKaspi(recs, ctx);
+    assert.equal(res.limited, true);
+    assert.deepEqual(recs.map((r) => r.status), ['found', 'found']);
+    assert.equal(recs[0].kaspiTries, 1);
+    assert.equal(recs[0].lastError, '');
+    assert.match(recs[0].note, /повторит сам через час/);
+    assert.equal(service.__test.kaspiDue(recs[0]), false);
+    assert.equal(service.__test.kaspiDue(recs[0], Date.now() + 61 * 60_000), true);
+  } finally {
+    undo.forEach((u) => u());
+    for (const [k, v] of [['KASPI_WORKER_URL', env.url], ['GB_ACCESS_CODE', env.code], ['NTIN_KASPI_VIA', env.via]]) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
+  }
+});
+
+test('дубли НКТ: лучший дубль выше 80 → USE_EXISTING с его NTIN; 80 и ниже — выбор вручную', async () => {
+  const calls = [];
+  let dups = [];
+  const undo = [
+    stub(store, 'settings', async () => ({ autoThreshold: 80 })),
+    stub(nkt, 'duplicates', async () => dups),
+    stub(nkt, 'duplicateDecision', async (...a) => { calls.push(a); }),
+  ];
+  try {
+    const ctx = service.__test.createContext({ dry: false });
+    dups = [{ ntin: '0200325650984', name: 'Мастер и Маргарита (подарочное)', similarity: 82 }, { ntin: '0200256359062', name: 'Мастер и Маргарита', similarity: 88 }];
+    const rec = { sku: 'D1', nktRequestId: '77', name: 'Мастер и Маргарита' };
+    await service.__test.handleDuplicates(rec, ctx);
+    assert.deepEqual(calls, [['77', 'USE_EXISTING', '0200256359062']]);
+    assert.equal(rec.status, 'nkt_moderation');
+    dups = [{ ntin: '0200256359062', name: 'Мастер и Маргарита', similarity: 80 }];
+    const rec2 = { sku: 'D2', nktRequestId: '78', name: 'Мастер и Маргарита' };
+    await service.__test.handleDuplicates(rec2, ctx);
+    assert.equal(calls.length, 1);
+    assert.equal(rec2.status, 'nkt_duplicates');
+  } finally { undo.reverse().forEach((u) => u()); }
+});
+
+test('порог автопривязки в настройках: 60–99, по умолчанию 80', async () => {
+  let saved = null;
+  const undo = [stub(store, 'saveSettings', async (p) => { saved = p; return { settings: { autoThreshold: 80, ...p } }; })];
+  try {
+    await service.saveSettings({ autoThreshold: '85' });
+    assert.deepEqual(saved, { autoThreshold: 85 });
+    await assert.rejects(service.saveSettings({ autoThreshold: 40 }), /от 60 до 99/);
+  } finally { undo.forEach((u) => u()); }
+});
+
+test('«Исправить» автопривязку: новый NTIN уходит в Kaspi, старый штрихкод в кабинете не даёт «Готово»', async () => {
+  const sent = [];
+  let saved = {};
+  const old = { sku: 'F1', name: 'Мастер и Маргарита', status: 'done', ntin: '0200325650984', ntinName: 'Комментарии', matchSource: 'name', matchScore: 0.82,
+    autoCandidates: [{ ntin: '0200325650984', name: 'Комментарии', score: 0.82 }, { ntin: '0200256359062', name: 'Мастер и Маргарита. Булгаков', score: 0.78, url: 'https://nationalcatalog.kz/product/1' }] };
+  const env = { url: process.env.KASPI_WORKER_URL, code: process.env.GB_ACCESS_CODE, dry: process.env.NTIN_DRY_RUN };
+  process.env.KASPI_WORKER_URL = 'https://worker.example';
+  process.env.GB_ACCESS_CODE = 'test-secret';
+  process.env.NTIN_DRY_RUN = 'false';
+  const undo = [
+    stub(store, 'records', async () => ({ F1: { ...old } })),
+    stub(store, 'saveRecords', async (c) => { saved = { ...saved, ...c }; return { persisted: true }; }),
+    stub(store, 'appendLog', async () => {}),
+    stub(products, 'uploadViaWorker', async (items) => { sent.push(items); return { accepted: true, status: 200 }; }),
+  ];
+  try {
+    const r = await service.action('choose', { sku: 'F1', ntin: '0200256359062' });
+    assert.deepEqual(sent, [[{ sku: 'F1', barcode: '0200256359062' }]]);
+    const rec = saved.F1;
+    assert.equal(r.record.ntin, '0200256359062');
+    assert.equal(rec.status, 'kaspi_pending');
+    assert.equal(rec.prevNtin, '0200325650984');
+    assert.equal(rec.autoFixed, true);
+    assert.equal(rec.matchScore, 0.78);
+    assert.equal(rec.autoCandidates.length, 2);
+    const ctx = service.__test.createContext({ dry: false });
+    const records = { F1: rec };
+    service.confirmFromCabinet([{ sku: 'F1', barcode: '0200325650984' }], records, ctx);
+    assert.equal(records.F1.status, 'kaspi_pending'); // в кабинете ещё старый
+    service.confirmFromCabinet([{ sku: 'F1', barcode: '0200256359062' }], records, ctx);
+    assert.equal(records.F1.status, 'done');
+  } finally {
+    undo.reverse().forEach((u) => u());
+    for (const [k, v] of [['KASPI_WORKER_URL', env.url], ['GB_ACCESS_CODE', env.code], ['NTIN_DRY_RUN', env.dry]]) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
+  }
 });

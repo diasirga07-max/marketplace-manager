@@ -3,7 +3,8 @@
 // «🏷 NTIN»: сравнение названий товара и карточек НКТ. Чистые функции, без сети.
 // Схожесть = 0.85 × доля общих слов (с допуском на окончания) + 0.15 × Jaro–Winkler всей строки, 0…1.
 
-const AUTO_SCORE = 0.92; // автопривязка по названию: ровно один кандидат не ниже этого
+const AUTO_SCORE = 0.92; // «уверенное» совпадение названий (решение по дублю на ручной проверке и т.п.)
+const AUTO_THRESHOLD = 80; // порог автопривязки по умолчанию, %: лучший кандидат ВЫШЕ порога → привязать
 const MIN_SCORE = 0.6; // ниже — «Нет в НКТ»
 const MAX_CANDIDATES = 5;
 
@@ -117,20 +118,81 @@ function bestScore(product, candidate) {
   return best;
 }
 
+// Язык строки по буквам: казахские буквы → kk, кириллица → ru, латиница → en.
+function langOfText(text) {
+  const t = String(text || '');
+  if (/[әғқңөұүһі]/i.test(t)) return 'kk';
+  if (/[а-яё]/i.test(t)) return 'ru';
+  if (/[a-z]/i.test(t)) return 'en';
+  return '';
+}
+
+// Язык товара: поле «язык» (Русский / Казахский / English / kk…), иначе — по названию.
+function langOf(value, fallbackText = '') {
+  const v = String(value || '').toLowerCase();
+  if (/каз|қаз|kaz|^kk/.test(v)) return 'kk';
+  if (/рус|rus|^ru/.test(v)) return 'ru';
+  if (/англ|eng|^en/.test(v)) return 'en';
+  return langOfText(fallbackText);
+}
+
+// Издательство / бренд товара совпадает с брендом или производителем карточки.
+function publisherMatches(publisher, candidate) {
+  const mine = tokens(publisher).filter((t) => t.length >= 3);
+  if (!mine.length) return false;
+  const hay = tokens([candidate.brand, candidate.manufacturer].filter(Boolean).join(' '));
+  return mine.some((w) => hay.some((h) => h === w || (w.length >= 5 && h.startsWith(w.slice(0, w.length - 1)))));
+}
+
+function threshold(value) {
+  const n = Number(value);
+  if (!Number.isFinite(n) || n <= 0) return AUTO_THRESHOLD / 100;
+  return n > 1 ? n / 100 : n;
+}
+
+// Несколько кандидатов выше порога — порядок: схожесть (целые %) → автор → издательство/бренд → язык →
+// у карточки есть GTIN → самая свежая карточка.
+function rankStrong(product, list) {
+  const lang = langOf(product.language, product.title || product.name);
+  const keyed = list.map((c) => ({
+    c,
+    pct: Math.round((c.score || 0) * 100),
+    author: product.author && c.authorOk ? 1 : 0,
+    publisher: publisherMatches(product.publisher, c) ? 1 : 0,
+    lang: lang && langOfText(c.nameRu || c.nameKk || c.shortNameRu) === lang ? 1 : 0,
+    gtin: /^\d{8,14}$/.test(String(c.gtin || '')) ? 1 : 0,
+    fresh: Number(c.updatedAt) || 0,
+  }));
+  keyed.sort((a, b) => b.pct - a.pct || b.author - a.author || b.publisher - a.publisher || b.lang - a.lang || b.gtin - a.gtin || b.fresh - a.fresh || (b.c.score || 0) - (a.c.score || 0));
+  return keyed;
+}
+
+const WHY = [['author', 'автор'], ['publisher', 'издательство'], ['lang', 'язык'], ['gtin', 'есть GTIN'], ['fresh', 'свежее']];
+
 // Кандидаты поиска НКТ → решение по названию.
-//   { decision: 'auto', pick } — ровно один ≥ 0.92 и автор совпал (если известен) и автопривязка включена;
-//   { decision: 'choice', candidates } — есть ≥ 0.6;
-//   { decision: 'none' } — нет ни одного ≥ 0.6.
-function decide(product, items, { autoName = true } = {}) {
+//   { decision: 'auto', pick, reason } — лучший кандидат выше порога (по умолчанию 80 %) и автопривязка включена;
+//   { decision: 'choice', candidates } — есть ≥ 60 %;
+//   { decision: 'none' } — нет ни одного ≥ 60 %.
+function decide(product, items, { autoName = true, threshold: limit } = {}) {
   const scored = (Array.isArray(items) ? items : [])
     .filter((c) => c && c.ntin)
     .map((c) => ({ ...c, score: bestScore(product, c), authorOk: authorMatches(product.author, c) }))
     .sort((a, b) => b.score - a.score);
-  const strong = scored.filter((c) => c.score >= AUTO_SCORE);
-  if (autoName && strong.length === 1 && strong[0].authorOk) return { decision: 'auto', pick: strong[0], scored };
+  const t = threshold(limit);
+  const strong = scored.filter((c) => c.score > t);
+  if (autoName && strong.length) {
+    const ranked = rankStrong(product, strong);
+    const [first, second] = ranked;
+    let reason = `схожесть ${first.pct}%`;
+    if (second) {
+      const by = second.pct === first.pct ? WHY.find(([k]) => first[k] !== second[k]) : null;
+      reason += `; выше порога ${strong.length} карточек${by ? ` — выбрана по признаку «${by[1]}»` : ' — выбрана с наибольшей схожестью'}`;
+    }
+    return { decision: 'auto', pick: first.c, reason, strong: strong.length, scored };
+  }
   const good = scored.filter((c) => c.score >= MIN_SCORE).slice(0, MAX_CANDIDATES);
   if (good.length) return { decision: 'choice', candidates: good, scored };
   return { decision: 'none', scored };
 }
 
-module.exports = { AUTO_SCORE, MAX_CANDIDATES, MIN_SCORE, authorMatches, bestScore, decide, jaroWinkler, normalize, similarity, titleOnly, tokenScore, tokens };
+module.exports = { AUTO_SCORE, AUTO_THRESHOLD, MAX_CANDIDATES, MIN_SCORE, authorMatches, langOf, langOfText, publisherMatches, rankStrong, threshold, bestScore, decide, jaroWinkler, normalize, similarity, titleOnly, tokenScore, tokens };
