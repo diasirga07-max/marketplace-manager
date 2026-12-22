@@ -210,13 +210,14 @@ async function loadCatalog(){
 }
 
 /* ---------- Заказано у поставщика (Google Таблица через API) ---------- */
-const supplier={ready:false,error:'',items:{},saving:new Set()};
+const SUPPLIER_REFRESH_MS=600000; // «Заказано» перечитываем раз в 10 минут, после ошибки — через 2 минуты
+const supplier={loadedAt:0,ready:false,error:'',items:{},saving:new Set()};
 async function loadSupplier(){
   try{
     const r=await fetch(SUPPLIER_API+'&_='+Date.now(),{cache:'no-store'});
     const j=await r.json().catch(()=>({}));
     if(!r.ok||!j.ok)throw new Error(j.error||('HTTP '+r.status));
-    supplier.items=j.items||{};supplier.ready=true;supplier.error='';
+    supplier.items=j.items||{};supplier.ready=true;supplier.error='';supplier.loadedAt=Date.now();
   }catch(e){console.warn('Finance: supplier orders load failed',e);supplier.error=String(e&&e.message||e)}
   schedule(10);
 }
@@ -515,7 +516,7 @@ function boot(){
     mo.observe(body,{childList:true,subtree:true});
   }
   loadCatalog();loadSupplier();schedule(0);
-  setInterval(()=>{if(document.visibilityState==='visible')loadSupplier()},120000);
+  setInterval(()=>{if(document.visibilityState==='visible'&&(supplier.error||Date.now()-supplier.loadedAt>=SUPPLIER_REFRESH_MS))loadSupplier()},120000);
 }
 if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',boot,{once:true});else boot();
 
