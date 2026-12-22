@@ -66,13 +66,42 @@ async function readBlob(url) {
 const BLOB_ONLY = /^kwb-/;
 
 // Migration: the first read of a key that is not in Blob yet copies it from the Google Sheet.
-async function migrate(key) {
+// When the sheet answers that it has no such key either, an «absent» marker is saved in Blob: without it
+// every request asked the slow sheet again (section settings that were never changed cost up to 40 s per
+// «AI: KZ + RU»). The marker has savedAt 0, so any real value sorts after it. A failed sheet read
+// (fresh: true throws) leaves no marker and is tried again later.
+const SHEET_WAIT_MS = 40_000;
+const RETRY_MS = 60_000;
+const ADOPTING = new Map(); // key → running migration, shared by parallel requests
+const MISSED = new Map(); // key → time until which quick reads do not wait for the sheet again
+
+function adopt(key) {
+  if (ADOPTING.has(key)) return ADOPTING.get(key);
+  const work = (async () => {
+    const entry = await sheetStore.get(key, { fresh: true });
+    await writeBlob(key, entry || { savedAt: 0, value: null, absent: true });
+    console.log(`[cards] хранилище: ${key} ${entry ? 'перенесён из Google-таблицы в Blob' : 'нет в Google-таблице — отмечено в Blob'}`);
+    MISSED.delete(key);
+    return entry || null;
+  })().finally(() => ADOPTING.delete(key));
+  ADOPTING.set(key, work);
+  waitUntil(work.catch((e) => console.warn(`[cards] хранилище: ${key} не прочитан из Google-таблицы —`, e.message)));
+  return work;
+}
+
+// deadline (ms): do not keep the user waiting longer; the migration goes on in the background.
+async function migrate(key, deadline) {
   if (BLOB_ONLY.test(key)) return null;
-  const entry = await sheetStore.get(key).catch(() => null);
-  if (!entry) return null;
-  await writeBlob(key, entry);
-  console.log(`[cards] хранилище: ${key} перенесён из Google-таблицы в Blob`);
-  return entry;
+  if (deadline && (MISSED.get(key) || 0) > Date.now()) return null;
+  let timer;
+  const limit = new Promise((resolve) => { timer = setTimeout(() => resolve(undefined), deadline || SHEET_WAIT_MS); });
+  try {
+    const entry = await Promise.race([adopt(key).catch(() => undefined), limit]);
+    if (entry === undefined) MISSED.set(key, Date.now() + RETRY_MS);
+    return entry || null;
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 async function writeBlob(key, entry) {
@@ -91,8 +120,8 @@ async function writeBlob(key, entry) {
   }).catch((e) => console.warn('[cards] Blob cleanup', e.message)));
 }
 
-async function get(key, { fresh = false } = {}) {
-  if (!configured()) return sheetStore.get(key, { fresh });
+async function get(key, { fresh = false, deadline = 0 } = {}) {
+  if (!configured()) return sheetStore.get(key, { fresh, deadline });
   const mem = MEM.get(key);
   if (!fresh && mem && Date.now() - mem.readAt < 2000) return mem.entry;
   const t = Date.now();
@@ -102,9 +131,10 @@ async function get(key, { fresh = false } = {}) {
     let entry = null;
     if (latest) {
       entry = mem && mem.url === latest.url ? mem.entry : await readBlob(latest.url);
+      if (entry && entry.absent) entry = null;
       MEM.set(key, { entry, url: latest.url, readAt: Date.now() });
     } else {
-      entry = await migrate(key);
+      entry = await migrate(key, deadline);
       if (entry) MEM.set(key, { entry, url: '', readAt: Date.now() });
     }
     STATE.lastReadMs = Date.now() - t;

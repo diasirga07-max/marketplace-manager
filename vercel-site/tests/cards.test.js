@@ -464,7 +464,7 @@ test('blob store: versions are immutable, latest wins, sheet copy runs in backgr
   require.cache[blobPath] = { id: blobPath, filename: blobPath, loaded: true, exports: fakeBlob };
   require.cache[storePath] = { id: storePath, filename: storePath, loaded: true, exports: {
     durable: () => true,
-    async get(key) { sheetReads.push(key); return key === 'learn' ? { savedAt: 1, value: [{ category: 'X' }] } : null; },
+    async get(key) { sheetReads.push(key); if (key === 'slow') return new Promise((r) => { setTimeout(() => r(null), 300); }); if (key === 'broken') throw new Error('timeout'); return key === 'learn' ? { savedAt: 1, value: [{ category: 'X' }] } : null; },
     async set(key, value) { sheetWrites.push(key); return { persisted: true }; },
     status: () => ({}),
   } };
@@ -492,6 +492,24 @@ test('blob store: versions are immutable, latest wins, sheet copy runs in backgr
     await new Promise((r) => setTimeout(r, 10));
     assert.deepEqual(await store.getValue('kwb-queue', [], { fresh: true }), [{ id: 'j1' }]);
     assert.ok(!sheetWrites.includes('kwb-queue'), 'no Google Sheet history copy for kwb-* keys (shared Sheets quota)');
+    // a key that the sheet does not have either is looked up there once, not on every request
+    const reads = (k) => sheetReads.filter((x) => x === k).length;
+    assert.deepEqual(await store.getValue('settings', { d: 1 }), { d: 1 });
+    assert.deepEqual(await store.getValue('settings', { d: 1 }, { fresh: true }), { d: 1 });
+    assert.deepEqual(await store.getValue('settings', { d: 1 }, { fresh: true }), { d: 1 });
+    assert.equal(reads('settings'), 1);
+    await store.set('settings', { d: 2 });
+    assert.deepEqual(await store.getValue('settings', {}, { fresh: true }), { d: 2 }, 'a real value wins over the marker');
+    // slow sheet: a read with a deadline does not wait, the second one does not wait at all
+    const t = Date.now();
+    assert.equal(await store.getValue('slow', 'x', { deadline: 40 }), 'x');
+    assert.equal(await store.getValue('slow', 'x', { deadline: 40 }), 'x');
+    assert.ok(Date.now() - t < 200, 'deadline respected');
+    assert.equal(reads('slow'), 1);
+    // a failed sheet read is not remembered as «no such key»
+    assert.equal(await store.getValue('broken', 'x'), 'x');
+    assert.ok(![...blobs.keys()].some((k) => k.includes('/broken/')));
+    await new Promise((r) => setTimeout(r, 350));
   } finally {
     global.fetch = realFetch;
     delete process.env.BLOB_READ_WRITE_TOKEN;
@@ -1032,6 +1050,45 @@ test('description KZ/RU: the 250-word limit cuts each language, the Russian part
   assert.ok(cr.countWords(parts.ru) > 60, 'Russian part kept');
   assert.ok(body.indexOf('Бұл кітап') < body.indexOf('Это очень'), 'Kazakh comes first');
   assert.match(parts.ru, /читателей\.$/, 'Russian ends at a full sentence');
+});
+
+test('Gemini 503 / 429 / bad JSON: next model, second round, one repeat of a broken answer', async () => {
+  const realFetch = global.fetch;
+  const load = () => {
+    globalThis.__GB_CARDS_AI_DOWN = { until: 0, reason: '', model: '' };
+    delete require.cache[require.resolve('../lib/cards/ai')];
+    return require('../lib/cards/ai');
+  };
+  const fail = (status) => ({ ok: false, status, json: async () => ({ error: { message: status === 429 ? 'quota' : 'high demand' } }) });
+  const ok = (text) => ({ ok: true, status: 200, json: async () => ({ candidates: [{ content: { parts: [{ text }] } }] }) });
+  const good = JSON.stringify({ ru: 'Книга для детей.', kk: 'Балаларға арналған кітап.' });
+  let seen = [];
+  try {
+    process.env.GEMINI_API_KEY = 'k';
+    for (const status of [503, 429]) {
+      const m = load(); seen = [];
+      global.fetch = async (url) => { seen.push(url); return /3\.5-flash-lite/.test(url) ? fail(status) : ok(good); };
+      assert.match(await m.rewriteDescription({}, { title: 't', description: 'd' }), /^Балаларға/);
+      assert.equal(seen.length, 2);
+      await m.rewriteDescription({}, { title: 't', description: 'd' });
+      assert.match(seen[2], /3\.1-flash-lite/, 'the overloaded model is not asked first again');
+    }
+    let m = load(); let n = 0;
+    global.fetch = async () => { n += 1; return n <= 3 ? fail(503) : ok(good); };
+    assert.match(await m.rewriteDescription({}, { title: 't', description: 'd' }), /^Балаларға/, 'second round');
+    m = load(); n = 0;
+    global.fetch = async () => { n += 1; return ok(n === 1 ? '{"kk":"Балаларға' : good); };
+    assert.match(await m.rewriteDescription({}, { title: 't', description: 'd' }), /^Балаларға/, 'broken JSON is repeated');
+    assert.equal(n, 2);
+    m = load(); n = 0;
+    global.fetch = async () => { n += 1; return fail(503); };
+    await assert.rejects(m.rewriteDescription({}, { title: 't', description: 'd' }), /Gemini перегружен/);
+    assert.equal(n, 6);
+  } finally {
+    global.fetch = realFetch;
+    delete process.env.GEMINI_API_KEY;
+    load();
+  }
 });
 
 test('Gemini description: Kazakh translation first, then Russian; no Kazakh → clear error', async () => {

@@ -40,35 +40,82 @@ async function callModel(model, system, user, { maxTokens, timeout, signal, json
   return { r, body };
 }
 
+// A model that is overloaded (5xx), out of quota (429), silent or unknown (404) is put at the end of
+// the queue for a while: the next request starts with a model that works.
+const COOL_MS = { missing: 60 * 60_000, quota: 60_000, busy: 30_000 };
+
+function cooling() {
+  return DOWN.cool || (DOWN.cool = {});
+}
+
+function modelOrder() {
+  const cool = cooling();
+  const t = Date.now();
+  const rest = (m) => (cool[m] && cool[m].until > t ? cool[m] : null);
+  const list = [...new Set(MODELS)].filter((m) => !(rest(m) && rest(m).why === 'missing'));
+  return [...list.filter((m) => !rest(m)), ...list.filter((m) => rest(m))];
+}
+
+const sleep = (ms) => new Promise((resolve) => { setTimeout(resolve, ms); });
+
 // req is unused (kept for the call sites); json: ask Gemini for a JSON answer.
-async function chat(req, system, user, { maxTokens = 2000, timeout = 20000, signal, json = false } = {}) {
+// timeout is the limit for the WHOLE call, retries included; attemptTimeout — for one request.
+// Overload (503) is frequent and short: the next model is asked at once, then a second round after a pause.
+async function chat(req, system, user, { maxTokens = 2000, timeout = 20000, attemptTimeout = Math.max(12_000, timeout / 2), signal, json = false } = {}) {
   if (!apiKey()) throw new Error('AI недоступен: нет ключа GEMINI_API_KEY');
   if (DOWN.until > Date.now()) throw new Error(DOWN.reason);
-  const models = DOWN.model ? [DOWN.model, ...MODELS.filter((m) => m !== DOWN.model)] : MODELS;
-  for (const model of models) {
-    let res;
-    try {
-      res = await callModel(model, system, user, { maxTokens, timeout, signal, json });
-    } catch (error) {
-      if (error && (error.name === 'TimeoutError' || error.name === 'AbortError')) throw new Error(`AI недоступен: Gemini не ответил за ${Math.round(timeout / 1000)} с`);
-      throw new Error('AI недоступен: нет связи с Gemini');
+  const deadline = Date.now() + timeout;
+  const cool = (model, why) => { cooling()[model] = { why, until: Date.now() + COOL_MS[why] }; };
+  let lastReason = '';
+  for (let round = 0; round < 2; round += 1) {
+    if (round) {
+      if (deadline - Date.now() < 3000) break;
+      await sleep(800);
     }
-    const { r, body } = res;
-    if (r.status === 404) continue; // model not available for this key — try the next one
-    if (!r.ok) {
-      const message = String((body.error && (body.error.message || body.error.status)) || '');
-      const reason = friendly(r.status, message);
-      console.warn(`[cards] Gemini ${model} ${r.status}: ${message.slice(0, 200)}`);
-      if ([400, 401, 403, 429].includes(r.status)) Object.assign(DOWN, { until: Date.now() + (r.status === 429 ? 60_000 : 10 * 60_000), reason });
-      throw new Error(reason);
+    const models = modelOrder();
+    let quota = 0;
+    let quotaReason = '';
+    for (const model of models) {
+      const left = deadline - Date.now();
+      if (signal && signal.aborted) throw new Error('AI недоступен: запрос отменён');
+      if (left < 1000) break;
+      let res;
+      try {
+        res = await callModel(model, system, user, { maxTokens, timeout: Math.round(Math.min(left, attemptTimeout)), signal, json });
+      } catch (error) {
+        if (signal && signal.aborted) throw new Error(`AI недоступен: Gemini не ответил за ${Math.round(timeout / 1000)} с`);
+        const slow = error && (error.name === 'TimeoutError' || error.name === 'AbortError');
+        lastReason = slow ? `AI недоступен: Gemini не ответил за ${Math.round(timeout / 1000)} с` : 'AI недоступен: нет связи с Gemini';
+        console.warn(`[cards] Gemini ${model}: ${slow ? 'нет ответа вовремя' : 'нет связи'} — следующая модель`);
+        cool(model, 'busy');
+        continue;
+      }
+      const { r, body } = res;
+      if (r.status === 404) { cool(model, 'missing'); continue; } // not available for this key
+      if (!r.ok) {
+        const message = String((body.error && (body.error.message || body.error.status)) || '');
+        const reason = friendly(r.status, message);
+        console.warn(`[cards] Gemini ${model} ${r.status}: ${message.slice(0, 200)}`);
+        if (r.status === 429) { quota += 1; quotaReason = reason; lastReason = reason; cool(model, 'quota'); continue; }
+        if (r.status >= 500) { lastReason = 'AI недоступен: Gemini перегружен, попробуйте через минуту'; cool(model, 'busy'); continue; }
+        if ([400, 401, 403].includes(r.status)) Object.assign(DOWN, { until: Date.now() + 10 * 60_000, reason });
+        throw new Error(reason);
+      }
+      const parts = (body.candidates && body.candidates[0] && body.candidates[0].content && body.candidates[0].content.parts) || [];
+      const text = parts.map((p) => p.text || '').join('').trim();
+      if (!text) { lastReason = 'AI недоступен: пустой ответ Gemini'; continue; }
+      DOWN.model = model;
+      delete cooling()[model];
+      return text;
     }
-    DOWN.model = model;
-    const parts = (body.candidates && body.candidates[0] && body.candidates[0].content && body.candidates[0].content.parts) || [];
-    const text = parts.map((p) => p.text || '').join('').trim();
-    if (!text) throw new Error('AI недоступен: пустой ответ Gemini');
-    return text;
+    const available = modelOrder().length;
+    if (!available) break;
+    if (quota >= available) { // every model is out of quota: no point in asking again right away
+      Object.assign(DOWN, { until: Date.now() + COOL_MS.quota, reason: quotaReason });
+      throw new Error(quotaReason);
+    }
   }
-  throw new Error('AI недоступен: модель Gemini Flash-Lite не найдена');
+  throw new Error(lastReason || 'AI недоступен: модель Gemini Flash-Lite не найдена');
 }
 
 function aiStatus() {
@@ -319,8 +366,24 @@ async function rewriteTitle(req, { title, brand, wb }) {
 
 // Kaspi description in two languages: first the Kazakh translation, then the Russian text
 // (each ≈ 80–100 words, so both fit the 250-word limit together with the copyright block).
-async function rewriteDescription(req, { title, description, wb }) {
+// A broken answer (cut JSON, no Kazakh part) is asked for once more within the same total time.
+const DESCRIPTION_MS = 40_000;
+
+async function rewriteDescription(req, input) {
+  const deadline = Date.now() + DESCRIPTION_MS;
+  try {
+    return await describeOnce(req, input, DESCRIPTION_MS);
+  } catch (error) {
+    const left = deadline - Date.now();
+    if (!error.badAnswer || left < 8000) throw error;
+    console.warn(`[cards] AI описание: ${error.message} — повтор`);
+    return describeOnce(req, input, left);
+  }
+}
+
+async function describeOnce(req, { title, description, wb }, timeout) {
   let raw;
+  let answered = false;
   try {
     const out = await chat(req,
       'Ты пишешь уникальные описания товаров для Kaspi.kz на двух языках. '
@@ -330,11 +393,13 @@ async function rewriteDescription(req, { title, description, wb }) {
       + 'по смыслу полностью, с тем же числом абзацев. Название книги, автора и бренд не переводи. '
       + 'Ответь только JSON {"kk":"<описание на казахском>","ru":"<описание на русском>"}; абзацы внутри текста разделяй \\n\\n.',
       `Название: ${title}\nИсходное описание:\n${String(description || '').slice(0, 4000)}\n\nХарактеристики:\n${optionsText(wb && wb.options).slice(0, 1500)}`,
-      { maxTokens: 4000, timeout: 40000, json: true });
+      { maxTokens: 4000, timeout, attemptTimeout: 15_000, json: true });
+    answered = true;
     raw = extractJson(out);
   } catch (error) {
     const err = new Error(error.message.startsWith('AI') ? error.message : `AI недоступен: ${error.message}`);
     err.code = 'ai_unavailable';
+    err.badAnswer = answered;
     throw err;
   }
   const kk = cleanDescription(raw && raw.kk);
@@ -343,6 +408,7 @@ async function rewriteDescription(req, { title, description, wb }) {
   if (!kk || !cr.isKazakh(kk)) {
     const err = new Error('ИИ не вернул перевод на казахский — попробуйте ещё раз');
     err.code = 'ai_unavailable';
+    err.badAnswer = true;
     throw err;
   }
   return cr.joinLangs(kk, ru);
