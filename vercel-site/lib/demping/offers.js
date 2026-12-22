@@ -5,6 +5,8 @@
 // Формат сверен с github.com/nurzhanme/kaspi-offers-py и с живым ответом:
 //   { offers: [{ merchantId, merchantName, merchantSku, price, kaspiDelivery, preorder, … }], total, offersCount }
 // Kaspi может ответить 403/429/капчей — тогда 2 повтора с паузой, затем ошибка «Kaspi не отдал цены».
+// Через ретранслятор капча (403 / HTML-страница) выпадает случайно — такие коды ещё раз уходят в ретранслятор
+// в конце запуска (отдельными пачками), и только потом ошибка; цена демпинга при ошибке прежняя.
 // С серверов Vercel (AWS) витрина закрыта: POST → 405 Not Allowed, GET → 429, и с impit тоже.
 // Транспорты (fetchMany):
 //   1. ретранслятор Google Apps Script (kaspi-offers-relay/Code.gs), если заданы
@@ -30,6 +32,7 @@ const RETRYABLE = new Set([403, 405, 408, 425, 429, 500, 502, 503, 504]);
 const RELAY_TIMEOUT_MS = 90_000;  // на одну пачку (KASPI_RELAY_TIMEOUT_MS, 5–240 с)
 const RELAY_BATCH = 5;            // кодов в одном вызове ретранслятора (KASPI_RELAY_BATCH, до 50)
 const RELAY_PARALLEL = 2;         // одновременных вызовов ретранслятора (KASPI_RELAY_PARALLEL, 1–2)
+const RELAY_BLOCK_RETRIES = 1;     // капча (403 / HTML) через ретранслятор — ещё раз в конце запуска
 const RELAY_MIN_START_MS = 15_000; // до дедлайна меньше — новую пачку не начинаем, коды ждут следующего запуска
 
 const STATE = globalThis.__GB_DEMPING_OFFERS || (globalThis.__GB_DEMPING_OFFERS = { impit: new Map() });
@@ -398,9 +401,14 @@ async function fetchMany(codes, options = {}) {
   const deadline = Number(options.deadline) || 0;
   const relay = options.relay === undefined ? relayConfig() : options.relay;
   const results = new Map();
-  const stats = { relay: 0, direct: 0, relayFailed: 0, relayTimedOut: 0, relayBatches: 0, relayError: '', deferred: 0 };
+  const stats = { relay: 0, direct: 0, relayFailed: 0, relayTimedOut: 0, relayBatches: 0, relayError: '', deferred: 0, blockedRetried: 0, blockedRecovered: 0 };
   const done = async (code, result) => { results.set(code, result); await onResult(code, result); };
   const direct = [];
+  // Капча Kaspi выпадает случайно (тот же код в следующем запросе отвечает 200), поэтому коды с капчей
+  // откладываются и в конце ещё раз уходят в ретранслятор отдельными пачками (новый вызов Apps Script —
+  // обычно другой IP Google). Не хватило времени или снова капча — ошибка как раньше, цена прежняя.
+  const blocked = new Map(); // code → последняя ошибка
+  const tries = new Map();
   if (relay) {
     const size = Math.max(1, relay.batch || RELAY_BATCH);
     const batches = [];
@@ -445,14 +453,21 @@ async function fetchMany(codes, options = {}) {
           await done(code, { ok: false, error: relayTimeoutError(`ретранслятор ${item.error ? String(item.error).slice(0, 80) : 'не успел запросить код'}`) });
           continue;
         }
-        stats.relay += 1;
+        if (!blocked.has(code)) stats.relay += 1; // повтор после капчи не считаем второй раз
         try {
           const json = parseRelayItem(item);
           const offers = offersOf(json);
+          if (blocked.has(code)) { blocked.delete(code); stats.blockedRecovered += 1; }
           await done(code, { ok: true, value: { code, cityId, offers, total: Math.max(totalOf(json, offers.length), offers.length), transport: 'relay', attempts: [{ transport: 'relay', status: item.status, ms: Number(item.ms) || 0 }], checkedAt: Date.now() } });
         } catch (error) {
           error.transport = 'relay';
           error.attempts = [{ transport: 'relay', status: item.status || null, error: error.message }];
+          if (error.kind === 'blocked' && (tries.get(code) || 0) < RELAY_BLOCK_RETRIES) {
+            tries.set(code, (tries.get(code) || 0) + 1);
+            blocked.set(code, error);
+            continue; // результат — после повтора
+          }
+          blocked.delete(code);
           await done(code, { ok: false, error });
         }
       }
@@ -478,6 +493,18 @@ async function fetchMany(codes, options = {}) {
       }
     };
     await Promise.all(Array.from({ length: Math.min(Math.max(1, relay.parallel || 1), batches.length) }, worker));
+    // Повтор кодов с капчей — теми же пачками, пока есть время.
+    if (blocked.size && !shouldStop()) {
+      const again = [...blocked.keys()];
+      stats.blockedRetried = again.length;
+      batches.length = 0;
+      for (let i = 0; i < again.length; i += size) batches.push(again.slice(i, i + size));
+      next = 0;
+      await Promise.all(Array.from({ length: Math.min(Math.max(1, relay.parallel || 1), batches.length) }, worker));
+      console.log(`[DEMPING] капча Kaspi: повторно запрошено ${again.length}, получено ${stats.blockedRecovered}`);
+    }
+    // Не успели повторить (время запуска) или повтор тоже не прошёл и ещё не отдан — прежняя ошибка.
+    for (const [code, error] of blocked) if (!results.has(code) && !direct.includes(code)) await done(code, { ok: false, error });
   } else {
     direct.push(...ids);
   }
