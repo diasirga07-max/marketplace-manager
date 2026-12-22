@@ -226,7 +226,7 @@
   const ordersFinanceAddon=`
   function gbLoadOrdersFinance(){
     if(window.GB_ORDERS_FINANCE_LOADED||document.getElementById('gbOrdersFinanceRuntime'))return;
-    fetch('/gb-orders-finance.js?v=20261121-1',{cache:'no-store'})
+    fetch('/gb-orders-finance.js?v=20261222-1',{cache:'no-store'})
       .then(r=>{if(!r.ok)throw new Error('orders finance '+r.status);return r.text()})
       .then(code=>{const s=document.createElement('script');s.id='gbOrdersFinanceRuntime';s.textContent=code;document.body.appendChild(s)})
       .catch(e=>console.error('Orders finance columns load failed',e));

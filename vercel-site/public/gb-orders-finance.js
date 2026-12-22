@@ -292,6 +292,8 @@ function ensureStyle(){
 #ot .gb-fin-badge.ok{background:#ecfdf3;color:#067647;border:1px solid #abefc6}
 #ot .gb-fin-badge.part{background:#fffaeb;color:#b54708;border:1px solid #fedf89}
 #ot .gb-fin-badge.none{background:#f2f4f7;color:#475467;border:1px solid #e4e7ec}
+#ot tr.gb-fin-ordered>td{background:var(--gb-green-soft,#ecfdf3)}
+#ot tr.gb-fin-ordered:hover>td{background:color-mix(in srgb,var(--gb-green,#34c759) 22%,transparent)}
 #ot .gb-fin-edit{display:flex;gap:4px;align-items:center;margin-top:6px}
 #ot .gb-fin-edit input{width:64px;padding:5px 6px;border:1px solid #d0d5dd;border-radius:7px;font:700 12px Arial,sans-serif}
 #ot .gb-fin-edit button{padding:5px 8px;border:1px solid #d0d5dd;border-radius:7px;background:#fff;font:800 11px Arial,sans-serif;cursor:pointer}
@@ -329,11 +331,16 @@ function cellsHtml(x){
     :'<b class="'+(x.profit>=0?'gb-fin-pos':'gb-fin-neg')+'">'+(x.profit>0?'+':'')+money(x.profit)+'</b>';
   return[sale,w,p,null];
 }
+// Заказано всё нужное количество — такую строку красим в зелёный целиком.
+function isFullyOrdered(x,sku){
+  const rec=supplier.items[normSku(sku)],n=rec?Number(rec.qty)||0:0;
+  return n>0&&n>=(x?x.qty:0);
+}
 function orderedHtml(x,sku){
   const key=normSku(sku),need=x?x.qty:0,rec=supplier.items[key],n=rec?Number(rec.qty)||0:0;
   let badge;
   if(!supplier.ready&&!supplier.error)badge='<span class="gb-fin-badge none">Загрузка…</span>';
-  else if(n>0&&n>=need)badge='<span class="gb-fin-badge ok">✓ Заказано: '+n+' шт</span>';
+  else if(isFullyOrdered(x,sku))badge='<span class="gb-fin-badge ok">✓ Заказано: '+n+' шт</span>';
   else if(n>0)badge='<span class="gb-fin-badge part">Заказано '+n+' из '+need+'</span>';
   else badge='<span class="gb-fin-badge none">Не заказано</span>';
   const busy=supplier.saving.has(key);
@@ -342,7 +349,8 @@ function orderedHtml(x,sku){
 }
 function setCell(td,html){
   if(td.dataset.gbFinHtml===html)return;
-  if(td.contains(document.activeElement))return; // не сбиваем ввод
+  const active=document.activeElement;
+  if(active&&active.tagName==='INPUT'&&td.contains(active))return; // не сбиваем ввод; фокус на кнопке «Сохранить» обновлению не мешает
   td.dataset.gbFinHtml=html;td.innerHTML=html;
 }
 function ensureScrollWrapper(table){
@@ -437,6 +445,7 @@ function ensure(){
     const html=cellsHtml(x);
     for(let i=0;i<3;i++)setCell(fin[i],html[i]);
     setCell(fin[3],orderedHtml(x,sku));
+    tr.classList.toggle('gb-fin-ordered',isFullyOrdered(x,sku));
     visible.push({sku,x});
   }
 
