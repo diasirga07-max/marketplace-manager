@@ -9,7 +9,7 @@ const API='/api/data';
 const PAGE=100;
 const TABS=[['todo','Без штрихкода'],['choice','Нужен выбор'],['auto','Привязано автоматически'],['moderation','На модерации НКТ'],['data','Нужны данные / категория'],['errors','Отклонено / Ошибки'],['done','Готово']];
 const PILL={no_barcode:'muted',found:'info',need_choice:'warn',not_in_nkt:'muted',need_data:'warn',need_category:'warn',nkt_draft:'info',nkt_moderation:'info',nkt_revision:'warn',nkt_duplicates:'warn',nkt_rejected:'bad',nkt_cancelled:'bad',kaspi_pending:'info',kaspi_error:'bad',sku_error:'bad',error:'bad',done:'good',cabinet:'good'};
-const SRC={isbn:'ISBN',name:'название',ai:'ИИ',manual:'вручную',created:'создан'};
+const SRC={isbn:'ISBN',name:'название',ai:'ИИ',best:'самый похожий',manual:'вручную',created:'создан'};
 const S={open:false,data:null,loading:false,error:'',tab:'todo',q:'',shown:PAGE,sel:new Set(),openSku:'',busy:'',running:false,stop:false,progress:'',overflow:'',timer:null};
 
 const $=(s,r=document)=>r.querySelector(s);
@@ -139,7 +139,7 @@ function tabOf(x){
   return 'todo';
 }
 // «Привязано автоматически» — отдельный взгляд поверх статусов: по названию / ИИ (и исправленные из них).
-function isAuto(x){const r=x.rec;return Boolean(r&&r.ntin&&(r.matchSource==='name'||r.matchSource==='ai'||r.autoFixed))}
+function isAuto(x){const r=x.rec;return Boolean(r&&r.ntin&&(r.matchSource==='name'||r.matchSource==='ai'||r.matchSource==='best'||r.autoFixed))}
 const pct=v=>v==null||v===''?'':Math.round(Number(v)*100)+'%';
 function label(s){if(s==='cabinet')return 'Со штрихкодом';return (S.data&&S.data.statuses&&S.data.statuses[s])||s}
 function filtered(){
@@ -152,6 +152,7 @@ function filtered(){
 }
 // Готовы к записи в Kaspi: найден NTIN (13 цифр), в кабинете штрихкода нет. sel — только из выбранных.
 function sendable(sel){return rowsOf(S.data).filter(x=>(!x.barcode||(x.rec&&x.rec.prevNtin&&x.barcode===x.rec.prevNtin))&&x.rec&&/^\d{13}$/.test(x.rec.ntin||'')&&['found','kaspi_error'].includes(x.rec.status)&&(!sel||!sel.size||sel.has(x.sku)))}
+function bestQueue(sel){return rowsOf(S.data).filter(x=>x.rec&&x.rec.status==='need_choice'&&Array.isArray(x.rec.candidates)&&x.rec.candidates.some(c=>/^\d{13}$/.test(c.ntin||''))&&(!sel||!sel.size||sel.has(x.sku)))}
 function aiQueue(){return rowsOf(S.data).filter(x=>x.rec&&x.rec.status==='need_choice'&&!x.rec.aiCheckedAt)}
 function tabCounts(){const c={};for(const x of rowsOf(S.data)){const t=tabOf(x);c[t]=(c[t]||0)+1;if(isAuto(x))c.auto=(c.auto||0)+1}return c}
 
@@ -188,7 +189,9 @@ function head(d){
 
 function sendRow(d){
   const all=sendable(null).length,sel=S.sel.size?sendable(S.sel).length:0,ai=aiQueue().length,aiOn=d.settings.ai!==false;
-  if(!all&&!(ai&&aiOn))return '';
+  const best=bestQueue(null).length,bestSel=S.sel.size?bestQueue(S.sel).length:0;
+  const bestBtn=best?`<button class="gnt-btn" data-act="choose-best" ${S.busy?'disabled':''} title="У каждого товара «Нужен выбор» берётся кандидат НКТ с наибольшей схожестью, NTIN уходит в Kaspi. Проверить и исправить — вкладка «Привязано автоматически».">⭐ Привязать самого похожего (${nf.format(bestSel||best)}${bestSel?' выбранных':''})</button>`:'';
+  if(!all&&!(ai&&aiOn)&&!best)return '';
   return `<div class="gnt-row">${all?`<button class="gnt-btn primary" data-act="kaspi-all" ${S.busy?'disabled':''}>📤 Отправить ${sel?`выбранные (${nf.format(sel)})`:`все найденные (${nf.format(all)})`} в Kaspi</button>`:''}${ai&&aiOn?`<button class="gnt-btn" data-act="ai-choice" ${S.busy?'disabled':''}>🤖 ИИ: разобрать «Нужен выбор» (${nf.format(ai)})</button>`:''}</div>`;
 }
 
@@ -415,6 +418,7 @@ async function onClick(e){
   if(act==='sel-all'){filtered().forEach(x=>S.sel.add(x.sku));render();return}
   if(act==='kaspi-all')return sendAllKaspi();
   if(act==='ai-choice')return aiChoice();
+  if(act==='choose-best')return chooseBest();
   if(act==='sel-page'){filtered().slice(0,S.shown).forEach(x=>S.sel.add(x.sku));render();return}
   if(act==='toggle'){S.openSku=S.openSku===sku?'':sku;renderList();return}
   if(act==='run')return runAuto();
@@ -454,6 +458,21 @@ async function sendAllKaspi(){
     else if(r.error)toast(`Kaspi: ${r.error}`,'err');
     else if(r.dryRun)toast(`Пробный режим: ушло бы ${r.dry||r.total} штрихкодов`,'ok');
     else toast(r.total?`Загружено в кабинет Kaspi: ${r.sent} из ${r.total}`:(r.message||'Нечего отправлять'),r.sent||!r.total?'ok':'err');
+    S.sel.clear();
+  }catch(e){toast(e.message,'err')}
+  finally{S.busy='';load({silent:true})}
+}
+
+async function chooseBest(){
+  const d=S.data;if(!d||S.busy)return;
+  const sel=S.sel.size?bestQueue(S.sel):null,list=sel&&sel.length?sel:bestQueue(null);if(!list.length)return toast('Нет товаров «Нужен выбор» с кандидатами','err');
+  if(!confirm(`Привязать ${list.length} товаров «Нужен выбор»${sel&&sel.length?' из выбранных':''} к кандидату НКТ с наибольшей схожестью и записать NTIN в Kaspi?\n\nПроверить и исправить можно во вкладке «Привязано автоматически» (сортировка от низкой схожести).`+(d.dryRun?'\n\nПробный режим: в Kaspi ничего не отправится.':'')))return;
+  S.busy='choose-best';render();
+  try{
+    const r=await api('choose-best',{body:sel&&sel.length?{skus:list.map(x=>x.sku)}:{},timeout:300000});
+    const k=r.kaspi;
+    const kt=!k?'':k.later?' В Kaspi уйдут со следующим cron (идёт другая загрузка).':k.error?` Kaspi: ${k.error}`:r.dryRun?` Пробный режим: в Kaspi ушло бы ${k.dry||r.chosen}.`:` В Kaspi загружено: ${k.sent}.`;
+    toast(`Привязано: ${r.chosen}${r.skipped?`, без годных кандидатов: ${r.skipped}`:''}.${kt}`,k&&k.error&&!k.limited?'err':'ok');
     S.sel.clear();
   }catch(e){toast(e.message,'err')}
   finally{S.busy='';load({silent:true})}
