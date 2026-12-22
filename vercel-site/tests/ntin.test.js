@@ -724,3 +724,25 @@ test('«Исправить» автопривязку: новый NTIN уход�
     for (const [k, v] of [['KASPI_WORKER_URL', env.url], ['GB_ACCESS_CODE', env.code], ['NTIN_DRY_RUN', env.dry]]) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
   }
 });
+
+test('«Привязать самого похожего»: берётся кандидат с наибольшей схожестью', () => {
+  const { bestCandidate, applyBest, createContext } = service.__test;
+  const a = { ntin: '0200256359062', name: 'Шпагат джут 50 м', score: 0.71 };
+  const b = { ntin: '0200325650984', name: 'Шпагат 857521209 50 м, джут', score: 0.88 };
+  const bad = { ntin: '123', name: 'битый', score: 0.99 };
+  assert.equal(bestCandidate([a, bad, b]).ntin, b.ntin);
+  assert.equal(bestCandidate([{ ...a, score: 0.8, authorOk: false }, { ...b, score: 0.8, authorOk: true }]).ntin, b.ntin);
+  assert.equal(bestCandidate([bad]), null);
+
+  const ctx = createContext({ dry: true });
+  const rec = { sku: 'S1', status: 'need_choice', candidates: [a, b] };
+  assert.equal(applyBest(rec, ctx), true);
+  assert.equal(rec.status, 'found');
+  assert.equal(rec.ntin, b.ntin);
+  assert.equal(rec.matchSource, 'best');
+  assert.equal(rec.matchScore, 0.88);
+  assert.equal(rec.autoCandidates.length, 2); // для «Исправить» во вкладке «Привязано автоматически»
+  assert.equal(service.__test.kaspiDue(rec), true);
+  assert.equal(applyBest({ sku: 'S2', status: 'found', candidates: [a] }, ctx), false);
+  assert.equal(applyBest({ sku: 'S3', status: 'need_choice', candidates: [] }, ctx), false);
+});

@@ -10,6 +10,7 @@
 //   POST op=run      {skus?, limit?, all?}   «Запустить автоматически»: пачка поиск → Kaspi → заявки НКТ
 //   POST op=stop                        выключить автоматический режим (cron перестанет брать новые товары)
 //   POST op=settings {autoName?, autoAll?}
+//   POST op=choose-best {skus?}          «Нужен выбор» → кандидат с наибольшей схожестью → штрихкод в Kaspi
 //   POST op=cabinet                     обновить список товаров из кабинета Kaspi (воркер /products-barcodes)
 //   POST op=search|choose|manual|create|fix|kaspi|nkt-status|duplicate|reset  {sku, …}  действия по строке
 //   GET  op=cron                        Vercel Cron, каждые 30 минут
@@ -99,7 +100,7 @@ async function handler(req, res) {
       res.setHeader('Cache-Control', 'no-store, max-age=0');
       return res.end(text);
     }
-    if (op === 'run' || op === 'stop' || op === 'settings' || op === 'cabinet' || op === 'kaspi-all' || op === 'ai-choice' || ROW_OPS.has(op)) {
+    if (op === 'run' || op === 'stop' || op === 'settings' || op === 'cabinet' || op === 'kaspi-all' || op === 'ai-choice' || op === 'choose-best' || ROW_OPS.has(op)) {
       if (req.method !== 'POST') return send(res, 405, { ok: false, error: 'Используйте POST' });
       const b = body(req);
       if (op === 'run') return send(res, 200, await service.run({ skus: b.skus, limit: b.limit, all: b.all === true }), req);
@@ -108,6 +109,7 @@ async function handler(req, res) {
       if (op === 'cabinet') return send(res, 200, await service.refreshCabinet());
       if (op === 'kaspi-all') return send(res, 200, await service.sendAllKaspi({ skus: b.skus }));
       if (op === 'ai-choice') return send(res, 200, await service.aiChoice());
+      if (op === 'choose-best') return send(res, 200, await service.chooseBest({ skus: b.skus }), req);
       return send(res, 200, await service.action(op, b));
     }
     return send(res, 404, { ok: false, error: 'Неизвестная операция' });

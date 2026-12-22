@@ -925,6 +925,58 @@ async function sendAllKaspi({ skus } = {}) {
   }, 290_000, 'Штрихкоды уже загружаются в Kaspi — подождите пару минут');
 }
 
+// «Нужен выбор» → кандидат с наибольшей схожестью (при равной — совпал автор, затем порядок НКТ).
+function bestCandidate(candidates) {
+  const list = (Array.isArray(candidates) ? candidates : []).filter((c) => c && codes.validNtin(c.ntin));
+  if (!list.length) return null;
+  const score = (c) => (c.score == null ? -1 : Number(c.score) || 0);
+  return list.map((c, i) => ({ c, i })).sort((a, b) => score(b.c) - score(a.c) || (b.c.authorOk === true) - (a.c.authorOk === true) || a.i - b.i)[0].c;
+}
+
+function applyBest(rec, ctx) {
+  if (!rec || rec.status !== 'need_choice') return false;
+  const best = bestCandidate(rec.candidates);
+  if (!best) return false;
+  const all = rec.candidates.slice();
+  const pctText = best.score == null ? '' : ` ${Math.round(best.score * 100)}%`;
+  setFound(rec, { ntin: best.ntin, url: best.url, nameRu: best.name }, 'best', ctx, `Самый похожий из ${all.length} кандидатов${pctText} — выбран кнопкой`);
+  rec.matchScore = best.score == null ? null : Math.round(Number(best.score) * 1000) / 1000;
+  rec.autoCandidates = all;
+  rec.autoFixed = false;
+  rec.prevNtin = '';
+  rec.kaspiTries = 0;
+  rec.kaspiRetryAt = 0;
+  return true;
+}
+
+// «⭐ Привязать самого похожего»: все «Нужен выбор» (или выбранные) → лучший кандидат → штрихкод в Kaspi.
+async function chooseBest({ skus } = {}) {
+  const ctx = createContext({ source: 'user' });
+  return withLock('work', async () => {
+    const records = await store.records({ fresh: true });
+    let queue = Object.values(records).filter((r) => r.status === 'need_choice');
+    if (Array.isArray(skus) && skus.length) { const want = new Set(skus.map(String)); queue = queue.filter((r) => want.has(r.sku)); }
+    const chosen = [];
+    let skipped = 0;
+    for (const rec of queue) {
+      if (applyBest(rec, ctx)) chosen.push(rec);
+      else skipped += 1;
+    }
+    if (chosen.length) ctx.log({ sku: '', action: 'Самый похожий кандидат', target: 'nkt', request: `${chosen.length} товаров`, response: 'OK', ok: true });
+    let kaspiRes = null;
+    const due = chosen.filter((r) => kaspiDue(r));
+    if (due.length) {
+      if (kaspiVia() !== 'worker') kaspiRes = await sendKaspi(due, ctx);
+      else kaspiRes = await tryLock('kaspi', () => sendKaspi(due, ctx), 200_000);
+    }
+    await flush(ctx);
+    return {
+      ok: true, dryRun: ctx.dry, total: queue.length, chosen: chosen.length, skipped,
+      kaspi: kaspiRes ? { sent: kaspiRes.sent || 0, dry: kaspiRes.dry || 0, error: kaspiRes.error || '', limited: Boolean(kaspiRes.limited) } : (due.length ? { later: true } : null),
+    };
+  });
+}
+
 // «🤖 ИИ: разобрать «Нужен выбор»» по кнопке.
 async function aiChoice() {
   const ctx = createContext({ source: 'user' });
@@ -984,7 +1036,7 @@ async function action(op, b = {}) {
         if (!codes.validNtin(ntin)) throw bad('NTIN — 13 цифр с правильной контрольной цифрой');
         const cand = [...(rec.candidates || []), ...(rec.autoCandidates || [])].find((c) => c.ntin === ntin);
         // «Исправить» автопривязку: старый NTIN мог уже уйти в Kaspi — новый грузим поверх.
-        const wasAuto = rec.matchSource === 'name' || rec.matchSource === 'ai' || rec.autoFixed;
+        const wasAuto = rec.matchSource === 'name' || rec.matchSource === 'ai' || rec.matchSource === 'best' || rec.autoFixed;
         const prev = rec.ntin && rec.ntin !== ntin ? rec.ntin : rec.prevNtin || '';
         const keep = { autoCandidates: rec.autoCandidates, matchScore: rec.matchScore, autoName: rec.ntinName };
         setFound(rec, { ntin, url: cand ? cand.url : '', nameRu: cand ? cand.name : '' }, 'manual', ctx, op === 'manual' ? 'NTIN введён вручную' : 'Кандидат выбран вручную');
@@ -1244,6 +1296,7 @@ async function saveSettings(b) {
 
 module.exports = {
   aiChoice,
+  chooseBest,
   sendAllKaspi,
   confirmFromCabinet,
   kaspiVia,
@@ -1262,5 +1315,5 @@ module.exports = {
   saveSettings,
   state,
   tab,
-  __test: { aiDecide, aiResolve, kaspiAllQueue, createContext, handleDuplicates, kaspiDue, pendingSearch, pollOne, processBatch, searchOne, sendKaspi, createOne, cleanOverrides },
+  __test: { applyBest, bestCandidate, aiDecide, aiResolve, kaspiAllQueue, createContext, handleDuplicates, kaspiDue, pendingSearch, pollOne, processBatch, searchOne, sendKaspi, createOne, cleanOverrides },
 };
