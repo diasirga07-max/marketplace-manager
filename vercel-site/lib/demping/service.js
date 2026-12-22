@@ -17,6 +17,8 @@ const cronDeadlineMs = () => Number(process.env.GB_DEMPING_DEADLINE_MS) || 230_0
 const MANUAL_DEADLINE_MS = 240_000;
 const MANUAL_MAX = 60;
 const FLUSH_EVERY = 25;
+const CATALOG_WARM_MS = 25_000; // прогрев каталога «Прайс KASPI» в cron
+const TABLE_READ_MS = 60_000; // чтение листа «ДЕМПИНГ» в cron
 const SHEET_COPY_MS = 40_000; // после дедлайна проверки: копия в лист «ДЕМПИНГ» (запас до 300 с)
 const FEED_BUDGET_MS = 1500;
 const SEARCH_LIMIT = 60;
@@ -481,11 +483,29 @@ async function checkNow(skus) {
 async function warmCatalog() {
   const started = Date.now();
   try {
-    const entry = await catalogCache.refresh();
+    // Таблица перегружена — не ждём больше CATALOG_WARM_MS: проверка идёт по каталогу из кэша,
+    // а сборка доделается в фоне (или в следующий запуск).
+    const entry = await withTimeout(catalogCache.refresh(), CATALOG_WARM_MS);
     return { rows: entry.rows.length, ms: Date.now() - started };
   } catch (error) {
-    console.warn('Demping: каталог не прогрет', error.message);
+    console.warn('Demping: каталог не прогрет', error.message === 'timeout' ? `Google Таблица не ответила за ${CATALOG_WARM_MS / 1000} с — проверка по каталогу из кэша` : error.message);
     return { error: error.message, ms: Date.now() - started };
+  }
+}
+
+// Лист «ДЕМПИНГ» для cron: не дольше TABLE_READ_MS; не ответил — последний снимок (не старше суток).
+async function readTableForCron() {
+  try {
+    const table = await withTimeout(store.readTable({ patient: true }), TABLE_READ_MS);
+    await store.setTableSnapshot(table).catch((e) => console.warn('Demping: снимок листа не сохранён', e.message));
+    return table;
+  } catch (error) {
+    const snap = await store.getTableSnapshot();
+    if (snap && Array.isArray(snap.items) && Date.now() - (snap.at || 0) < 86_400_000) {
+      console.warn(`Demping: лист «ДЕМПИНГ» не прочитан (${error.message === 'timeout' ? `таблица не ответила за ${TABLE_READ_MS / 1000} с` : error.message}) — работаю по снимку от ${new Date(snap.at).toISOString()}`);
+      return { items: snap.items, cols: null, fromSnapshot: true };
+    }
+    throw error;
   }
 }
 
@@ -500,7 +520,7 @@ async function cron() {
   }
   await store.kv.setLock('check', 290_000);
   try {
-    const table = await store.readTable({ patient: true });
+    const table = await readTableForCron();
     const enabled = table.items.filter((row) => row.enabled).map((row) => row.sku);
     if (!enabled.length) {
       await refreshFeed({ settings, table }).catch(() => null);

@@ -52,10 +52,25 @@ const blobKv = globalThis.__GB_DEMPING_BLOB_KV || (globalThis.__GB_DEMPING_BLOB_
   salt: 'gb-demping',
   label: 'Демпинг',
   memMs: (key) => (key === 'feed' ? 20_000 : 3000),
-  migrate: (key) => sheetKv.get(key, { fresh: true }),
+  migrate: migrateFromSheet,
 }));
 
 const onBlob = () => blobKv.configured();
+
+// Перенос ключа из GB_Demping. Таблица бывает перегружена так, что не отвечает и за минуту, поэтому
+// сначала — последнее значение из памяти / Runtime Cache (раздел дублировал туда каждую запись и каждое
+// чтение листа, без похода в таблицу). Нет там — лист, но не дольше MIGRATE_SHEET_MS.
+// Ни там, ни там не получилось — ошибка (пусто поверх данных не пишется; следующий запуск повторит).
+const MIGRATE_SHEET_MS = 25_000;
+async function migrateFromSheet(key) {
+  const local = await sheetKv.get(key, { local: true }).catch(() => null);
+  if (local) return local;
+  let timer;
+  return Promise.race([
+    sheetKv.get(key, { fresh: true }),
+    new Promise((_, reject) => { timer = setTimeout(() => reject(new Error(`Google Таблица не ответила за ${MIGRATE_SHEET_MS / 1000} с`)), MIGRATE_SHEET_MS); }),
+  ]).finally(() => clearTimeout(timer));
+}
 
 const kv = {
   durable: () => onBlob() || sheetKv.durable(),
@@ -372,6 +387,20 @@ async function setCursor(value) {
   await kv.set('cron', value);
 }
 
+// Снимок листа «ДЕМПИНГ» (строки товаров) — для cron, когда таблица не ответила вовремя.
+async function getTableSnapshot() {
+  return kv.getValue('table', null).catch(() => null);
+}
+
+async function setTableSnapshot(table) {
+  const snap = { at: Date.now(), items: table.items.map(({ row, ...rest }) => ({ ...rest, row })) };
+  const prev = await getTableSnapshot();
+  // пишем, только если строки изменились или снимку больше часа — экономим операции хранилища
+  if (prev && Date.now() - (prev.at || 0) < 3600_000 && JSON.stringify(prev.items) === JSON.stringify(snap.items)) return prev;
+  await kv.set('table', snap);
+  return snap;
+}
+
 async function getFeed(options) {
   return kv.getValue('feed', null, options);
 }
@@ -402,7 +431,9 @@ module.exports = {
   getResults,
   getSettings,
   getTop,
+  getTableSnapshot,
   kv,
+  setTableSnapshot,
   mergeResults,
   normalizeSettings,
   readTable,
