@@ -260,7 +260,7 @@ test('fetchMany: при настроенном ретрансляторе — п
   const first = out.results.get(codes[0]).value;
   assert.deepEqual(first.offers.map((o) => [o.merchantId, o.price]), [['30418106', 2650], ['1', 2600]]);
   assert.equal(first.total, 2);
-  assert.deepEqual(out.stats, { relay: 45, direct: 0, relayFailed: 0, relayTimedOut: 0, relayBatches: 3, relayError: '', deferred: 0 });
+  assert.deepEqual(out.stats, { relay: 45, direct: 0, relayFailed: 0, relayTimedOut: 0, relayBatches: 3, relayError: '', deferred: 0, blockedRetried: 0, blockedRecovered: 0 });
 }));
 
 test('ответ ретранслятора по коду: 200 → цены, 405/капча → «Kaspi не отдал цены», status 0 → сеть, без кода → прямой запрос', withEnv(NO_TRANSPORT_ENV, async () => {
@@ -287,6 +287,36 @@ test('ответ ретранслятора по коду: 200 → цены, 405
     assert.equal(stats.relay, 3);
     assert.equal(stats.direct, 1);
   } finally { offers.fetchOffers = original; }
+}));
+
+test('капча через ретранслятор — код повторяется в конце запуска: со второго раза цены, иначе прежняя ошибка', withEnv(NO_TRANSPORT_ENV, async () => {
+  const calls = new Map();
+  const relayFetchImpl = async (url, init) => {
+    const { codes } = JSON.parse(init.body);
+    return new Response(JSON.stringify({ ok: true, results: codes.map((code) => {
+      const n = (calls.get(code) || 0) + 1;
+      calls.set(code, n);
+      if (code === '111' && n === 1) return { code, status: 403, body: '<html>captcha</html>' };
+      if (code === '222') return { code, status: 403, body: '<html>captcha</html>' };
+      return { code, status: 200, body: kaspiJson(code) };
+    }) }));
+  };
+  const got = [];
+  const { results, stats } = await offers.fetchMany(['111', '222', '333'], {
+    relay: { url: RELAY_URL, secret: SECRET, batch: 5 }, relayFetchImpl, pause: [0, 0],
+    fetchImpl: async () => { throw new Error('direct must not be used'); },
+    onResult: async (code, r) => got.push([code, r.ok]),
+  });
+  assert.equal(results.get('111').ok, true);
+  assert.equal(results.get('111').value.transport, 'relay');
+  assert.equal(results.get('222').ok, false);
+  assert.equal(results.get('222').error.kind, 'blocked');
+  assert.equal(results.get('333').ok, true);
+  assert.deepEqual([...calls.entries()], [['111', 2], ['222', 2], ['333', 1]]); // повтор — один раз
+  assert.deepEqual(got.map(([c]) => c).sort(), ['111', '222', '333']); // каждый код отдан ровно один раз
+  assert.equal(stats.relay, 3);
+  assert.equal(stats.blockedRetried, 2);
+  assert.equal(stats.blockedRecovered, 1);
 }));
 
 test('ретранслятор упал — те же коды запрашиваются напрямую; секрет не попадает в сообщения', withEnv(NO_TRANSPORT_ENV, async () => {
@@ -339,14 +369,16 @@ test('fetchMany: пачки по 5, не больше 2 вызовов ретр�
     out = await offers.fetchMany(codes, { relayFetchImpl, fetchImpl: async () => { throw new Error('direct must not be used'); } });
   } finally { console.log = originalLog; }
   const { results, stats } = out;
-  assert.deepEqual(sizes.sort((a, b) => b - a), [5, 5, 5, 5, 3]);
+  assert.deepEqual(sizes.sort((a, b) => b - a), [5, 5, 5, 5, 3, 1]); // 1 — повтор кода с 429/капчей
   assert.equal(peak, 2);
   assert.equal(results.size, 23);
   assert.ok([...results.values()].filter((r) => r.ok).every((r) => r.value.transport === 'relay'));
   assert.equal(results.get('200000007').error.kind, 'blocked'); // 429 и после повтора
-  assert.equal(stats.relayBatches, 5);
+  assert.equal(stats.relayBatches, 6);
+  assert.equal(stats.blockedRetried, 1);
+  assert.equal(stats.blockedRecovered, 0);
   const batchLines = lines.filter((l) => l.startsWith('[DEMPING] relay batch'));
-  assert.equal(batchLines.length, 5);
+  assert.equal(batchLines.length, 6);
   assert.ok(batchLines.some((l) => /^\[DEMPING\] relay batch codes=5 ms=\d+ script=2050 \| 200000000=200\/250ms 200000001=200\/250ms 200000002=200\/250ms 200000003=200\/250ms 200000004=200\/250ms$/.test(l)), batchLines.join('\n'));
   assert.ok(batchLines.some((l) => / script=4040 \| 200000005=200\/250ms 200000006=200\/250ms 200000007=429→429\/2240ms 200000008=200\/250ms 200000009=200\/250ms$/.test(l)), batchLines.join('\n'));
   assert.ok(lines.every((l) => !l.includes(SECRET)));
