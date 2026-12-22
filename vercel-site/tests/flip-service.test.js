@@ -157,7 +157,9 @@ test('photos → Blob, preview с листом «Авторское право»
   assert.equal(pv.payload.price, 2920);
   assert.ok(pv.warnings.some((w) => w.field === 'duplicates'));
   assert.equal(pv.submit.available, false);
-  await assert.rejects(service.submit({ id: draft.id }), (e) => e.code === 'flip_api_unconfirmed' && e.message === SUBMIT_BLOCKED);
+  await assert.rejects(service.submit({ id: draft.id }), (e) => e.code === 'confirm_required');
+  await assert.rejects(service.submit({ id: draft.id, confirm: true, previewHash: 'stale', origin: 'https://site.example' }), (e) => e.code === 'confirm_required');
+  await assert.rejects(service.submit({ id: draft.id, confirm: true, previewHash: pv.previewHash, origin: 'https://site.example' }), (e) => e.code === 'flip_api_unconfirmed' && e.message === SUBMIT_BLOCKED);
   const off = await service.save({ id: draft.id, patch: { copyright: false } });
   assert.equal((await service.preview({ id: off.draft.id, origin: 'https://site.example' })).payload.images.length, 4);
   assert.equal((await service.cron()).checked, 0);
