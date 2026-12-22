@@ -1,5 +1,7 @@
 'use strict';
 
+const crypto = require('node:crypto');
+const { createBlobKv } = require('./blob-kv');
 const {
   DAY_MS,
   DEFAULT_KASPI_RATE,
@@ -294,6 +296,46 @@ async function fetchTextWithRetry(url, label) {
   throw lastError || new Error(`${label}: ошибка загрузки`);
 }
 
+// Прайс KASPI читается CSV-выгрузкой общей Google Таблицы. В занятые минуты она не отвечает и за 30 с —
+// из-за этого падало фоновое обновление продаж («This operation was aborted»). Последний удачный CSV
+// хранится в Vercel Blob (если задан BLOB_READ_WRITE_TOKEN): таблица не ответила — каталог из памяти
+// экземпляра, иначе из этого снимка (не старше CATALOG_SNAPSHOT_MAX_MS). Снимок пишется, только если
+// прайс изменился или снимку больше CATALOG_SNAPSHOT_EVERY_MS.
+const CATALOG_SNAPSHOT_KEY = 'price-csv';
+const CATALOG_SNAPSHOT_EVERY_MS = 6 * 60 * 60_000;
+const CATALOG_SNAPSHOT_MAX_MS = 7 * 24 * 60 * 60_000;
+const catalogBlob = globalThis.__GB_SALES_CATALOG_BLOB || (globalThis.__GB_SALES_CATALOG_BLOB = createBlobKv({
+  ns: 'sales',
+  salt: 'gb-sales',
+  label: 'Продажи',
+  memMs: 60_000,
+}));
+
+function csvHash(csv) {
+  return crypto.createHash('sha256').update(csv).digest('hex').slice(0, 32);
+}
+
+async function saveCatalogSnapshot(csv) {
+  if (!catalogBlob.configured()) return;
+  try {
+    const hash = csvHash(csv);
+    const last = await catalogBlob.get(CATALOG_SNAPSHOT_KEY).catch(() => null);
+    const value = last && last.value;
+    if (value && value.hash === hash && Date.now() - last.savedAt < CATALOG_SNAPSHOT_EVERY_MS) return;
+    await catalogBlob.set(CATALOG_SNAPSHOT_KEY, { hash, csv });
+  } catch (error) {
+    console.warn('Прайс KASPI: снимок не сохранён', { error: error.message });
+  }
+}
+
+async function catalogFromSnapshot() {
+  if (!catalogBlob.configured()) return null;
+  const last = await catalogBlob.get(CATALOG_SNAPSHOT_KEY).catch(() => null);
+  if (!last || !last.value || typeof last.value.csv !== 'string') return null;
+  if (Date.now() - last.savedAt > CATALOG_SNAPSHOT_MAX_MS) return null;
+  return { catalog: buildCatalog(parseCsv(last.value.csv)), savedAt: last.savedAt };
+}
+
 async function loadCatalog(force = false) {
   if (!force && STATE.catalog && Date.now() - STATE.catalogAt < TTL.catalog) {
     return STATE.catalog;
@@ -302,10 +344,28 @@ async function loadCatalog(force = false) {
   const url =
     `https://docs.google.com/spreadsheets/d/${encodeURIComponent(SHEET_ID)}` +
     `/gviz/tq?tqx=out:csv&sheet=${encodeURIComponent(SHEET_NAME)}`;
-  const csv = await fetchTextWithRetry(url, 'Не удалось прочитать Прайс KASPI');
+  let csv;
+  try {
+    csv = await fetchTextWithRetry(url, 'Не удалось прочитать Прайс KASPI');
+  } catch (error) {
+    // Таблица не ответила: последний известный каталог вместо ошибки.
+    if (STATE.catalog) {
+      console.warn('Прайс KASPI не ответил — каталог из памяти', { ageMin: Math.round((Date.now() - STATE.catalogAt) / 60_000), error: error.message });
+      return STATE.catalog;
+    }
+    const snapshot = await catalogFromSnapshot();
+    if (snapshot) {
+      console.warn('Прайс KASPI не ответил — каталог из снимка', { ageMin: Math.round((Date.now() - snapshot.savedAt) / 60_000), error: error.message });
+      STATE.catalog = snapshot.catalog;
+      STATE.catalogAt = Date.now() - TTL.catalog; // при следующем обращении снова пробуем таблицу
+      return snapshot.catalog;
+    }
+    throw error;
+  }
   const catalog = buildCatalog(parseCsv(csv));
   STATE.catalog = catalog;
   STATE.catalogAt = Date.now();
+  await saveCatalogSnapshot(csv);
   return catalog;
 }
 
