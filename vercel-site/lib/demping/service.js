@@ -17,6 +17,7 @@ const cronDeadlineMs = () => Number(process.env.GB_DEMPING_DEADLINE_MS) || 230_0
 const MANUAL_DEADLINE_MS = 240_000;
 const MANUAL_MAX = 60;
 const FLUSH_EVERY = 25;
+const SHEET_COPY_MS = 40_000; // после дедлайна проверки: копия в лист «ДЕМПИНГ» (запас до 300 с)
 const FEED_BUDGET_MS = 1500;
 const SEARCH_LIMIT = 60;
 
@@ -440,10 +441,12 @@ async function checkProducts(skus, { source = 'manual', deadline, preload = {} }
       ? `[DEMPING] не успели до конца запуска: ${deferred} товаров — следующий запуск продолжит с них по курсору`
       : `[DEMPING] не успели проверить ${deferred} товаров — не хватило времени запроса, их данные не менялись`);
   }
+  // Копия результатов в видимый лист «ДЕМПИНГ» — только для просмотра (источник правды — хранилище).
+  // Таблица бывает перегружена: ждём не дольше, чем осталось до конца запуска (cron — 300 с на всё).
   try {
-    if (Object.keys(all).length) await store.writeResults(all);
+    if (Object.keys(all).length) await withTimeout(store.writeResults(all), Math.max(5_000, stopAt + SHEET_COPY_MS - Date.now()));
   } catch (error) {
-    console.warn('Demping: результаты не записаны в лист «ДЕМПИНГ»', error.message);
+    console.warn('Demping: результаты не записаны в лист «ДЕМПИНГ»', error.message === 'timeout' ? 'Google Таблица не ответила вовремя — запишутся в следующий запуск' : error.message);
   }
   await refreshFeed({ settings, table }).catch((e) => console.warn('Demping feed refresh', e.message));
   return {

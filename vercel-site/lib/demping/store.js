@@ -13,6 +13,7 @@
 
 const sheets = require('../google-sheets');
 const { createSheetStore } = require('../sheet-kv');
+const { createBlobKv } = require('../blob-kv');
 const { resolveColumns } = require('../column-map');
 const { DEFAULT_CITY } = require('./offers');
 
@@ -33,13 +34,41 @@ const DEFAULT_SETTINGS = Object.freeze({
   minProfit: 0,
 });
 
-const kv = createSheetStore({
+const sheetKv = createSheetStore({
   tab: 'GB_Demping',
   namespace: 'grants-book-demping-v1',
   globalKey: '__GB_DEMPING_KV',
   tag: 'grants-book-demping',
   label: 'Демпинг',
 });
+
+// Основное хранилище — Vercel Blob (lib/blob-kv.js), если задан BLOB_READ_WRITE_TOKEN: скрытый лист
+// GB_Demping в общей Google Таблице упирался в квоту чтений — чтение «results» шло по минуте, cron
+// не успевал за 300 с. Первое чтение ключа переносит его из листа; дальше лист не читается и не пишется.
+// Без токена — как раньше (память → Runtime Cache → лист). Блокировки — в Runtime Cache (как раньше).
+// feed отвечает прокси прайса: держим его в памяти 20 с, чтобы не делать list() на каждый запрос.
+const blobKv = globalThis.__GB_DEMPING_BLOB_KV || (globalThis.__GB_DEMPING_BLOB_KV = createBlobKv({
+  ns: 'demping',
+  salt: 'gb-demping',
+  label: 'Демпинг',
+  memMs: (key) => (key === 'feed' ? 20_000 : 3000),
+  migrate: (key) => sheetKv.get(key, { fresh: true }),
+}));
+
+const onBlob = () => blobKv.configured();
+
+const kv = {
+  durable: () => onBlob() || sheetKv.durable(),
+  get: (key, options) => (onBlob() ? blobKv.get(key, options) : sheetKv.get(key, options)),
+  getValue: (key, fallback, options) => (onBlob() ? blobKv.getValue(key, fallback, options) : sheetKv.getValue(key, fallback, options)),
+  set: (key, value, options) => (onBlob() ? blobKv.set(key, value) : sheetKv.set(key, value, options)),
+  status: () => (onBlob() ? { ...blobKv.status(), sheetLastError: sheetKv.status().lastError } : sheetKv.status()),
+  hasLock: (name) => sheetKv.hasLock(name),
+  setLock: (name, ttlMs) => sheetKv.setLock(name, ttlMs),
+  releaseLock: (name) => sheetKv.releaseLock(name),
+  blob: blobKv,
+  sheet: sheetKv,
+};
 
 const STATE = globalThis.__GB_DEMPING_STORE || (globalThis.__GB_DEMPING_STORE = { queue: Promise.resolve() });
 
