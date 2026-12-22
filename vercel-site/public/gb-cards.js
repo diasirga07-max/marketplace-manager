@@ -549,7 +549,9 @@ async function flipClick(act,t,e){
     case 'flip-back':if(flipDirty()&&!confirm('Есть несохранённые изменения. Выйти без сохранения?'))return true;setFlipDraft(null);F.preview=null;render();loadFlipData();return true;
     case 'flip-save':saveFlip();return true;
     case 'flip-preview':flipPreview();return true;
-    case 'flip-submit':notice((F.data&&F.data.flipApi&&F.data.flipApi.reason)||'Отправка на Flip не подключена','warn');return true;
+    case 'flip-submit':{const pv=F.preview;if(!pv||!pv.previewHash){notice('Сначала откройте предпросмотр','warn');return true}
+      if(!confirm(`Отправить карточку «${F.draft.title}» на Flip?`))return true;
+      try{await api('flip-submit',{body:{id:F.draft.id,confirm:true,previewHash:pv.previewHash},timeout:45000,label:'Отправка на Flip'});notice('Отправлено на Flip','ok');openFlipDraft(F.draft.id)}catch(err){notice(err.message,err.code==='flip_api_unconfirmed'?'warn':'err')}return true}
     case 'flip-delete':if(!confirm('Удалить черновик Flip? На Flip ничего не удаляется.'))return true;try{await api('flip-delete-draft',{body:{id}});setFlipDraft(null);F.preview=null;notice('Черновик удалён','ok');render();loadFlipData()}catch(err){notice(err.message,'err')}return true;
     case 'flip-price':{const d=F.draft;F.busy='price';renderBody();try{const r=await api('flip-price',{body:{id:d.id,article:d.article},label:'Цена из прайса'});d.article=r.article;d.basePrice=r.basePrice;d.markupPercent=r.markupPercent;d.price=r.price;d.priceBy='sheet';notice(`Цена: ${money(r.price)} (N ${money(r.basePrice)} + ${r.markupPercent} %) — сохраните черновик`,'ok')}catch(err){notice(err.message,'err')}F.busy='';renderBody();renderBar();return true}
     case 'flip-dups':{if(flipDirty()&&!(await saveFlip(true)))return true;F.busy='dups';renderBody();try{const r=await api('flip-duplicates',{body:{id:F.draft.id},timeout:45000,label:'Проверка дублей'});setFlipDraft(r.draft)}catch(err){notice(err.message,'err')}F.busy='';renderBody();renderBar();return true}
@@ -932,7 +934,7 @@ function bulkDescModal(){
       <option value="all">Все карточки (${counts.all||0})</option>
       <option value="draft">Только черновики (${counts.draft||0})</option>
       ${(S.tab&&S.tab!=='all'&&S.tab!=='draft')||S.q?`<option value="current">Как в текущем списке${S.q?` (поиск «${esc(S.q)}»)`:''}</option>`:''}
-    </select><div class="hint">ИИ переписывает описание каждой карточки по описанию с WB (или текущему) и сразу сохраняет. Лист «Авторское право» добавляется сам. У опубликованных карточек описание меняется здесь — в Kaspi оно попадёт после повторной отправки.</div></div>
+    </select><div class="hint">ИИ переписывает описание каждой карточки по описанию с WB (или текущему) и сразу сохраняет: сначала текст на казахском, потом на русском. Лист «Авторское право» добавляется сам. У опубликованных карточек описание меняется здесь — в Kaspi оно попадёт после повторной отправки.</div></div>
     <div id="gcBdMsg"></div>
     <div class="gc-row" style="justify-content:flex-end"><button class="gc-btn" data-close>Закрыть</button><button class="gc-btn red" id="gcBdStop" style="display:none">⏹ Остановить</button><button class="gc-btn green" id="gcBdGo">Запустить</button></div></div>`;
   document.body.appendChild(m);
@@ -1005,7 +1007,7 @@ function addModal(prefill=''){
     if(links.length>MAX_LINKS){notice(`За один раз можно до ${MAX_LINKS} ссылок`,'warn');return}
     running=true;inp.disabled=true;btn.disabled=true;btn.innerHTML='<span class="gc-spin"></span> Копируем…';$('#gcStop',m).style.display='';
     const rows=links.map(url=>({url,st:{},card:null,failed:false,done:false}));
-    const STEPS=[['wb','WB'],['cat','Категория'],['attr','Характеристики']];
+    const STEPS=[['wb','WB'],['cat','Категория'],['attr','Характеристики'],['desc','Описание KZ/RU']];
     const icon=x=>x&&x.state==='ok'?'✅':x&&x.state==='err'?'❌':x&&x.state==='run'?'<span class="gc-spin"></span>':'⏳';
     const draw=()=>{$('#gcAddMsg',m).innerHTML='<div class="gc-card" style="padding:10px 12px;display:grid;gap:8px;max-height:46vh;overflow:auto">'+rows.map((r,i)=>{
       const c=r.card,errs=STEPS.map(([k])=>r.st[k]).filter(x=>x&&x.state==='err');
@@ -1043,14 +1045,17 @@ function addModal(prefill=''){
   });
 }
 
-// Category and attributes are picked in separate requests (each step ≤ 20 s on the server).
+// Category, attributes and the description are separate requests (each step has its own server time).
+// The description is written by AI in two languages: Kazakh translation first, then Russian.
 // Returns true when a step failed — the draft exists anyway and opens for manual input.
 async function autoSteps(card,run){
+  let failed=false;
   try{const r=await run('cat',()=>api('auto-category',{body:{id:card.id},timeout:55000,label:'Категория Kaspi'}));card=r.card}
-  catch(e){return true}
-  if(!card.categoryCode)return true;
-  try{await run('attr',()=>api('auto-attributes',{body:{id:card.id},timeout:55000,label:'Характеристики Kaspi'}))}catch{return true}
-  return false;
+  catch(e){failed=true}
+  if(!failed&&card.categoryCode){try{await run('attr',()=>api('auto-attributes',{body:{id:card.id},timeout:55000,label:'Характеристики Kaspi'}))}catch{failed=true}}
+  else failed=true;
+  try{await run('desc',()=>api('ai-description-save',{body:{id:card.id},timeout:58000,label:'Описание KZ/RU'}))}catch{failed=true}
+  return failed;
 }
 
 function manualModal(url){
@@ -1072,7 +1077,7 @@ function manualModal(url){
     try{
       const r=await api('manual',{label:'Создание черновика',body:{sourceUrl:$('#gmUrl',m).value.trim(),title:$('#gmTitle',m).value,brand:$('#gmBrand',m).value,description:$('#gmDesc',m).value,
         options:lines('#gmOpts').map(l=>{const i=l.indexOf(':');return i>0?{name:l.slice(0,i).trim(),value:l.slice(i+1).trim()}:null}).filter(Boolean),images:lines('#gmImgs')},timeout:30000});
-      btn.innerHTML='<span class="gc-spin"></span> Подбираем категорию…';
+      btn.innerHTML='<span class="gc-spin"></span> Категория, характеристики, описание KZ/RU…';
       await autoSteps(r.card,async(k,fn)=>fn());
       m.remove();openCard(r.card.id,2);
     }catch(e){btn.disabled=false;btn.textContent='Создать черновик';$('#gmMsg',m).innerHTML=`<div class="gc-note err">${esc(e.message)}</div>`}
@@ -1200,7 +1205,7 @@ function step2Html(){
     ${c.isbn||/^WBBOOK/i.test(c.sku||'')?`<div class="gc-f"><label>ISBN ${isbnBadge(c.isbnSource)}</label><input class="gc-in${cls('isbn')}" data-f="isbn" value="${esc(c.isbn||'')}" inputmode="numeric" placeholder="978601…"><div class="hint">${esc(isbnHint(c.isbnSource))}</div></div>`:''}
     <div class="gc-f" style="grid-column:1/-1"><label>Название товара <span style="font-weight:500">(${esc((c.title||'').length)}/200)</span></label><div class="gc-row" style="flex-wrap:nowrap"><input class="gc-in${cls('title')}" data-f="title" value="${esc(c.title)}"><button class="gc-btn violet" data-act="ai-title" ${S.busy?'disabled':''}>${S.busy==='ai-title'?'<span class="gc-spin"></span>':'✨'} Дополнить AI</button></div></div>
     <div class="gc-f"><label>Бренд</label><input class="gc-in" data-f="brand" value="${esc(c.brand)}"><div class="hint">Если не указан — будет передан как NoName.</div></div>
-    <div class="gc-f" style="grid-column:1/-1"><div class="gc-row"><label style="margin-right:auto;font-size:12px;font-weight:700;color:var(--muted)">Описание <span id="gcDescWords" style="font-weight:600">${descWords(c.description)}</span></label><button class="gc-btn violet sm" data-act="ai-desc" ${S.busy?'disabled':''}>${S.busy==='ai-desc'?'<span class="gc-spin"></span>':'✨'} Дополнить AI</button></div><textarea class="gc-ta" data-f="description">${esc(c.description)}</textarea></div>
+    <div class="gc-f" style="grid-column:1/-1"><div class="gc-row"><label style="margin-right:auto;font-size:12px;font-weight:700;color:var(--muted)">Описание <span id="gcDescWords" style="font-weight:600">${descWords(c.description)}</span></label><button class="gc-btn violet sm" data-act="ai-desc" ${S.busy?'disabled':''}>${S.busy==='ai-desc'?'<span class="gc-spin"></span>':'✨'} AI: KZ + RU</button></div><textarea class="gc-ta" data-f="description">${esc(c.description)}</textarea></div>
   </div></div>
 ${photosHtml(c,cls)}
   <div class="gc-card"><div class="gc-row" style="margin-bottom:10px"><div class="gc-h" style="margin:0;margin-right:auto">Категория Kaspi и атрибуты</div>${c.categoryCode?`<button class="gc-btn violet sm" data-act="autofill" ${S.busy?'disabled':''} title="Сначала перенос с WB, затем AI заполняет только пустые поля">${S.busy==='autofill'?'<span class="gc-spin"></span>':'✨'} Заполнить пустые (WB → AI)</button>`:''}</div>

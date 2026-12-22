@@ -1009,3 +1009,65 @@ test('payload: attribute values fitted to Kaspi type, single/multi value and 255
   assert.deepEqual(attrs['Books*Genre'], ['a', 'b']);
   assert.equal(attrs['Books*Illustrated'], true);
 });
+
+// ---------- description: Kazakh translation first, then Russian ----------
+test('description KZ/RU: Kazakh is detected by its letters, split keeps the order', () => {
+  const kk = 'Контрастты кітапша сәбидің көру қабілетін дамытуға көмектеседі.';
+  const ru = 'Контрастная книжка помогает развивать зрение малыша.';
+  assert.equal(cr.isKazakh(kk), true);
+  assert.equal(cr.isKazakh(ru), false);
+  assert.equal(cr.isKazakh('Книга подарена бабушке Қамажай на юбилей, очень красивая и большая.'), false, 'one Kazakh name does not make a paragraph Kazakh');
+  assert.deepEqual(cr.splitLangs(`${kk}\n\n${ru}`), { kk, ru });
+  assert.equal(cr.joinLangs(kk, ru), `${kk}\n\n${ru}`);
+});
+
+test('description KZ/RU: the 250-word limit cuts each language, the Russian part is never lost', () => {
+  const kk = 'Бұл кітап балаларға арналған өте қызықты және пайдалы басылым болып табылады. '.repeat(20).trim();
+  const ru = 'Это очень интересная книга для детей и взрослых читателей. '.repeat(20).trim();
+  const out = cr.applyBlock(cr.joinLangs(kk, ru), {});
+  assert.ok(cr.countWords(out) <= 250, String(cr.countWords(out)));
+  const body = cr.stripBlock(out, [cr.DEFAULT_TEXT]);
+  const parts = cr.splitLangs(body);
+  assert.ok(cr.countWords(parts.kk) > 60, 'Kazakh part kept');
+  assert.ok(cr.countWords(parts.ru) > 60, 'Russian part kept');
+  assert.ok(body.indexOf('Бұл кітап') < body.indexOf('Это очень'), 'Kazakh comes first');
+  assert.match(parts.ru, /читателей\.$/, 'Russian ends at a full sentence');
+});
+
+test('Gemini description: Kazakh translation first, then Russian; no Kazakh → clear error', async () => {
+  delete require.cache[require.resolve('../lib/cards/ai')];
+  const realFetch = global.fetch;
+  try {
+    process.env.GEMINI_API_KEY = 'k';
+    globalThis.__GB_CARDS_AI_DOWN = { until: 0, reason: '', model: '' };
+    const aiMod = require('../lib/cards/ai');
+    let answer = { ru: 'Контрастная книжка для малышей.\n\nПодходит с рождения.', kk: 'Сәбилерге арналған контрастты кітапша.\n\nТуғаннан бастап қолайлы.' };
+    let prompt = '';
+    global.fetch = async (url, init) => {
+      prompt = JSON.parse(init.body).systemInstruction.parts[0].text;
+      return { ok: true, status: 200, json: async () => ({ candidates: [{ content: { parts: [{ text: JSON.stringify(answer) }] } }] }) };
+    };
+    const text = await aiMod.rewriteDescription({}, { title: 'Первые слова', description: 'Книжка' });
+    assert.equal(text, 'Сәбилерге арналған контрастты кітапша.\n\nТуғаннан бастап қолайлы.\n\nКонтрастная книжка для малышей.\n\nПодходит с рождения.');
+    assert.match(prompt, /казахский/);
+    answer = { ru: 'Контрастная книжка для малышей.', kk: '' };
+    await assert.rejects(aiMod.rewriteDescription({}, { title: 't', description: 'd' }), /перевод на казахский/);
+  } finally {
+    global.fetch = realFetch;
+    delete process.env.GEMINI_API_KEY;
+    globalThis.__GB_CARDS_AI_DOWN = { until: 0, reason: '', model: '' };
+    delete require.cache[require.resolve('../lib/cards/ai')];
+  }
+});
+
+test('AI description of a bilingual card: only the Russian part goes to the AI, result is KZ then RU', async () => {
+  const { service, deps } = fakes();
+  let sent = '';
+  deps.ai.rewriteDescription = async (req, { description }) => { sent = description; return 'Жаңа сипаттама, балаларға арналған кітап.\n\nНовое описание книги для детей.'; };
+  const { card } = await service.createFromWb({}, { url: '1' });
+  const bilingual = 'Ескі қазақша сипаттама, кітап балаларға арналған.\n\nСтарое русское описание книги.';
+  const r = await service.aiDescription({}, { id: card.id, description: bilingual });
+  assert.equal(sent, 'Старое русское описание книги.');
+  assert.ok(r.description.startsWith('Жаңа сипаттама'), r.description);
+  assert.ok(r.description.indexOf('Новое описание') > 0);
+});
