@@ -20,9 +20,15 @@ test('Демпинг в Vercel Blob: первое чтение переноси�
   const fake = fakeSdk();
   const sheetReads = [];
   const sheetData = { results: { savedAt: 1, value: { A1: { price: 1000 } } } };
+  const cached = { settings: { savedAt: 2, value: { botEnabled: true, mode: 'live' } } }; // Runtime Cache
   const origGet = store.kv.sheet.get;
   const origSet = store.kv.sheet.set;
-  store.kv.sheet.get = async (key, opts) => { sheetReads.push([key, opts && opts.fresh]); if (key === 'boom') throw new Error('Google Таблица не ответила'); return sheetData[key] || null; };
+  store.kv.sheet.get = async (key, opts) => {
+    if (opts && opts.local) return cached[key] || null;
+    sheetReads.push([key, opts && opts.fresh]);
+    if (key === 'boom') throw new Error('Google Таблица не ответила');
+    return sheetData[key] || null;
+  };
   store.kv.sheet.set = async () => { throw new Error('лист не должен писаться'); };
   store.kv.blob.__setSdk(fake);
   try {
@@ -41,6 +47,14 @@ test('Демпинг в Vercel Blob: первое чтение переноси�
     await assert.rejects(store.kv.get('boom', { fresh: true }), /не ответила/);
     assert.equal([...fake.files.keys()].some((k) => k.includes('/boom/')), false);
     assert.equal(store.storageStatus().storage, 'vercel-blob');
+    // есть в Runtime Cache — перенос без похода в таблицу
+    const s = await store.getSettings({ fresh: true });
+    assert.equal(s.botEnabled, true);
+    assert.equal(s.mode, 'live');
+    assert.equal(sheetReads.filter(([k]) => k === 'settings').length, 0);
+    // снимок листа: пишется при изменении, читается обратно
+    await store.setTableSnapshot({ items: [{ sku: 'A1', enabled: true, row: 2 }] });
+    assert.deepEqual((await store.getTableSnapshot()).items, [{ sku: 'A1', enabled: true, row: 2 }]);
   } finally {
     store.kv.sheet.get = origGet;
     store.kv.sheet.set = origSet;
