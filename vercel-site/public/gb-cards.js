@@ -9,7 +9,7 @@ const API='/api/cards';
 const STANDALONE=Boolean(window.GB_CARDS_STANDALONE);
 const TABS=[['all','Все'],['draft','Черновик'],['review','На проверке Kaspi'],['published','Опубликован'],['error','Ошибка']];
 const ST={draft:['Черновик','muted'],pending:['На проверке Kaspi','warn'],review:['На проверке Kaspi','warn'],published:['Опубликован','ok'],error:['Ошибка','err']};
-const S={settings:null,sel:new Set(),pending:[],working:new Set(),results:[],batch:null,photoMenu:'',designStyle:null,open:false,view:'list',section:'kaspi',flip:{data:null,error:'',loading:false,selected:new Set(),draft:null,draftOrig:'',probe:null,tab:'all',urls:'',batch:null,busy:'',step:'',preview:null,cats:null},wb:{data:null,error:'',loading:false,draft:null,draftOrig:'',tab:'all',urls:'',batch:null,busy:'',step:'',preview:null,subjQ:'',subjList:null,subjBusy:false,queue:null,running:false,queueError:''},tab:'all',page:1,q:'',list:null,loading:false,error:'',id:'',step:1,card:null,orig:'',cats:null,attrs:null,attrsFor:'',busy:'',errors:null,payload:null,overflow:'',menu:''};
+const S={picked:new Map(),category:'',sort:(()=>{try{return localStorage.getItem('gb_cards_sort')==='new'?'':'category'}catch{return 'category'}})(),moving:false,settings:null,sel:new Set(),pending:[],working:new Set(),results:[],batch:null,photoMenu:'',designStyle:null,open:false,view:'list',section:'kaspi',flip:{data:null,error:'',loading:false,selected:new Set(),draft:null,draftOrig:'',probe:null,tab:'all',urls:'',batch:null,busy:'',step:'',preview:null,cats:null},wb:{data:null,error:'',loading:false,draft:null,draftOrig:'',tab:'all',urls:'',batch:null,busy:'',step:'',preview:null,subjQ:'',subjList:null,subjBusy:false,queue:null,running:false,queueError:''},tab:'all',page:1,q:'',list:null,loading:false,error:'',id:'',step:1,card:null,orig:'',cats:null,attrs:null,attrsFor:'',busy:'',errors:null,payload:null,overflow:'',menu:''};
 
 const $=(s,r=document)=>r.querySelector(s);
 const esc=v=>String(v==null?'':v).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -56,6 +56,11 @@ html[data-gb-theme=dark] #gbCards,html[data-gb-theme=dark] #gcBar,html[data-gb-t
 .gc-link{color:inherit;text-decoration:none}.gc-link:hover{text-decoration:underline}
 .gc-menu{position:relative}.gc-menu-list{position:absolute;right:0;top:100%;background:var(--card);border:1px solid var(--line);border-radius:12px;box-shadow:0 12px 30px rgba(0,0,0,.15);padding:6px;z-index:5;min-width:190px}
 .gc-menu-list button{display:block;width:100%;text-align:left;border:0;background:none;padding:8px 10px;border-radius:8px;font:inherit;font-size:13px;cursor:pointer;color:var(--ink)}.gc-menu-list button:hover{background:var(--soft)}
+.gc-pickbar{display:flex;gap:8px;align-items:center;flex-wrap:wrap}.gc-pickbar select{width:auto;max-width:340px;min-width:0}
+.gc-c-pick{width:34px}.gc-c-pick input,.gc-grp input{width:18px;height:18px;margin:0;accent-color:var(--green);cursor:pointer;display:block}
+.gc-c-pick label{display:grid;place-items:center;padding:8px;margin:-8px;cursor:pointer}
+.gc-list tr.on td{background:var(--soft)}.gc-table tr.gc-grp td{background:none;padding:16px 8px 8px;font-weight:800;font-size:14px}.gc-grp small{color:var(--muted);font-weight:700;margin:0 8px 0 4px}
+.gc-mv-list{max-height:38vh;overflow:auto;border:1px solid var(--line);border-radius:12px}.gc-mv-list button{display:block;width:100%;text-align:left;border:0;background:none;padding:9px 12px;font:inherit;font-size:13px;cursor:pointer;color:var(--ink)}.gc-mv-list button:hover{background:var(--soft)}.gc-mv-list button.on{background:var(--green);color:#fff}.gc-mv-list small{opacity:.65;margin-left:6px}
 .gc-pager{display:flex;gap:6px;justify-content:flex-end;align-items:center;margin-top:10px;font-size:13px;color:var(--muted)}
 .gc-empty{padding:40px;text-align:center;color:var(--muted)}
 .gc-note{border-radius:12px;padding:10px 12px;font-size:13px;line-height:1.45}.gc-note.info{background:#eff8ff;color:#175cd3}.gc-note.err{background:#fef3f2;color:#b42318}.gc-note.ok{background:#ecfdf3;color:#067647}.gc-note.warn{background:#fffaeb;color:#b54708}
@@ -140,6 +145,12 @@ html[data-gb-theme=dark] #gbCards,html[data-gb-theme=dark] #gcBar,html[data-gb-t
   .gc-list thead{display:none}
   .gc-list tbody{display:block}
   .gc-list tr{display:grid;grid-template-columns:52px minmax(0,1fr) 40px;grid-template-areas:"t n m" "t s m";column-gap:10px;row-gap:4px;padding:10px 0;border-bottom:1px solid var(--line);align-items:center}
+  .gc-list.pick tr{grid-template-columns:26px 52px minmax(0,1fr) 40px;grid-template-areas:"c t n m" "c t s m"}
+  .gc-list .gc-c-pick{grid-area:c;width:auto}
+  .gc-list.pick tr.gc-grp{display:block;padding:14px 0 8px}.gc-table tr.gc-grp td{padding:0}
+  .gc-pickbar select{max-width:none;flex:1 1 40%}.gc-pickbar select:first-child{flex:1 1 100%}
+  .gc-list tr.on td{background:none}
+  #gbCards.picking .gc-addfab{display:none}
   .gc-list tr:last-child{border-bottom:0}
   .gc-list tr:hover td{background:none}
   .gc-list td{display:block;padding:0;border:0}
@@ -240,6 +251,9 @@ function renderBar(){
   const bar=$('#gcBar');if(!bar)return;
   if(S.open&&S.view==='list'&&S.section==='flip'&&S.flip.draft){bar.style.display='flex';bar.innerHTML=flipBar();return}
   if(S.open&&S.view==='list'&&S.section==='wb'&&S.wb.draft){bar.style.display='flex';bar.innerHTML=wbBar();return}
+  const picking=S.open&&pickable()&&S.picked.size>0;
+  const root=$('#gbCards');if(root)root.classList.toggle('picking',picking);
+  if(picking){bar.style.display='flex';bar.innerHTML=`<div class="gc-bar-in"><b style="white-space:nowrap">Выбрано: ${S.picked.size}</b><button class="gc-btn" data-act="pick-none">Снять<span class="gc-lbl-wide"> выбор</span></button><span class="sp"></span><button class="gc-btn green" data-act="pick-move">Перенести<span class="gc-lbl-wide"> в категорию</span> →</button></div>`;return}
   if(!S.open||S.view!=='card'||!S.card){bar.style.display='none';return}
   bar.style.display='flex';
   const ready=canNext();
@@ -259,10 +273,15 @@ function listHtml(){
   const tabs=`<div class="gc-tabs">${TABS.map(([k,t])=>`<button class="gc-tab ${S.tab===k?'on':''}" data-act="tab" data-tab="${k}">${t}<small>${counts[k]!=null?counts[k]:''}</small></button>`).join('')}</div>`;
   if(S.error&&!L)return sections+tabs+`<div class="gc-card gc-note err">${esc(S.error)} <button class="gc-btn sm" data-act="reload">Повторить</button></div>`;
   if(!L)return sections+tabs+'<div class="gc-card gc-empty"><span class="gc-spin"></span> Загрузка…</div>';
-  if(!L.items.length)return sections+tabs+`<div class="gc-card gc-empty">${S.tab==='all'&&!S.q?'Карточек пока нет. Нажмите «Добавить карточку» и вставьте ссылку на товар Wildberries.':'Нет карточек в этом фильтре.'}</div>`;
-  const rows=L.items.map(c=>`<tr>
+  const pk=pickable(),grouped=pk&&S.sort==='category';
+  const tools=pk?pickToolsHtml(L):'';
+  if(!L.items.length)return sections+tabs+tools+`<div class="gc-card gc-empty">${S.tab==='all'&&!S.q?'Карточек пока нет. Нажмите «Добавить карточку» и вставьте ссылку на товар Wildberries.':'Нет карточек в этом фильтре.'}</div>`;
+  let group=null;
+  const groupRow=c=>{const code=c.categoryCode||'none';if(!grouped||group===code)return '';group=code;const g=(L.categories||[]).find(x=>x.code===code)||{title:c.categoryTitle,count:''};
+    return `<tr class="gc-grp"><td colspan="7">${esc(g.title)} <small>${g.count}</small><button class="gc-btn sm" data-act="pick-cat" data-code="${esc(code)}">Выбрать все</button></td></tr>`};
+  const rows=L.items.map(c=>`${groupRow(c)}<tr data-row="${esc(c.id)}" class="${pk&&S.picked.has(c.id)?'on':''}">${pk?`<td class="gc-c-pick"><label><input type="checkbox" data-pick="${esc(c.id)}" aria-label="Выбрать: ${esc(c.title)}" ${S.picked.has(c.id)?'checked':''}></label></td>`:''}
     <td class="gc-c-thumb">${c.preview?`<img class="gc-thumb" src="${esc(c.preview)}" loading="lazy" alt="">`:'<div class="gc-thumb"></div>'}</td>
-    <td class="gc-c-name"><a class="gc-link" href="/cards/${esc(c.id)}?step=2" data-act="open" data-id="${esc(c.id)}"><b>${esc(c.title||'Без названия')}</b></a><div style="font-size:12px;color:var(--muted)">${esc(c.sku||'')}${c.priceRowAddedAt?' · в прайсе':''}</div>${c.status==='error'&&c.kaspiError?`<div style="font-size:12px;color:var(--red)">${esc(c.kaspiError.slice(0,140))}</div>`:''}</td>
+    <td class="gc-c-name"><a class="gc-link" href="/cards/${esc(c.id)}?step=2" data-act="open" data-id="${esc(c.id)}"><b>${esc(c.title||'Без названия')}</b></a><div style="font-size:12px;color:var(--muted)">${esc(c.sku||'')}${c.priceRowAddedAt?' · в прайсе':''}${pk&&!grouped?' · '+esc(c.categoryTitle||'без категории'):''}</div>${c.status==='error'&&c.kaspiError?`<div style="font-size:12px;color:var(--red)">${esc(c.kaspiError.slice(0,140))}</div>`:''}</td>
     <td class="gc-c-src"><span class="gc-pill wb">WB</span> ${c.sourceUrl?`<a class="gc-link" href="${esc(c.sourceUrl)}" target="_blank" rel="noopener" title="Открыть на Wildberries">${esc(c.sourceId)} ↗</a>`:esc(c.sourceId||'—')}</td>
     <td class="gc-c-st">${pill(c.status)}</td>
     <td class="gc-c-upd" style="white-space:nowrap">${esc(fmt(c.updatedAt))}</td>
@@ -272,7 +291,77 @@ function listHtml(){
       <button data-act="dup" data-id="${esc(c.id)}">⧉ Дублировать</button>
       <button data-act="del" data-id="${esc(c.id)}" style="color:var(--red)">🗑 Удалить</button></div>`:''}</td></tr>`).join('');
   const pager=L.pages>1?`<div class="gc-pager">Стр. ${L.page} из ${L.pages} <button class="gc-btn sm" data-act="page" data-page="${L.page-1}" ${L.page<=1?'disabled':''}>←</button><button class="gc-btn sm" data-act="page" data-page="${L.page+1}" ${L.page>=L.pages?'disabled':''}>→</button></div>`:'';
-  return sections+tabs+`<div class="gc-card gc-list-card" style="padding:6px 10px;overflow-x:auto"><table class="gc-table gc-list"><thead><tr><th style="width:56px">Превью</th><th>Название</th><th>Источник</th><th>Статус</th><th>Обновлён</th><th style="width:50px"></th></tr></thead><tbody>${rows}</tbody></table>${pager}</div>`;
+  return sections+tabs+tools+`<div class="gc-card gc-list-card" style="padding:6px 10px;overflow-x:auto"><table class="gc-table gc-list${pk?' pick':''}"><thead><tr>${pk?`<th class="gc-c-pick"><label title="Выбрать всю страницу"><input type="checkbox" data-pick-page aria-label="Выбрать всю страницу" ${L.items.every(c=>S.picked.has(c.id))?'checked':''}></label></th>`:''}<th style="width:56px">Превью</th><th>Название</th><th>Источник</th><th>Статус</th><th>Обновлён</th><th style="width:50px"></th></tr></thead><tbody>${rows}</tbody></table>${pager}</div>`;
+}
+
+// ---------- drafts by category: pick several → move ----------
+const pickable=()=>S.view==='list'&&S.section==='kaspi'&&S.tab==='draft';
+const MOVE_STEP=5;
+// The same filter for the table, «‹ / ›» and «select all».
+function listParams(){return {status:S.tab||'all',q:S.q||'',...(S.tab==='draft'?{category:S.category,sort:S.sort}:{})}}
+function pickToolsHtml(L){
+  const cats=L.categories||[],sum=cats.reduce((n,c)=>n+c.count,0);
+  const known=!S.category||cats.some(c=>c.code===S.category);
+  return `<div class="gc-pickbar"><select class="gc-in" data-pick-cat aria-label="Категория"><option value="">Все категории (${sum})</option>${known?'':`<option value="${esc(S.category)}" selected>Выбранная категория (0)</option>`}${cats.map(c=>`<option value="${esc(c.code)}" ${S.category===c.code?'selected':''}>${esc(c.title)} (${c.count})</option>`).join('')}</select>
+    <select class="gc-in" data-pick-sort aria-label="Порядок"><option value="category" ${S.sort?'selected':''}>По категориям</option><option value="" ${S.sort?'':'selected'}>Сначала новые</option></select>
+    ${L.total?`<button class="gc-btn" data-act="pick-all">☑ Выбрать все (${L.total})</button>`:''}</div>`;
+}
+function pickSync(){
+  document.querySelectorAll('#gcBody [data-pick]').forEach(x=>{const on=S.picked.has(x.dataset.pick);x.checked=on;x.closest('tr').classList.toggle('on',on)});
+  const h=$('#gcBody [data-pick-page]');if(h&&S.list)h.checked=S.list.items.every(c=>S.picked.has(c.id));
+  renderBar();
+}
+async function pickMany(params){
+  try{const r=await api('ids',{params,timeout:20000});if(!pickable())return;(r.items||[]).forEach(c=>S.picked.set(c.id,c));pickSync()}catch(e){notice(e.message,'err')}
+}
+function moveModal(){
+  let items=[...S.picked.values()],code='',running=false,stop=false;
+  const m=document.createElement('div');m.className='gc-modal';m.innerHTML=`<div class="gc-modal-box" style="width:min(720px,100%)">
+    <div class="gc-row"><b style="font-size:18px;margin-right:auto">Перенести в категорию: ${items.length}</b><button class="gc-btn sm" data-close>✕</button></div>
+    <div class="gc-f" id="gcMvPick" style="display:grid;gap:8px"><label for="gcMvQ">Категория Kaspi</label><input class="gc-in" id="gcMvQ" placeholder="Поиск категории" autocomplete="off"><div class="gc-mv-list" id="gcMvList"></div>
+      <div class="hint">Подходящие характеристики перенесутся, пустые заполнит ИИ. Изменения сохраняются сразу.</div></div>
+    <div id="gcMvMsg"></div>
+    <div class="gc-row" style="justify-content:flex-end"><button class="gc-btn" data-close>Закрыть</button><button class="gc-btn red" id="gcMvStop" style="display:none">⏹ Остановить</button><button class="gc-btn green" id="gcMvGo" disabled>Выберите категорию</button></div></div>`;
+  document.body.appendChild(m);
+  const go=$('#gcMvGo',m),stopBtn=$('#gcMvStop',m),msg=$('#gcMvMsg',m),qIn=$('#gcMvQ',m),box=$('#gcMvList',m);
+  const used=((S.list&&S.list.categories)||[]).filter(c=>c.code!=='none');
+  const title=()=>((S.cats||used).find(c=>c.code===code)||{}).title||code;
+  const draw=()=>{
+    const words=qIn.value.toLowerCase().split(/\s+/).filter(Boolean);
+    const count=new Map(used.map(c=>[c.code,c.count]));
+    // categories that drafts already use go first
+    const src=[...used,...(S.cats||[]).filter(c=>!count.has(c.code))].filter(c=>{const t=(c.title+' '+c.code).toLowerCase();return words.every(w=>t.includes(w))}).slice(0,80);
+    box.innerHTML=(S.catsError?`<div style="padding:10px;color:var(--red);font-size:13px">${esc(S.catsError)}</div>`:'')+(src.length?src.map(c=>`<button type="button" data-code="${esc(c.code)}" class="${c.code===code?'on':''}">${esc(c.title)}<small>${count.has(c.code)?`черновиков: ${count.get(c.code)}`:esc(c.code)}</small></button>`).join(''):S.cats?'<div style="padding:10px;color:var(--muted);font-size:13px">Ничего не найдено</div>':'')+(S.cats||S.catsError?'':'<div style="padding:10px;font-size:13px"><span class="gc-spin"></span> Загружаем категории Kaspi…</div>');
+  };
+  draw();loadCats().then(draw);
+  qIn.oninput=draw;
+  box.onclick=e=>{const b=e.target.closest('[data-code]');if(!b||running)return;code=b.dataset.code;const y=box.scrollTop;draw();box.scrollTop=y;go.disabled=false;go.textContent=`Перенести: ${items.length}`};
+  stopBtn.onclick=()=>{stop=true;stopBtn.disabled=true;stopBtn.textContent='Останавливаем…'};
+  go.onclick=async()=>{
+    if(running||!code||!items.length)return;
+    running=true;S.moving=true;stop=false;go.style.display='none';$('#gcMvPick',m).style.display='none';stopBtn.style.display='';stopBtn.disabled=false;stopBtn.textContent='⏹ Остановить';
+    m.querySelectorAll('[data-close]').forEach(b=>{b.disabled=true});
+    const total=items.length,t0=Date.now();let done=0,ok=0,gaps=0;const fails=[];
+    const show=()=>{const left=done?Math.max(1,Math.round((Date.now()-t0)/done*(total-done)/60000)):0;
+      msg.innerHTML=`<div style="display:grid;gap:8px;font-size:13px"><div><b>${esc(title())}</b>: ${done} из ${total}${running&&done&&done<total?` · осталось ≈ ${left} мин`:''}</div><div style="height:8px;background:var(--line);border-radius:99px;overflow:hidden"><div style="height:100%;width:${Math.round(done/total*100)}%;background:var(--green)"></div></div>${running?'<div style="color:var(--muted)"><span class="gc-spin"></span> Не закрывайте страницу до конца переноса</div>':''}
+      ${fails.length?`<div style="max-height:26vh;overflow:auto;display:grid;gap:3px">${fails.map(f=>`<div><b>${esc(f.sku||'')}</b> ${esc(f.title||'')} — <span style="color:var(--red)">${esc(f.msg)}</span></div>`).join('')}</div>`:''}</div>`};
+    show();
+    for(let i=0;i<total&&!stop;i+=MOVE_STEP){
+      const part=items.slice(i,i+MOVE_STEP);
+      try{
+        const r=await api('move-category',{body:{ids:part.map(x=>x.id),categoryCode:code},timeout:110000,label:'Перенос в категорию'});
+        for(const x of r.results){if(x.ok){ok++;if(x.missing)gaps++;S.picked.delete(x.id)}else fails.push({...part.find(y=>y.id===x.id),msg:x.error})}
+      }catch(e){part.forEach(x=>fails.push({...x,msg:e.message}));if(!ok){done+=part.length;break}}
+      done+=part.length;show();
+    }
+    running=false;S.moving=false;show();stopBtn.style.display='none';m.querySelectorAll('[data-close]').forEach(b=>{b.disabled=false});
+    msg.insertAdjacentHTML('beforeend',`<div class="gc-note ${fails.length||done<total?'warn':'ok'}" style="margin-top:10px">Перенесено: <b>${ok}</b> из ${total}.${gaps?` Не все обязательные характеристики заполнены: ${gaps} — проверьте их перед публикацией.`:''}${done<total||fails.length?' Остальные карточки остались выбранными.':''}</div>`);
+    items=[...S.picked.values()];
+    if(items.length){go.style.display='';go.textContent=`Продолжить: ${items.length}`}
+    renderBar();loadList();
+  };
+  m.addEventListener('click',e=>{if(!running&&(e.target===m||e.target.closest('[data-close]')))m.remove()});
+  if(matchMedia('(min-width:601px)').matches)qIn.focus();
 }
 
 // ---------- Kaspi → Flip ----------
@@ -925,8 +1014,8 @@ async function loadList(){
   if(S.section==='wb')return loadWbData();
   setTimeout(fixSkus,1500);
   S.loading=true;S.error='';
-  try{S.list=await api('list',{params:{status:S.tab,page:S.page,q:S.q}})}catch(e){S.error=e.message}
-  finally{S.loading=false;if(S.view==='list')renderBody()}
+  try{const key=navKey(),r=await api('list',{params:{...listParams(),page:S.page}});if(key!==navKey())return;S.list=r;S.page=r.page}catch(e){S.error=e.message}
+  finally{S.loading=false;if(S.view==='list'){renderBody();renderBar()}}
 }
 // Drafts left without an article (or with a broken WBBOOK234534576) get one — in the background, a few times per visit.
 let skuFixAt=0;
@@ -1105,12 +1194,12 @@ async function loadSettings(){try{S.settings=(await api('settings',{timeout:2000
 const sheet=()=>S.settings&&S.settings.copyrightImage;
 
 // ---------- navigation between cards (same filter/search as the list, all pages) ----------
-function navKey(){return `${S.tab||'all'}|${S.q||''}`}
+function navKey(){return JSON.stringify(listParams())}
 function navPos(){const N=S.nav;if(!N||N.key!==navKey()||!S.card)return null;const i=N.items.findIndex(x=>x.id===S.card.id);return i<0?null:{i,n:N.items.length}}
 async function loadNav(force=false){
   if(!force&&S.nav&&S.nav.key===navKey())return;
   const key=navKey();
-  try{const r=await api('ids',{params:{status:S.tab||'all',q:S.q||''},timeout:20000});S.nav={key,items:r.items||[]};if(S.view==='card')renderHead()}catch{}
+  try{const r=await api('ids',{params:listParams(),timeout:20000});S.nav={key,items:r.items||[]};if(S.view==='card')renderHead()}catch{}
 }
 async function goNav(dir){
   const p=navPos();if(!p||S.busy)return;
@@ -1856,13 +1945,17 @@ async function onClick(e){
     case 'close':return close();
     case 'reload':S.list=null;renderBody();return loadList();
     case 'add':return addModal();
-    case 'tab':S.tab=t.dataset.tab;S.page=1;S.list=null;renderBody();return loadList();
+    case 'pick-none':S.picked.clear();return pickSync();
+    case 'pick-all':return pickMany(listParams());
+    case 'pick-cat':return pickMany({...listParams(),category:t.dataset.code});
+    case 'pick-move':return moveModal();
+    case 'tab':S.picked.clear();S.category='';S.tab=t.dataset.tab;S.page=1;S.list=null;renderBody();return loadList();
     case 'page':S.page=Number(t.dataset.page)||1;return loadList();
     case 'menu':e.stopPropagation();S.menu=S.menu===id?'':id;return renderBody();
     case 'open':S.menu='';return openCard(id,2);
     case 'check-row':S.menu='';return checkStatus(id);
     case 'dup':S.menu='';try{await api('duplicate',{body:{id}});notice('Карточка продублирована','ok')}catch(err){notice(err.message,'err')}return loadList();
-    case 'del':S.menu='';if(!confirm('Удалить карточку из списка? В Kaspi ничего не удаляется.'))return renderBody();try{await api('delete',{body:{id}});notice('Удалено','ok')}catch(err){notice(err.message,'err')}return loadList();
+    case 'del':S.menu='';if(!confirm('Удалить карточку из списка? В Kaspi ничего не удаляется.'))return renderBody();try{await api('delete',{body:{id}});S.picked.delete(id);notice('Удалено','ok')}catch(err){notice(err.message,'err')}return loadList();
     case 'nav':return goNav(Number(t.dataset.dir));
     case 'bulk-desc':return bulkDescModal();
     case 'back-list':if(dirty()&&!confirm('Есть несохранённые изменения. Выйти без сохранения?'))return;S.view='list';S.card=null;writeUrl();render();return loadList();
@@ -1922,6 +2015,10 @@ function onChange(e){
   if(t.dataset.gptFile){const f=t.files[0],own=t.dataset.gptFile==='own';t.value='';if(f)own?openChatGpt({file:f}):addReady(f);return}
   if(S.section==='flip'&&flipChange(t))return;
   if(S.section==='wb'&&wbChange(t))return;
+  if(t.dataset.pick){const c=S.list.items.find(x=>x.id===t.dataset.pick);if(c&&t.checked)S.picked.set(c.id,{id:c.id,sku:c.sku,title:c.title});else S.picked.delete(t.dataset.pick);return pickSync()}
+  if(t.dataset.pickPage!=null){S.list.items.forEach(c=>t.checked?S.picked.set(c.id,{id:c.id,sku:c.sku,title:c.title}):S.picked.delete(c.id));return pickSync()}
+  if(t.dataset.pickCat!=null){S.category=t.value;S.page=1;return loadList()}
+  if(t.dataset.pickSort!=null){S.sort=t.value;S.page=1;try{localStorage.setItem('gb_cards_sort',t.value||'new')}catch{}return loadList()}
   if(t.id==='gcFile'){const files=[...t.files];t.value='';if(files.length)addFiles(files);return}
   if(t.id==='gcBatchAction'){S.batchAction=t.value;return}
   if(t.dataset.sel!=null){const u=S.card.images[Number(t.dataset.sel)];if(u){if(t.checked)S.sel.add(u);else S.sel.delete(u)}renderBody();return}
@@ -1987,6 +2084,6 @@ if(STANDALONE){
 }
 window.addEventListener('keydown',e=>{if(e.key!=='Escape'||!S.open||document.querySelector('.gc-modal'))return;const cl=$('#gcCatList');if(cl)cl.remove()});
 document.addEventListener('keydown',e=>{if(!S.open||S.view!=='card'||!e.altKey)return;if(e.key==='ArrowLeft'){e.preventDefault();goNav(-1)}else if(e.key==='ArrowRight'){e.preventDefault();goNav(1)}});
-window.addEventListener('beforeunload',e=>{if(S.open&&(dirty()||(S.section==='wb'&&wbDirty()))){e.preventDefault();e.returnValue=''}});
+window.addEventListener('beforeunload',e=>{if(S.open&&(S.moving||dirty()||(S.section==='wb'&&wbDirty()))){e.preventDefault();e.returnValue=''}});
 window.GBCards={open,close};
 })();

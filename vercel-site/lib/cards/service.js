@@ -17,6 +17,8 @@ const MAX_IMAGES = cr.MAX_PHOTOS; // Kaspi: 9 product photos + the copyright she
 const MAX_DRAFT_IMAGES = 60; // a draft keeps every WB photo; extra ones are deleted by hand before publishing
 const DEFAULT_PRICE = 6000; // ₸, every new card starts with it — the real price is set later
 const PAGE = 20;
+const NO_CATEGORY = 'none';
+const MOVE_MAX = 5; // cards per «move to category» request: AI fills the attributes of each one
 const SKU_RE = /^[A-Za-z0-9_-]{1,40}$/;
 
 function bad(message) {
@@ -52,30 +54,48 @@ function createService({ store, wb, kaspi, ai, images, price, design, isbn: isbn
       sourceUrl: c.sourceUrl,
       sourceId: c.sourceId,
       status: c.status,
+      categoryCode: c.categoryCode || '',
+      categoryTitle: c.categoryTitle || c.categoryCode || '',
       kaspiError: c.kaspiError || '',
       updatedAt: c.updatedAt,
       priceRowAddedAt: (c.priceRow && c.priceRow.addedAt) || 0,
     };
   }
 
-  async function list({ status = 'all', page = 1, q = '' } = {}) {
-    const cards = (await all()).slice().sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
+  // Cards of the filter in the list order. category: '' — any, NO_CATEGORY — not chosen yet, else a Kaspi code.
+  // sort 'category': by category name (cards without one first), newest first inside a category.
+  function pickCards(cards, { status = 'all', q = '', category = '', sort = '' }) {
+    const needle = String(q || '').trim().toLowerCase();
+    const found = cards.filter((c) => (status === 'all' || c.status === status)
+      && (!needle || `${c.title} ${c.sku} ${c.sourceId}`.toLowerCase().includes(needle)));
+    const groups = new Map();
+    for (const c of found) {
+      const code = c.categoryCode || NO_CATEGORY;
+      const g = groups.get(code) || { code, title: c.categoryCode ? c.categoryTitle || c.categoryCode : 'Без категории', count: 0 };
+      g.count += 1;
+      groups.set(code, g);
+    }
+    const categories = [...groups.values()].sort((a, b) => (b.code === NO_CATEGORY) - (a.code === NO_CATEGORY) || a.title.localeCompare(b.title, 'ru') || (a.code < b.code ? -1 : 1));
+    const order = new Map(categories.map((g, i) => [g.code, i]));
+    const rank = (c) => (sort === 'category' ? order.get(c.categoryCode || NO_CATEGORY) : 0);
+    const items = found.filter((c) => !category || (c.categoryCode || NO_CATEGORY) === category)
+      .sort((a, b) => rank(a) - rank(b) || (b.updatedAt || 0) - (a.updatedAt || 0));
+    return { items, categories };
+  }
+
+  async function list({ page = 1, ...filter } = {}) {
+    const cards = await all();
     const counts = { all: cards.length };
     STATUSES.forEach((s) => { counts[s] = cards.filter((c) => c.status === s).length; });
-    const needle = String(q || '').trim().toLowerCase();
-    const filtered = cards.filter((c) => (status === 'all' || c.status === status)
-      && (!needle || `${c.title} ${c.sku} ${c.sourceId}`.toLowerCase().includes(needle)));
-    const pages = Math.max(1, Math.ceil(filtered.length / PAGE));
+    const { items, categories } = pickCards(cards, filter);
+    const pages = Math.max(1, Math.ceil(items.length / PAGE));
     const p = Math.min(Math.max(1, Number(page) || 1), pages);
-    return { items: filtered.slice((p - 1) * PAGE, p * PAGE).map(summary), counts, page: p, pages, total: filtered.length };
+    return { items: items.slice((p - 1) * PAGE, p * PAGE).map(summary), counts, categories, page: p, pages, total: items.length };
   }
 
   // Every card of the filter, in the list order — for «‹ / ›» between cards and bulk actions.
-  async function ids({ status = 'all', q = '' } = {}) {
-    const needle = String(q || '').trim().toLowerCase();
-    const items = (await all()).slice().sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0))
-      .filter((c) => (status === 'all' || c.status === status) && (!needle || `${c.title} ${c.sku} ${c.sourceId}`.toLowerCase().includes(needle)))
-      .map((c) => ({ id: c.id, sku: c.sku, title: c.title, status: c.status }));
+  async function ids(filter = {}) {
+    const items = pickCards(await all(), filter).items.map((c) => ({ id: c.id, sku: c.sku, title: c.title, status: c.status }));
     return { items, total: items.length };
   }
 
@@ -527,12 +547,12 @@ function createService({ store, wb, kaspi, ai, images, price, design, isbn: isbn
     return out;
   }
 
-  async function rememberCategory(card) {
-    if (!card.categoryCode || !card.auto || card.categoryCode === card.auto.suggestedCategory) return;
-    const learned = await store.getValue('learn', [], { fresh: true });
-    const entry = { stems: ai.stems(`${card.wb.title || card.title} ${card.wb.subject}`), subject: card.wb.subject || '', category: card.categoryCode, at: now() };
-    const next = [entry, ...learned.filter((l) => !(l.category === entry.category && l.subject === entry.subject && JSON.stringify(l.stems) === JSON.stringify(entry.stems)))].slice(0, 300);
-    await store.set('learn', next);
+  async function rememberCategory(...cards) {
+    const entries = cards.filter((c) => c.categoryCode && c.auto && c.wb && c.categoryCode !== c.auto.suggestedCategory)
+      .map((c) => ({ stems: ai.stems(`${c.wb.title || c.title} ${c.wb.subject}`), subject: c.wb.subject || '', category: c.categoryCode, at: now() }));
+    if (!entries.length) return;
+    const same = (a, b) => a.category === b.category && a.subject === b.subject && JSON.stringify(a.stems) === JSON.stringify(b.stems);
+    await updateValue(store, 'learn', [], (learned) => [...entries, ...(Array.isArray(learned) ? learned : []).filter((l) => !entries.some((e) => same(l, e)))].slice(0, 300));
   }
 
   // coverSeen: the AI cover the browser knows about. A page opened before the cover was drawn sends the
@@ -605,6 +625,14 @@ function createService({ store, wb, kaspi, ai, images, price, design, isbn: isbn
   // Category change on step 2: new attributes, values carried over by meaning, then WB, then AI.
   async function changeCategory(req, { id, categoryCode, oldCategoryCode, attributes, attrSource }) {
     const card = await find(id);
+    const r = await planCategory(req, card, { categoryCode, oldCategoryCode, attributes, attrSource });
+    // remember the manual choice for similar products
+    await rememberCategory({ ...card, categoryCode: r.categoryCode }).catch((e) => console.warn('cards learn', e.message));
+    return r;
+  }
+
+  // The new attributes only; nothing is saved here.
+  async function planCategory(req, card, { categoryCode, oldCategoryCode, attributes, attrSource }) {
     const code = String(categoryCode || '');
     if (!code) throw bad('Выберите категорию');
     const cats = await timed('Kaspi категории', (signal) => kaspi.categories({ signal }));
@@ -623,13 +651,65 @@ function createService({ store, wb, kaspi, ai, images, price, design, isbn: isbn
     const kept = withoutStubs(carried.values);
     const finalValues = { ...r.values, ...kept };
     const finalSources = { ...r.sources, ...Object.fromEntries(Object.entries(carried.sources).filter(([k]) => k in kept)) };
-    // remember the manual choice for similar products
-    await rememberCategory({ ...card, categoryCode: code }).catch((e) => console.warn('cards learn', e.message));
     return {
       categoryCode: code, categoryTitle: cat.title, attributes: finalValues, attrSource: finalSources,
       carried: Object.keys(carried.values).length, wb: r.wbCount, ai: r.aiCount, missing: r.missing,
       error: r.aiError ? shortError(r.aiError) : '', partial: newInfo.partial,
     };
+  }
+
+  // Drafts picked in the list → another Kaspi category, saved at once (one write for the whole portion).
+  async function moveToCategory(req, { ids: wanted, categoryCode }) {
+    const code = String(categoryCode || '');
+    const uniq = [...new Set((Array.isArray(wanted) ? wanted : []).map(String))];
+    if (!uniq.length) throw bad('Выберите карточки');
+    if (uniq.length > MOVE_MAX) throw bad(`За один запрос — до ${MOVE_MAX} карточек`);
+    const cats = await timed('Kaspi категории', (signal) => kaspi.categories({ signal }));
+    if (!cats.some((c) => c.code === code)) throw bad('Такой категории нет в Kaspi');
+    await attributesRu(req, code); // names are translated once, not by every card in parallel
+    const cards = await all(true);
+    const results = new Map();
+    const plans = new Map();
+    const fail = (id, error) => results.set(id, { id, ok: false, error });
+    const reject = (c) => (!c ? 'Карточка не найдена' : c.status !== 'draft' ? 'Это уже не черновик' : '');
+    await Promise.all(uniq.map(async (id) => {
+      const card = cards.find((c) => c.id === id);
+      const why = reject(card);
+      if (why) return fail(id, why);
+      if (card.categoryCode === code) return results.set(id, { id, ok: true, same: true });
+      try {
+        return plans.set(id, { card, before: categoryState(card), next: await planCategory(req, card, { categoryCode: code }) });
+      } catch (error) {
+        return fail(id, shortError(error.message));
+      }
+    }));
+    if (plans.size) {
+      await mutate((list) => {
+        for (const [id, { before, next }] of plans) {
+          const c = list.find((x) => x.id === id);
+          const why = reject(c) || (categoryState(c) !== before ? 'Карточку изменили во время переноса — повторите' : '');
+          if (why) { fail(id, why); continue; }
+          c.categoryCode = next.categoryCode;
+          c.categoryTitle = next.categoryTitle;
+          c.attributes = next.attributes;
+          c.attrSource = next.attrSource;
+          note(c, 'category', '');
+          note(c, 'attributes', next.partial ? 'Часть справочников Kaspi ещё не загрузилась — нажмите «Подобрать атрибуты» ещё раз через минуту' : '');
+          c.auto.categoryBy = 'manual';
+          c.auto.fill = { wb: next.wb, ai: next.ai, missing: next.missing };
+          if (next.error) c.auto.aiError = next.error; else delete c.auto.aiError;
+          c.updatedAt = now();
+          results.set(id, { id, ok: true, missing: (next.missing || []).length, aiError: next.error });
+        }
+      });
+      const moved = [...plans].filter(([id]) => results.get(id).ok).map(([, p]) => ({ ...p.card, categoryCode: code }));
+      await rememberCategory(...moved).catch((e) => console.warn('cards learn', e.message));
+    }
+    return { results: uniq.map((id) => results.get(id)) };
+  }
+
+  function categoryState(c) {
+    return JSON.stringify([c.categoryCode || '', c.attributes || {}, c.attrSource || {}]);
   }
 
   async function view(id, origin) {
@@ -1146,7 +1226,7 @@ function createService({ store, wb, kaspi, ai, images, price, design, isbn: isbn
   }
 
   return {
-    aiDescription, aiDescriptionSave, autoDescription, coversCron, descriptionsCron, ids, repairSkus, aiTitle, attributesRu, designPhoto, designText, uploadUrl, autoAttributes, autoCategory, autofill, changeCategory, check, saveChatgptTemplate, saveSettings, settings, settingsImage, view, createFromWb, createManual, cron, duplicate, find, list,
+    aiDescription, aiDescriptionSave, autoDescription, coversCron, descriptionsCron, ids, repairSkus, aiTitle, attributesRu, designPhoto, designText, uploadUrl, autoAttributes, autoCategory, autofill, changeCategory, moveToCategory, check, saveChatgptTemplate, saveSettings, settings, settingsImage, view, createFromWb, createManual, cron, duplicate, find, list,
     nextSku, priceAdd, pricePreview, publish, remove, save, upload, validate, xmlCheck,
     __test: { interpret, payload },
   };
