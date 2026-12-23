@@ -25,7 +25,7 @@ const SHEET_ID = String(
 ).trim();
 const SHEET_NAME = 'Прайс KASPI';
 const SERVICE_VERSION = '14.1.1';
-const CACHE_SCHEMA = 5; // 5: + consumableBasis («Расходники» are applied on every response)
+const CACHE_SCHEMA = 6; // 6: зафиксированные условия заказов (lib/profit), упаковка в consumableBasis
 
 const TTL = {
   orders: 5_000,
@@ -510,6 +510,7 @@ async function freshOrders(kaspiToken) {
     const items = await mapLimit(entries, 4, (entry) => enrichEntry(entry, kaspiToken, catalog));
     return items.map((item) => ({
       orderCode: String(attributes.code || ''),
+      createdAt: Number(attributes.creationDate) || 0,
       sku: item.sku,
       name: item.name,
       quantity: item.quantity,
@@ -738,7 +739,9 @@ async function freshSales(kaspiToken, from, to) {
   const inRange = rawOrders.filter(
     (order) => order.completionDate >= range.ge && order.completionDate <= range.le,
   );
+  const ledger = await require('./profit/ledger').load([range]); // lazy: ledger → this module
   const aggregate = aggregateSales(inRange, catalog, {
+    ledger,
     taxRate: DEFAULT_TAX_RATE,
     kaspiRate: DEFAULT_KASPI_RATE,
   });
@@ -758,6 +761,7 @@ async function freshSales(kaspiToken, from, to) {
         tax: item.tax,
         kaspi: item.kaspi,
         extraExpenses: item.extraExpenses,
+        ownExpenses: item.ownExpenses,
         profit: item.profit,
       })),
   );
@@ -787,6 +791,7 @@ async function freshSales(kaspiToken, from, to) {
     // Per-order items for «Расходники»: applied on every response with the
     // current prices/rules, so the cache never holds stale consumables.
     consumableBasis: consumablesCalc.salesBasis(aggregate.orders),
+    warnings: ledger.warning ? [ledger.warning] : [],
     catalogRows: catalog.rows,
     catalog: {
       sheetId: SHEET_ID,
@@ -1209,6 +1214,7 @@ module.exports = {
   internal: {
     SHEET_ID,
     SHEET_NAME,
+    deliveryTariff,
     deliveryZone,
     enrichEntry,
     entryProduct,

@@ -608,7 +608,8 @@ function salesBasis(processedOrders) {
     if (!items.length) continue;
     out.push({
       t: Number(order.completionDate) || 0,
-      i: items.map((item) => [String(item.sku || ''), Number(item.quantity) || 0, item.cogs == null ? 0 : 1]),
+      // [артикул, кол-во, опт известен, упаковка на 1 шт, упаковка зафиксирована]
+      i: items.map((item) => [String(item.sku || ''), Number(item.quantity) || 0, item.cogs == null ? 0 : 1, Number(item.pack) || 0, item.packFixed ? 1 : 0]),
     });
   }
   return out;
@@ -661,6 +662,8 @@ function emptyMeta(state, extra = {}) {
 // Returns a new report object: summary/top/daily get `consumables` and profit
 // reduced by them. The input (often a cached object) is not mutated.
 // options.monthCounts: Map monthKey -> orders in that month (for monthly tapes).
+// Упаковка: зафиксированная в журнале прибыли, иначе «Расходники», иначе «Расходы на упаковку» из прайса —
+// всегда что-то одно (lib/profit/core.js).
 function applyToSales(report, state, options = {}) {
   if (!report || typeof report !== 'object') return report;
   const { consumableBasis, ...rest } = report;
@@ -670,12 +673,11 @@ function applyToSales(report, state, options = {}) {
     top: (report.top || []).map((row) => ({ ...row, consumables: 0 })),
     daily: (report.daily || []).map((row) => ({ ...row, consumables: 0 })),
   };
-  if (!state || !state.config) {
-    out.consumables = emptyMeta(state, { error: state && state.error ? state.error : 'Расходники недоступны' });
-    return out;
-  }
-  const status = configStatus(state.config, state.history);
-  out.consumables = emptyMeta(state, status);
+  const { packagingPerUnit } = require('../profit/core'); // lazy: core → calc
+  const config = state && state.config;
+  out.consumables = config
+    ? emptyMeta(state, configStatus(config, state.history))
+    : emptyMeta(state, { error: state && state.error ? state.error : 'Расходники недоступны' });
   if (!Array.isArray(consumableBasis)) {
     out.consumables.basisMissing = true;
     return out;
@@ -684,7 +686,7 @@ function applyToSales(report, state, options = {}) {
   for (const [key, value] of (options.monthCounts instanceof Map ? options.monthCounts : new Map())) counts.set(key, value);
   const ctx = { monthOrders: monthOrdersProvider(counts, options.today) };
   out.consumables.monthOrders = Object.fromEntries([...counts.keys()].sort().map((key) => [key, ctx.monthOrders(key)]));
-  const index = priceIndex(state.history);
+  const index = config ? priceIndex(state.history) : null;
   const topBySku = new Map(out.top.map((row) => [normalizeSku(row.sku), row]));
   const dailyByDate = new Map(out.daily.map((row) => [row.date, row]));
   const summary = out.summary;
@@ -693,14 +695,17 @@ function applyToSales(report, state, options = {}) {
 
   for (const order of consumableBasis) {
     const date = almatyDateIso(order.t);
-    const items = order.i.map(([sku, qty, known]) => ({ sku, qty, known }));
-    const cost = orderCost(state.config, index, items, date, ctx);
-    if (cost.missing.some((k) => !k.endsWith(':orders'))) missingOrders += 1;
-    if (cost.missing.some((k) => k.endsWith(':orders'))) missingMonth += 1;
-    summary.consumables += cost.total;
+    const items = order.i.map(([sku, qty, known, pack = 0, fixed = 0]) => ({ sku, qty, known, pack, fixed }));
+    const cost = config && items.some((item) => !item.fixed) ? orderCost(config, index, items, date, ctx) : null;
+    if (cost && cost.missing.some((k) => !k.endsWith(':orders'))) missingOrders += 1;
+    if (cost && cost.missing.some((k) => k.endsWith(':orders'))) missingMonth += 1;
+    const packs = packagingPerUnit(cost, items.map((item) => item.pack));
+    const lines = items.map((item, idx) => ({ sku: item.sku, total: (item.fixed ? item.pack : packs[idx]) * item.qty }));
+    const orderTotal = lines.reduce((sum, item) => sum + item.total, 0);
+    summary.consumables += orderTotal;
     const daily = dailyByDate.get(date);
-    if (daily) daily.consumables += cost.total;
-    cost.items.forEach((item, idx) => {
+    if (daily) daily.consumables += orderTotal;
+    lines.forEach((item, idx) => {
       const known = items[idx].known === 1;
       const top = topBySku.get(normalizeSku(item.sku));
       if (top) {

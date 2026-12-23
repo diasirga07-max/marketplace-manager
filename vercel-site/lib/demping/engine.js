@@ -12,6 +12,8 @@ const STATUS = Object.freeze({
   first: 'На 1 месте',
   notFirst: 'Не на 1 месте',
   atMin: 'Упёрлись в мин. цену',
+  atBreakEven: 'Ниже нельзя — будет убыток',
+  lossAtMax: 'Макс. цена ниже безубыточной',
   noOffer: 'Моего предложения нет в выдаче',
   noCompetitors: 'Конкурентов нет',
   kaspiError: 'Kaspi не отдал цены',
@@ -128,6 +130,8 @@ function decide({ myPrice, leaderPrice, min, max, step = DEFAULT_STEP, lower = t
 function statusOf({ market: m, decision, error }) {
   if (error) return { code: 'kaspiError', text: STATUS.kaspiError };
   if (!m || !m.mine) return { code: 'noOffer', text: STATUS.noOffer };
+  if (decision && decision.loss) return { code: 'lossAtMax', text: STATUS.lossAtMax };
+  if (decision && decision.guarded && m.place !== 1) return { code: 'atBreakEven', text: STATUS.atBreakEven };
   if (decision && decision.atMin) return { code: 'atMin', text: STATUS.atMin };
   if (!m.competitors.length) return { code: 'noCompetitors', text: STATUS.noCompetitors };
   return m.place === 1 ? { code: 'first', text: STATUS.first } : { code: 'notFirst', text: STATUS.notFirst };

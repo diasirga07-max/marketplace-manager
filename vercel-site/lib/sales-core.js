@@ -103,6 +103,7 @@ function detectSkuColumn(headers, sampleRows, exclude) {
 function resolveCatalogColumns(headers, sampleRows = []) {
   const originalHeaders = Array.isArray(headers) ? headers.map((value) => String(value ?? '').trim()) : [];
   const columns = resolveColumns(originalHeaders, 'catalog');
+  const expense = resolveColumns(originalHeaders, 'kaspiPrice'); // те же колонки, что у «Демпинга»
   const notes = [];
 
   if (columns.cost < 0) {
@@ -132,6 +133,7 @@ function resolveCatalogColumns(headers, sampleRows = []) {
     photoIndex: columns.photo,
     wbUrlIndex: columns.wbUrl,
     categoryIndex: columns.category,
+    expenseIndex: { tax: expense.tax, commission: expense.commission, pack: expense.pack, delivery: expense.delivery, ads: expense.ads },
     skuHeader: originalHeaders[skuIndex] || '',
     costHeader: originalHeaders[columns.cost] || '',
     skuFallback,
@@ -139,6 +141,13 @@ function resolveCatalogColumns(headers, sampleRows = []) {
     // Kept for API compatibility; detection by content is not an error anymore.
     warnings: [],
   };
+}
+
+// Доля из «3,0%», 0.03 или 3. Пусто — null (действует ставка по умолчанию).
+function parseRate(value) {
+  const n = parseMoneyKz(value);
+  if (n == null || n < 0) return null;
+  return n > 1 || String(value).includes('%') ? n / 100 : n;
 }
 
 function buildCatalog(inputRows) {
@@ -167,6 +176,8 @@ function buildCatalog(inputRows) {
     if (rawCost == null || String(rawCost).trim() === '') missingCosts += 1;
     else if (cost == null || cost < 0) invalidCosts += 1;
 
+    const expense = (field) => (schema.expenseIndex[field] >= 0 ? row[schema.expenseIndex[field]] : null);
+    const money = (field) => Math.max(0, parseMoneyKz(expense(field)) || 0);
     const record = {
       sku: String(rawSku ?? '').trim(),
       normalizedSku,
@@ -176,6 +187,10 @@ function buildCatalog(inputRows) {
       photo: schema.photoIndex >= 0 ? String(row[schema.photoIndex] ?? '').trim() : '',
       wbUrl: schema.wbUrlIndex >= 0 ? String(row[schema.wbUrlIndex] ?? '').trim() : '',
       category: schema.categoryIndex >= 0 ? String(row[schema.categoryIndex] ?? '').trim() : '',
+      tax: parseRate(expense('tax')),
+      commission: parseRate(expense('commission')),
+      pack: money('pack'),
+      own: money('delivery') + money('ads'), // свои расходы на 1 шт: доставка до Kaspi + реклама
       sourceRow: offset + 2,
     };
 
@@ -296,7 +311,11 @@ function completionDateIso(ms) {
   return almatyDateIso(ms);
 }
 
+// options.ledger — журнал зафиксированных условий (lib/profit/ledger.js). Упаковка вычитается позже,
+// в consumables/calc.applyToSales (поля pack / packFixed позиции).
 function aggregateSales(orders, catalog, options = {}) {
+  const { profitOf, resolveTerms } = require('./profit/core'); // lazy: core → sales-core
+  const ledger = options.ledger || null;
   const taxRate = Number.isFinite(options.taxRate) ? options.taxRate : DEFAULT_TAX_RATE;
   const kaspiRate = Number.isFinite(options.kaspiRate) ? options.kaspiRate : DEFAULT_KASPI_RATE;
   const uniqueOrders = new Map();
@@ -341,6 +360,9 @@ function aggregateSales(orders, catalog, options = {}) {
     tax: 0,
     kaspi: 0,
     extraExpenses: 0,
+    ownExpenses: 0,
+    approxCostOrders: 0, // опт взят позже, чем появился заказ
+    liveCostOrders: 0, // ещё не в журнале: опт сегодняшний
     confirmedProfit: 0,
     profit: null,
     profitComplete: false,
@@ -366,9 +388,11 @@ function aggregateSales(orders, catalog, options = {}) {
       summary.excludedTenTengeOrders += 1;
       continue;
     }
-    const delivery = clampNonNegative(order.delivery);
+    const saved = ledger ? ledger.get(order.code || order.id) : null;
+    const final = saved && saved.f;
+    const delivery = clampNonNegative(final ? final[1] : order.delivery);
     const extraExpenses = clampNonNegative(
-      order.extraExpenses == null ? order.additionalExpenses : order.extraExpenses,
+      final ? final[3] : order.extraExpenses == null ? order.additionalExpenses : order.extraExpenses,
     );
     const processedItems = [];
 
@@ -429,15 +453,17 @@ function aggregateSales(orders, catalog, options = {}) {
       const rawLineSales = clampNonNegative(item.totalPrice);
       const lineSales = orderSales > 0 ? orderSales * weights[index] : rawLineSales;
       const record = catalogLookup(catalog, item.sku);
-      const wholesale = record && Number.isFinite(record.wholesale) ? record.wholesale : null;
+      const terms = resolveTerms(saved, item.sku, record, { taxRate, commissionRate: kaspiRate });
+      const wholesale = terms.wholesale;
+      const ownExpenses = terms.own * quantity;
       const cogs = wholesale == null ? null : wholesale * quantity;
       const itemDelivery = delivery * weights[index];
       const itemExtraExpenses = extraExpenses * weights[index];
-      const tax = lineSales * taxRate;
-      const kaspi = lineSales * kaspiRate;
-      const profit = cogs == null
-        ? null
-        : lineSales - cogs - itemDelivery - kaspi - tax - itemExtraExpenses;
+      const tax = lineSales * terms.tax;
+      const kaspi = lineSales * terms.commission;
+      const profit = profitOf({
+        sales: lineSales, cogs, commission: kaspi, tax, delivery: itemDelivery, own: ownExpenses, extra: itemExtraExpenses,
+      });
 
       const normalizedSku = normalizeSku(item.sku);
       const outputItem = {
@@ -452,6 +478,10 @@ function aggregateSales(orders, catalog, options = {}) {
         tax,
         kaspi,
         extraExpenses: itemExtraExpenses,
+        ownExpenses,
+        pack: terms.pack,
+        packFixed: terms.packFixed,
+        costState: terms.state,
         profit,
         confirmedProfit: profit == null ? 0 : profit,
         missingCostUnits: profit == null ? quantity : 0,
@@ -462,6 +492,7 @@ function aggregateSales(orders, catalog, options = {}) {
       summary.units += quantity;
       summary.tax += tax;
       summary.kaspi += kaspi;
+      summary.ownExpenses += ownExpenses;
       if (cogs == null) {
         summary.missingCostUnits += quantity;
       } else {
@@ -504,6 +535,9 @@ function aggregateSales(orders, catalog, options = {}) {
     });
 
     summary.orders += 1;
+    const states = processedItems.filter((item) => item.cogs != null).map((item) => item.costState);
+    if (states.includes('live')) summary.liveCostOrders += 1;
+    else if (states.includes('approx')) summary.approxCostOrders += 1;
     summary.sales += orderSales;
     summary.delivery += delivery;
     summary.extraExpenses += extraExpenses;

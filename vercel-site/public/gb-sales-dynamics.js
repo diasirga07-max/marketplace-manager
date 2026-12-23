@@ -259,11 +259,11 @@ function cardHtml(card,data){
   let hint='',badge='';
   if(card.partial&&s.partial)badge=`<span class="gd-badge" title="Прибыль посчитана только по товарам с себестоимостью">частично · ${nf0.format(s.coverage)}%</span>`;
   if(card.partialHint)hint=s.partial?`покрытие себестоимостью ${nf1.format(s.coverage)}% (нет у ${count(s.missingUnits)} шт.)`:'себестоимость есть у всех товаров';
-  if(card.src==='commission')hint=s.commissionFromApiPct>0?`из Kaspi ${nf0.format(s.commissionFromApiPct)}%, остальное ${nf1.format(data.settings.commissionPct)}%`:`${nf1.format(data.settings.commissionPct)}% от выручки (Настройки)`;
+  if(card.src==='commission')hint=s.commissionFromApiPct>0?`из Kaspi ${nf0.format(s.commissionFromApiPct)}%, остальное по ставке прайса`:'по ставке из «Прайс KASPI»';
   if(card.src==='delivery')hint=`из данных Kaspi ${nf0.format(s.deliveryFromApiPct)}%, остальное ${data.settings.deliveryFallback==='percent'?nf1.format(data.settings.deliveryPct)+'% от выручки':'по тарифу'}`;
-  if(card.k==='expenses')hint=`ручные ${money(s.otherExpenses)} · Kaspi ${money(s.kaspiExtra)}`;
-  if(card.k==='consumables'){const c=data.consumables||{};hint=!c.configured?'не учтены — заполните раздел Расходники':c.zero&&c.zero.length?'без цены: '+c.zero.join(', '):'этикетка, пакет, стрейч, скотч'}
-  if(card.k==='tax')hint=`${nf1.format(data.settings.taxPct)}% от ${data.settings.taxBase==='profit'?'прибыли':'выручки'}`;
+  if(card.k==='expenses')hint=`ручные ${money(s.otherExpenses)} · Kaspi ${money(s.kaspiExtra)} · доставка и реклама из прайса ${money(s.ownExpenses)}`;
+  if(card.k==='consumables'){const c=data.consumables||{};hint=!c.configured?'упаковка из «Прайс KASPI»':c.zero&&c.zero.length?'без цены: '+c.zero.join(', '):'этикетка, пакет, стрейч, скотч'}
+  if(card.k==='tax')hint=data.settings.taxBase==='profit'?`${nf1.format(data.settings.taxPct)}% от прибыли`:'от выручки, ставка из «Прайс KASPI»';
   if(card.k==='roi')hint='прибыль / себестоимость';
   if(card.k==='margin')hint='чистая прибыль / выручка';
   let value=card.f(v);
@@ -284,11 +284,15 @@ function statusLine(data){
 function warnings(data){
   const out=[];
   if(data.summary.partial)out.push(`Себестоимость не найдена для ${count(data.summary.missingUnits)} шт. (покрытие ${nf1.format(data.summary.coverage)}%). Прибыль, маржа и ROI посчитаны «частично» — только по товарам с себестоимостью из «Прайс KASPI».`);
+  const fix=data.profitFix||{};
+  if(fix.warning)out.push(esc(fix.warning));
+  if(fix.approx)out.push(`Прибыль примерная у ${count(fix.approx)} заказов: опт в день заказа не сохранился, взят более поздний.`);
+  if(fix.live)out.push(`Ещё не зафиксировано заказов: ${count(fix.live)} — посчитаны по сегодняшнему опту.`);
   if(data.catalog&&data.catalog.warning)out.push(esc(data.catalog.warning));
   const cons=data.consumables||{};
-  if(cons.error)out.push(esc(cons.error)+'. Прибыль посчитана без расходников.');
-  else if(!cons.configured)out.push('Расходники не учтены — заполните раздел Расходники. <button class="gd-btn" style="min-height:0;padding:2px 9px" onclick="window.GBConsumables&&window.GBConsumables.open(\'book\')">Открыть</button>');
-  else if(cons.zero&&cons.zero.length)out.push('Расходники учтены частично: не заданы цены — '+esc(cons.zero.join(', '))+'.');
+  if(cons.error)out.push(esc(cons.error)+'. Упаковка взята из «Прайс KASPI».');
+  else if(!cons.configured)out.push('Расходники не заполнены — упаковка взята из «Прайс KASPI». Точнее будет, если заполнить раздел Расходники. <button class="gd-btn" style="min-height:0;padding:2px 9px" onclick="window.GBConsumables&&window.GBConsumables.open(\'book\')">Открыть</button>');
+  else if(cons.zero&&cons.zero.length)out.push('Не заданы цены расходников — упаковка взята из «Прайс KASPI»: '+esc(cons.zero.join(', '))+'.');
   for(const e of (data.errors||[]).slice(0,4))out.push(`${monthLabel(e.month)}: ${esc(e.message)}`);
   const hist=data.history||{};
   if(hist.currentIncomplete)out.push(`История Kaspi неполная до ${monthLabel(hist.completeFrom)}: часть выбранного периода раньше этой даты, цифры за неё занижены.`);
@@ -417,10 +421,10 @@ function renderSettings(){
   const s=state.settings;if(!s)return skeleton();
   return `<div class="gd-card"><h3>Настройки аналитики</h3><div class="gd-kh">Хранятся на сервере (скрытый лист «GB_Аналитика_Настройки»). Применяются ко всем периодам сразу, без перезагрузки данных из Kaspi.</div>
   <form id="gdSetForm" class="gd-form">
-  <label>Комиссия Kaspi, %<input class="gd-in" name="commissionPct" inputmode="decimal" value="${s.commissionPct}"><span class="hint">Kaspi API не отдаёт комиссию по заказу, поэтому берётся этот %.</span></label>
+  <label>Комиссия Kaspi, %<input class="gd-in" name="commissionPct" inputmode="decimal" value="${s.commissionPct}"><span class="hint">Берётся, только если у товара нет ставки в «Прайс KASPI». Уже зафиксированные заказы не меняются.</span></label>
   <label>Доставка, если нет в данных Kaspi<select class="gd-sel" name="deliveryFallback"><option value="tariff"${s.deliveryFallback==='tariff'?' selected':''}>По тарифу Kaspi Доставки</option><option value="percent"${s.deliveryFallback==='percent'?' selected':''}>% от выручки</option></select><span class="hint">Если Kaspi вернул стоимость доставки для продавца — берётся она.</span></label>
   <label>Доставка, % от выручки<input class="gd-in" name="deliveryPct" inputmode="decimal" value="${s.deliveryPct}"><span class="hint">Используется только при выборе «% от выручки».</span></label>
-  <label>Налог, %<input class="gd-in" name="taxPct" inputmode="decimal" value="${s.taxPct}"></label>
+  <label>Налог, %<input class="gd-in" name="taxPct" inputmode="decimal" value="${s.taxPct}"><span class="hint">От выручки — берётся, только если у товара нет ставки в «Прайс KASPI».</span></label>
   <label>База налога<select class="gd-sel" name="taxBase"><option value="revenue"${s.taxBase==='revenue'?' selected':''}>Выручка</option><option value="profit"${s.taxBase==='profit'?' selected':''}>Прибыль</option></select></label>
   <label>Тестовые заказы на 10 ₸<select class="gd-sel" name="excludeTenTenge"><option value="1"${s.excludeTenTenge?' selected':''}>Исключать</option><option value="0"${!s.excludeTenTenge?' selected':''}>Учитывать</option></select></label>
   <label>История Kaspi полная с месяца<input class="gd-in" type="month" name="historyCompleteFrom" value="${esc(s.historyCompleteFrom||'')}"><span class="hint">Пусто — определять автоматически${s.detectedHistoryFrom?' (сейчас: '+esc(monthLabel(s.detectedHistoryFrom))+')':''}. Более ранние месяцы помечаются «история неполная».</span></label>

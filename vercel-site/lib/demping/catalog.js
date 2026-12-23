@@ -12,13 +12,14 @@
 const zlib = require('node:zlib');
 const sheets = require('../google-sheets');
 const { resolveColumns } = require('../column-map');
-const { detectSkuColumn } = require('../sales-core');
+const { almatyDateIso, detectSkuColumn } = require('../sales-core');
 const engine = require('./engine');
 const costs = require('./costs');
 
 const PRICE_SHEET = process.env.GOOGLE_SHEET_NAME || 'Прайс KASPI';
 const NAMESPACE = 'grants-book-demping-v1';
-const KEY = 'catalog:v3'; // v3: + категория, низкая цена Kaspi, место GRANTS BOOK, прибыль при базовой цене
+const KEY = 'catalog:v4'; // v4: упаковка из «Расходников»; v3: + категория, низкая цена Kaspi, место GRANTS BOOK, прибыль при базовой цене
+const PACKAGING_WAIT_MS = 8_000;
 const TTL_MS = 30 * 60_000;
 const RC_TTL_S = 7 * 86_400; // a stale copy stays available for a week
 const MEMORY_CHECK_MS = 60_000; // how often an instance looks for a newer copy built elsewhere
@@ -226,6 +227,19 @@ async function currentMinProfit() {
   } catch { return 0; }
 }
 
+// Упаковка — как в «Продажах»: «Расходники» (заказ из 1 шт), а если они не заполнены — колонка прайса.
+async function applyPackaging(products) {
+  let timer;
+  const ctx = await Promise.race([
+    require('../profit/ledger').packagingContext(),
+    new Promise((resolve) => { timer = setTimeout(() => resolve(null), PACKAGING_WAIT_MS); }),
+  ]).finally(() => clearTimeout(timer));
+  if (!ctx) return;
+  const { orderPackaging } = require('../profit/core');
+  const today = almatyDateIso();
+  for (const p of products) [p.costs.pack] = orderPackaging(ctx, [{ sku: p.sku, qty: 1 }], today, [p.costs.pack]);
+}
+
 async function buildFromSheets() {
   if (!sheets.configured()) throw Object.assign(new Error('GOOGLE_SERVICE_ACCOUNT_JSON не настроен'), { status: 503 });
   const started = Date.now();
@@ -247,6 +261,7 @@ async function buildFromSheets() {
   const ranges = fields.map((field) => { const l = colLetter(cols[field]); return `${l}2:${l}`; });
   const columns = await sheets.batchGetValues(PRICE_SHEET, ranges);
   const parsed = catalogFromColumns(headers, columns, fields, cols);
+  await applyPackaging(parsed.products);
   const entry = toEntry(parsed.products, { sheet: PRICE_SHEET, missing: parsed.missing.filter((f) => f !== 'sku'), minProfit });
   entry.notes = notes;
   if (notes.length) console.warn(`[DEMPING] ${notes[0]}`);

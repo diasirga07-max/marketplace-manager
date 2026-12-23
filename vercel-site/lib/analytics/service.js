@@ -7,6 +7,7 @@ const finance = require('./finance');
 const store = require('./store');
 const consumablesStore = require('../consumables/store');
 const consumablesCalc = require('../consumables/calc');
+const profitLedger = require('../profit/ledger');
 const { fetchMonth, friendlyKaspiError } = require('./kaspi-raw');
 
 const SERVICE_VERSION = 'analytics-1.1.0';
@@ -77,6 +78,24 @@ function loadMonth(token, key, previous = null, invocationStartedAt = Date.now()
     });
   STATE.inflight.set(key, promise);
   return promise;
+}
+
+// Для журнала прибыли (cron): свежий месяц; уже загруженные заказы берутся из кэша.
+async function refreshMonth(token, key) {
+  const previous = (await store.readMonths([key])).get(key) || null;
+  return loadMonth(token, key, previous);
+}
+
+// Сколько заказов периода посчитано не по зафиксированному в день заказа опту.
+function costStates(lines) {
+  const byOrder = new Map();
+  for (const line of lines) {
+    if (line.cost == null) continue;
+    const before = byOrder.get(line.orderId);
+    if (before !== 'live' && (line.costState !== 'fixed' || !before)) byOrder.set(line.orderId, line.costState);
+  }
+  const states = [...byOrder.values()];
+  return { approx: states.filter((s) => s === 'approx').length, live: states.filter((s) => s === 'live').length };
 }
 
 function timeout(ms) {
@@ -243,12 +262,14 @@ async function dashboard({ token, query }) {
     periods.monthsBetween(comparison.yoy.from, comparison.yoy.to),
   ];
 
-  const [months, settings, expenses, catalogResult, consumables] = await Promise.all([
+  const ledgerRanges = [period, comparison.previous, comparison.yoy].map((r) => periods.rangeBounds(r.from, r.to));
+  const [months, settings, expenses, catalogResult, consumables, ledger] = await Promise.all([
     ensureMonths({ token, groups, force: String(query.force || '') === '1', startedAt }),
     store.getSettings(),
     store.getExpenses(),
     loadCatalogSafe(),
     consumablesStore.getState().catch((error) => ({ error: `Расходники не загружены: ${error.message}` })),
+    profitLedger.load(ledgerRanges),
   ]);
 
   const usable = (key) => months.entries.has(key) && !months.entries.get(key).data.partial;
@@ -262,7 +283,7 @@ async function dashboard({ token, query }) {
   const consumablesCtx = consumables.config
     ? { ...consumables, monthOrders: consumablesCalc.monthOrdersProvider(monthCounts, period.today) }
     : null;
-  const { lines, excluded } = finance.explodeLines(orders, catalogResult.catalog, settings, consumablesCtx);
+  const { lines, excluded } = finance.explodeLines(orders, catalogResult.catalog, settings, consumablesCtx, ledger);
   const saleLines = lines.filter((line) => line.kind === 'sale');
   const cancelLines = lines.filter((line) => line.kind !== 'sale');
 
@@ -335,6 +356,7 @@ async function dashboard({ token, query }) {
     options: filterOptions(saleLines.filter((line) => line.at >= periods.rangeBounds(period.from, period.to).ge
       && line.at <= periods.rangeBounds(period.from, period.to).le)),
     settings,
+    profitFix: { ...costStates(current.sales), warning: ledger.warning },
     consumables: consumables.config
       ? { ...consumablesCalc.configStatus(consumables.config, consumables.history), version: consumables.version }
       : { configured: false, complete: false, zero: [], error: consumables.error || '' },
@@ -362,4 +384,4 @@ async function dashboard({ token, query }) {
   return response;
 }
 
-module.exports = { SERVICE_VERSION, dashboard, diagnostics, history, __test: { monthState } };
+module.exports = { SERVICE_VERSION, dashboard, diagnostics, history, refreshMonth, __test: { costStates, monthState } };
