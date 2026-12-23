@@ -1109,19 +1109,63 @@ async function goNav(dir){
 }
 
 async function openCard(id,step=2,card=null){
-  S.view='card';S.id=id;S.step=step;S.error='';S.card=null;S.errors=null;S.payload=null;writeUrl();
+  S.view='card';S.id=id;S.step=step;if(!S.descRun)S.descNote='';S.error='';S.card=null;S.errors=null;S.payload=null;writeUrl();
   if(S.id!==S.photosFor){S.photosFor=S.id;S.sel=new Set();S.pending=[];S.working=new Set();S.results=[];S.batch=null;S.photoMenu='';S.designStyle=null}
   if(card)setCard(card);
   render();
   try{
-    if(!card){const r=await api('get',{params:{id}});if(r.settings)S.settings=r.settings;setCard(r.card)}else if(!S.settings)await loadSettings();
+    if(!card){const r=await api('get',{params:{id}});if(r.settings)S.settings=r.settings;setCard(r.card);S.needKk=r.needsKk?id:''}else if(!S.settings)await loadSettings();
     render();
     loadCats();
     if(S.card.categoryCode)loadAttrs(S.card.categoryCode);
     loadNav();
+    autoDesc();
     if(S.step===3)goStep3Refresh();
   }catch(e){S.error=e.message;renderBody()}
 }
+// Description KZ + RU without a button: a draft without the Kazakh part is translated as soon as it
+// is opened. One request at a time; only the text field is updated, so typing elsewhere is not lost.
+function descNote(html){S.descNote=html;const n=$('#gcDescAuto');if(n)n.innerHTML=html}
+async function autoDesc(){
+  if(S.descRun||S.view!=='card'||!S.card||S.needKk!==S.card.id)return;
+  const id=S.card.id,before=S.card.description;S.needKk='';S.descRun=id;
+  descNote('<span class="gc-spin"></span> Переводим на казахский…');
+  let note='';
+  try{
+    const r=await api('auto-description',{body:{id},timeout:58000,label:'Описание KZ/RU'});
+    if(S.card&&S.card.id===id&&S.card.description===before){
+      const o=JSON.parse(S.orig);if(o.description===before){o.description=r.description;S.orig=JSON.stringify(o)}
+      S.card.description=r.description;
+      const ta=document.querySelector('textarea[data-f="description"]');if(ta)ta.value=r.description;
+      const w=$('#gcDescWords');if(w)w.textContent=descWords(r.description);
+      if(S.step===3)goStep3Refresh();
+    }
+  }catch(e){note=`<span style="color:var(--red)">Перевод не удался: ${esc(shortErr(e.message))}</span>`}
+  S.descRun='';descNote(S.card&&S.card.id===id?note:'');
+  autoDesc();
+}
+
+// «Крупный шрифт» empty on a draft → «Да», saved at once (new cards get it on the server).
+function largePrintYes(a){
+  if(!/large[ _-]?(print|font)|big[ _-]?font/i.test(String(a.code||'').split('*').pop())&&!/^крупный шрифт/i.test(a.title||''))return null;
+  let v='Да';
+  if(a.dictionary){const h=(a.values||[]).find(x=>/^(да|есть|yes|true)(?![a-zа-яё])/i.test(String(x.name||'').trim())||/^(да|yes|true)$/i.test(String(x.code||'')));if(!h)return null;v=h.code}
+  else if(a.type==='boolean')v=true;
+  else if(['number','integer','double','float','long'].includes(a.type))return null;
+  return a.multiValued?[v]:v;
+}
+async function autoLargePrint(){
+  const c=S.card;if(!c||!['draft','error'].includes(c.status)||S.attrsFor!==c.categoryCode)return;
+  const add={},src={};
+  for(const a of S.attrs||[]){const v=emptyVal((c.attributes||{})[a.code])?largePrintYes(a):null;if(v!=null){add[a.code]=v;src[a.code]='default'}}
+  if(!Object.keys(add).length)return;
+  const clean=!dirty();
+  c.attributes={...(c.attributes||{}),...add};c.attrSource={...(c.attrSource||{}),...src};
+  if(!clean||S.busy)return;
+  const patch={attributes:c.attributes,attrSource:c.attrSource},snap=JSON.parse(JSON.stringify(patch));
+  try{await api('save',{body:{id:c.id,patch},timeout:20000});if(S.card===c)S.orig=JSON.stringify({...JSON.parse(S.orig),...snap})}catch{}
+}
+
 async function goStep3Refresh(){S.payload=null;S.errors=null;try{const v=await api('validate',{body:{id:S.card.id}});S.payload=v.payload;S.errors=v.errors}catch(e){S.errors=[{message:e.message}]}if(S.step===3&&S.view==='card')renderBody()}
 
 async function loadCats(){
@@ -1136,7 +1180,7 @@ async function loadAttrs(code){
   if(S.attrsFor===code&&S.attrs)return;
   S.attrs=null;S.attrsFor=code;S.attrsError='';
   if(S.step===2)renderBody();
-  try{const r=await api('attributes',{params:{category:code},timeout:30000,label:'Характеристики Kaspi'});if(S.attrsFor===code){S.attrs=r.attributes;S.attrsPartial=Boolean(r.partial)}}catch(e){S.attrs=[];S.attrsError=e.message}
+  try{const r=await api('attributes',{params:{category:code},timeout:30000,label:'Характеристики Kaspi'});if(S.attrsFor===code){S.attrs=r.attributes;S.attrsPartial=Boolean(r.partial);autoLargePrint()}}catch(e){S.attrs=[];S.attrsError=e.message}
   if(S.view==='card'){if(S.step===2)renderBody();renderBar()}
 }
 
@@ -1205,7 +1249,7 @@ function step2Html(){
     ${c.isbn||/^WBBOOK/i.test(c.sku||'')?`<div class="gc-f"><label>ISBN ${isbnBadge(c.isbnSource)}</label><input class="gc-in${cls('isbn')}" data-f="isbn" value="${esc(c.isbn||'')}" inputmode="numeric" placeholder="978601…"><div class="hint">${esc(isbnHint(c.isbnSource))}</div></div>`:''}
     <div class="gc-f" style="grid-column:1/-1"><label>Название товара <span style="font-weight:500">(${esc((c.title||'').length)}/200)</span></label><div class="gc-row" style="flex-wrap:nowrap"><input class="gc-in${cls('title')}" data-f="title" value="${esc(c.title)}"><button class="gc-btn violet" data-act="ai-title" ${S.busy?'disabled':''}>${S.busy==='ai-title'?'<span class="gc-spin"></span>':'✨'} Дополнить AI</button></div></div>
     <div class="gc-f"><label>Бренд</label><input class="gc-in" data-f="brand" value="${esc(c.brand)}"><div class="hint">Если не указан — будет передан как NoName.</div></div>
-    <div class="gc-f" style="grid-column:1/-1"><div class="gc-row"><label style="margin-right:auto;font-size:12px;font-weight:700;color:var(--muted)">Описание <span id="gcDescWords" style="font-weight:600">${descWords(c.description)}</span></label><button class="gc-btn violet sm" data-act="ai-desc" ${S.busy?'disabled':''}>${S.busy==='ai-desc'?'<span class="gc-spin"></span>':'✨'} AI: KZ + RU</button></div><textarea class="gc-ta" data-f="description">${esc(c.description)}</textarea></div>
+    <div class="gc-f" style="grid-column:1/-1"><div class="gc-row"><label style="margin-right:auto;font-size:12px;font-weight:700;color:var(--muted)">Описание <span id="gcDescWords" style="font-weight:600">${descWords(c.description)}</span> <span id="gcDescAuto" style="font-weight:600">${S.descRun===c.id||!S.descRun?S.descNote||'':''}</span></label><button class="gc-btn violet sm" data-act="ai-desc" ${S.busy?'disabled':''}>${S.busy==='ai-desc'?'<span class="gc-spin"></span>':'✨'} AI: KZ + RU</button></div><textarea class="gc-ta" data-f="description">${esc(c.description)}</textarea></div>
   </div></div>
 ${photosHtml(c,cls)}
   <div class="gc-card"><div class="gc-row" style="margin-bottom:10px"><div class="gc-h" style="margin:0;margin-right:auto">Категория Kaspi и атрибуты</div>${c.categoryCode?`<button class="gc-btn violet sm" data-act="autofill" ${S.busy?'disabled':''} title="Сначала перенос с WB, затем AI заполняет только пустые поля">${S.busy==='autofill'?'<span class="gc-spin"></span>':'✨'} Заполнить пустые (WB → AI)</button>`:''}</div>

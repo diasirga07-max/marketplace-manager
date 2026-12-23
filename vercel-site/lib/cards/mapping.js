@@ -198,6 +198,20 @@ function isBookCategory(category, attrs) {
   return /book|книг|литератур/i.test(String(category || '')) || (attrs || []).some((a) => /^(kids )?books\*/i.test(a.code));
 }
 
+// «Крупный шрифт» is always «Да» when WB says nothing about it (user rule, 2026-12-23).
+// Returns the value in the attribute's own format, or null for any other attribute.
+function largePrintYes(attr) {
+  if (!/large[ _-]?(print|font)|big[ _-]?font/i.test(codeTail(attr)) && !/^крупный шрифт/.test(norm(attr.title))) return null;
+  let value = 'Да';
+  if (attr.dictionary) {
+    const hit = (attr.values || []).find((v) => /^(да|есть|yes|true)(?![a-zа-я])/.test(norm(v.name)) || /^(да|yes|true)$/.test(norm(v.code)));
+    if (!hit) return null;
+    value = hit.code;
+  } else if (attr.type === 'boolean') value = true;
+  else if (isNumeric(attr)) return null;
+  return attr.multiValued ? [value] : value;
+}
+
 // WB options that never describe the product itself.
 const IGNORE_WB = /^(комплектация|страна производства|тип книги|гарантийный срок|тнвэд|икпу)$/;
 
@@ -248,4 +262,4 @@ function fromWb(attrs, card) {
   return { values, sources, matched };
 }
 
-module.exports = { dictMatch, dictionaryTitle, fit, fromWb, isBookCategory, norm, russianTitle, similarity, __test: { firstNumber, parts, wbSize, words, sameWord } };
+module.exports = { dictMatch, dictionaryTitle, fit, fromWb, isBookCategory, largePrintYes, norm, russianTitle, similarity, __test: { firstNumber, parts, wbSize, words, sameWord } };

@@ -381,11 +381,29 @@ async function rewriteDescription(req, input) {
   }
 }
 
+// Gemini first; when it is unavailable (quota, overload) — the user's Agnes AI text model.
+async function describeChat(req, system, user, timeout) {
+  const deadline = Date.now() + timeout;
+  try {
+    return await chat(req, system, user, { maxTokens: 4000, timeout, attemptTimeout: 15_000, json: true });
+  } catch (error) {
+    const design = require('./design'); // lazy: sharp is heavy
+    const left = deadline - Date.now();
+    if (!design.agnesConfigured() || left < 8000) throw error;
+    console.warn(`[cards] описание: ${error.message} — пробуем Agnes AI`);
+    try {
+      return await design.agnesChat(system, user, { maxTokens: 4000, timeout: left });
+    } catch (second) {
+      throw new Error(`${error.message}; ${second.message}`);
+    }
+  }
+}
+
 async function describeOnce(req, { title, description, wb }, timeout) {
   let raw;
   let answered = false;
   try {
-    const out = await chat(req,
+    const out = await describeChat(req,
       'Ты пишешь уникальные описания товаров для Kaspi.kz на двух языках. '
       + 'Сначала напиши описание своими словами по-русски: 80–100 слов (строго не больше 105 слов), 1–3 абзаца, без упоминаний Wildberries/WB, '
       + 'без цен в рублях, без ссылок, без эмодзи, без выдуманных фактов. '
@@ -393,7 +411,7 @@ async function describeOnce(req, { title, description, wb }, timeout) {
       + 'по смыслу полностью, с тем же числом абзацев. Название книги, автора и бренд не переводи. '
       + 'Ответь только JSON {"kk":"<описание на казахском>","ru":"<описание на русском>"}; абзацы внутри текста разделяй \\n\\n.',
       `Название: ${title}\nИсходное описание:\n${String(description || '').slice(0, 4000)}\n\nХарактеристики:\n${optionsText(wb && wb.options).slice(0, 1500)}`,
-      { maxTokens: 4000, timeout, attemptTimeout: 15_000, json: true });
+      timeout);
     answered = true;
     raw = extractJson(out);
   } catch (error) {

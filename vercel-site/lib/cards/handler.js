@@ -24,6 +24,7 @@
 //   GET  op=price-preview&id=&wholesale=
 //   POST op=price-add {id, wholesale}  row in «Прайс KASPI» (only after explicit confirmation in the UI)
 //   POST op=xml-check {id}
+//   GET  op=desc-cron                  Vercel Cron: описания KZ/RU новых карточек, если ИИ был недоступен
 //   GET  op=cron                       Vercel Cron every 15 min → status of every «На проверке Kaspi» card
 //                                      (+ Flip drafts «Отправлено / На модерации Flip», lib/cards/flip-service.js)
 // «Kaspi → Flip» (lib/cards/flip-service.js), all under GB_ACCESS_CODE:
@@ -116,7 +117,7 @@ function origin(req) {
   return `${proto}://${host}`;
 }
 
-const POST_OPS = new Set(['upload-url', 'design', 'design-text', 'parse', 'auto-category', 'auto-attributes', 'save-settings', 'settings-image', 'change-category', 'manual', 'save', 'autofill', 'ai-title', 'ai-description', 'ai-description-save', 'fix-skus', 'upload', 'validate', 'publish', 'check', 'duplicate', 'delete', 'price-add', 'xml-check', 'flip-from-kaspi', 'flip-create-drafts', 'flip-manual', 'flip-save-draft', 'flip-save-settings', 'flip-delete-draft', 'flip-price', 'flip-duplicates', 'flip-photos', 'flip-preview', 'flip-submit',
+const POST_OPS = new Set(['upload-url', 'design', 'design-text', 'parse', 'auto-category', 'auto-attributes', 'save-settings', 'settings-image', 'change-category', 'manual', 'save', 'autofill', 'ai-title', 'ai-description', 'ai-description-save', 'auto-description', 'fix-skus', 'upload', 'validate', 'publish', 'check', 'duplicate', 'delete', 'price-add', 'xml-check', 'flip-from-kaspi', 'flip-create-drafts', 'flip-manual', 'flip-save-draft', 'flip-save-settings', 'flip-delete-draft', 'flip-price', 'flip-duplicates', 'flip-photos', 'flip-preview', 'flip-submit',
   'kwb-from-kaspi', 'kwb-manual', 'kwb-auto-subject', 'kwb-subject', 'kwb-autofill', 'kwb-ai-title', 'kwb-save', 'kwb-delete', 'kwb-save-settings',
   'kwb-currency', 'kwb-price', 'kwb-photos', 'kwb-preview', 'kwb-submit', 'kwb-check', 'kwb-enqueue', 'kwb-auto-step', 'kwb-queue-retry', 'kwb-queue-clear', 'kwb-ai-dims']);
 
@@ -194,6 +195,10 @@ async function handler(req, res) {
       const r = await kwb.autoStep(req, { origin: origin(req), budgetMs: 50_000 });
       return send(res, 200, { ok: true, busy: r.busy, idle: Boolean(r.idle), steps: r.steps, counts: r.counts });
     }
+    if (op === 'desc-cron') {
+      if (!cronAuthorized(req)) return send(res, 401, { ok: false, error: 'Unauthorized' });
+      return send(res, 200, { ok: true, ...(await service.descriptionsCron(req)) });
+    }
     if (op === 'cron') {
       if (!cronAuthorized(req)) return send(res, 401, { ok: false, error: 'Unauthorized' });
       const kaspiPart = await service.cron();
@@ -224,6 +229,7 @@ async function handler(req, res) {
       case 'ai-title': return send(res, 200, { ok: true, ...(await service.aiTitle(req, b)) });
       case 'ai-description': return send(res, 200, { ok: true, ...(await service.aiDescription(req, b)) });
       case 'ai-description-save': return send(res, 200, { ok: true, ...(await service.aiDescriptionSave(req, b)) });
+      case 'auto-description': return send(res, 200, { ok: true, ...(await service.autoDescription(req, b)) });
       case 'fix-skus': return send(res, 200, { ok: true, ...(await service.repairSkus()) });
       case 'ids': return send(res, 200, { ok: true, ...(await service.ids({ status: q.status, q: q.q })) });
       case 'upload': return send(res, 200, { ok: true, ...(await service.upload(b)) });
@@ -287,7 +293,7 @@ async function handler(req, res) {
 
 function isPublic(req) {
   const op = String((req.query && req.query.op) || 'health');
-  return op === 'health' || op === 'cron' || op === 'img' || op === 'kwb-auto-cron';
+  return op === 'health' || op === 'cron' || op === 'img' || op === 'kwb-auto-cron' || op === 'desc-cron';
 }
 
 module.exports = { handler, isPublic, service, flip, kwb };

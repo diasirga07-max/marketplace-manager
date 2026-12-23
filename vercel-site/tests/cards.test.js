@@ -1128,3 +1128,85 @@ test('AI description of a bilingual card: only the Russian part goes to the AI, 
   assert.ok(r.description.startsWith('Жаңа сипаттама'), r.description);
   assert.ok(r.description.indexOf('Новое описание') > 0);
 });
+
+// ---------- «Крупный шрифт» = «Да» and the automatic KZ/RU description ----------
+const KZRU = 'Жаңа сипаттама, балаларға арналған кітап.\n\nНовое описание книги для детей.';
+
+test('large print: empty → «Да» without AI, WB / user value wins, other attributes untouched', async () => {
+  const lp = (extra) => ({ code: 'Kids books*Large font', title: 'Крупный шрифт', type: 'enum', mandatory: true, multiValued: false, dictionary: true, values: [{ code: 'n', name: 'Нет' }, { code: 'y', name: 'Да' }], ...extra });
+  assert.equal(mapping.largePrintYes(lp()), 'y');
+  assert.deepEqual(mapping.largePrintYes(lp({ multiValued: true })), ['y']);
+  assert.equal(mapping.largePrintYes(lp({ type: 'boolean', dictionary: false, values: [] })), true);
+  assert.equal(mapping.largePrintYes(lp({ values: [{ code: 'n', name: 'Нет' }] })), null);
+  assert.equal(mapping.largePrintYes({ code: 'Books*Font', title: 'Шрифт', type: 'string' }), null);
+
+  const { service, deps } = fakes();
+  let asked = [];
+  deps.kaspi.attributesInfo = async () => ({ attributes: [...ATTRS, lp()], partial: false, stats: {} });
+  deps.ai.fillAttributes = async (req, { attrs }) => { asked = attrs.map((a) => a.code); return { values: {}, by: 'heuristic', error: 'AI недоступен: исчерпан лимит Gemini' }; };
+  const { card } = await service.createFromWb({}, { url: '1' });
+  await service.autoCategory({}, { id: card.id });
+  const r = await service.autoAttributes({}, { id: card.id });
+  assert.equal(r.card.attributes['Kids books*Large font'], 'y');
+  assert.ok(!asked.includes('Kids books*Large font'));
+  assert.ok(!r.card.auto.fill.missing.includes('Крупный шрифт'));
+  const f = await service.autofill({}, { id: card.id, attributes: { 'Kids books*Large font': 'n' } });
+  assert.equal(f.attributes['Kids books*Large font'], undefined, 'the user value is not replaced');
+});
+
+test('automatic description: on open, never over a text typed by hand or changed meanwhile', async () => {
+  const { service, deps } = fakes();
+  let calls = 0;
+  deps.ai.rewriteDescription = async () => { calls += 1; return KZRU; };
+  const { card } = await service.createFromWb({}, { url: '1' });
+  assert.equal((await service.view(card.id, 'https://s')).needsKk, true);
+  const r = await service.autoDescription({}, { id: card.id });
+  assert.ok(r.description.startsWith('Жаңа'));
+  assert.equal((await service.view(card.id, 'https://s')).needsKk, false);
+  assert.equal((await service.autoDescription({}, { id: card.id })).skipped, true);
+  assert.equal(calls, 1);
+
+  const b = (await service.createFromWb({}, { url: '1' })).card;
+  await service.save({ id: b.id, patch: { description: b.description, price: 7000 } });
+  assert.equal((await service.view(b.id, 'https://s')).needsKk, true, 'saving other fields keeps the automation');
+  deps.ai.rewriteDescription = async () => { await service.save({ id: b.id, patch: { description: 'Мой текст о книге.' } }); return KZRU; };
+  assert.equal((await service.autoDescription({}, { id: b.id })).skipped, true);
+  assert.ok((await service.find(b.id)).description.startsWith('Мой текст'));
+  assert.equal((await service.view(b.id, 'https://s')).needsKk, false);
+});
+
+test('description cron: only new unfinished cards after 10 minutes, stops on the AI limit', async () => {
+  let t = 1_000_000_000;
+  const { service, deps } = fakes({ now: () => t });
+  let mode = 'ok'; let calls = 0;
+  deps.ai.rewriteDescription = async () => { calls += 1; if (mode === 'limit') throw new Error('AI недоступен: исчерпан лимит Gemini'); return KZRU; };
+  await service.createFromWb({}, { url: '1' });
+  await service.createFromWb({}, { url: '1' });
+  assert.equal((await service.descriptionsCron({})).queue, 0, 'the browser goes first');
+  t += 11 * 60_000;
+  mode = 'limit';
+  assert.equal((await service.descriptionsCron({})).done, 0);
+  assert.equal(calls, 1, 'no second card after the limit');
+  mode = 'ok';
+  assert.equal((await service.descriptionsCron({})).done, 2);
+  assert.equal((await service.descriptionsCron({})).queue, 0);
+});
+
+test('description: Gemini limit → Agnes AI writes it', async () => {
+  const realFetch = global.fetch;
+  const env = { ...process.env };
+  Object.assign(process.env, { GEMINI_API_KEY: 'g', AGNES_API_KEY: 'a' });
+  globalThis.__GB_CARDS_AI_DOWN = { until: 0, reason: '', model: '' };
+  delete require.cache[require.resolve('../lib/cards/ai')];
+  try {
+    global.fetch = async (url) => (/agnes/.test(url)
+      ? { ok: true, status: 200, text: async () => JSON.stringify({ choices: [{ message: { content: JSON.stringify({ kk: 'Балаларға арналған қызықты кітап.', ru: 'Интересная книга.' }) } }] }) }
+      : { ok: false, status: 429, json: async () => ({ error: { message: 'quota' } }) });
+    assert.match(await require('../lib/cards/ai').rewriteDescription({}, { title: 't', description: 'd' }), /^Балаларға[\s\S]*Интересная/);
+  } finally {
+    global.fetch = realFetch;
+    for (const k of ['GEMINI_API_KEY', 'AGNES_API_KEY']) { if (env[k] === undefined) delete process.env[k]; else process.env[k] = env[k]; }
+    globalThis.__GB_CARDS_AI_DOWN = { until: 0, reason: '', model: '' };
+    delete require.cache[require.resolve('../lib/cards/ai')];
+  }
+});
