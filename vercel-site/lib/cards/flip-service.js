@@ -223,7 +223,7 @@ function createFlipService({ store, kaspiCard, priceBook, images, design, wb, ai
       const answer = await timed('AI категория Flip', () => ai.chat(req,
         'Ты подбираешь категорию маркетплейса Flip.kz для товара из Kaspi.kz. Выбери одну категорию строго из списка. Ответь только JSON {"category":"<как в списке>"} или {"category":""}, если ни одна не подходит.',
         [`Товар: ${d.title}`, `Категория Kaspi: ${[...(kc.path || []), kc.title].filter(Boolean).join(' / ')}`,
-          `Категории Flip, которые я уже выбирал:\n${options.map((o) => o.category).join('\n')}`].join('\n\n'), { maxTokens: 200, json: true }), { budget: 15000 });
+          `Категории Flip, которые я уже выбирал:\n${options.map((o) => o.category).join('\n')}`].join('\n\n'), { maxTokens: 200, json: true, dahl: true }), { budget: 20000 });
       const pick = String(ai.extractJson(answer).category || '');
       const hit = options.find((o) => o.category === pick);
       return hit ? { category: hit.category, categoryId: hit.categoryId || '', by: 'ai' } : null;

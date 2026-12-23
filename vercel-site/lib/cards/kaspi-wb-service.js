@@ -449,7 +449,7 @@ function createKaspiWbService({ store, kaspiCard, priceBook, images, design, ai,
           'Ты подбираешь предмет (категорию) Wildberries для товара из Kaspi.kz. Выбери один предмет строго из списка по его id. Ответь только JSON {"id": <число>} или {"id": 0}, если ни один не подходит.',
           [`Товар: ${d.title}`, `Категория Kaspi: ${[...(kc.path || []), kc.title].filter(Boolean).join(' / ')}`,
             `Характеристики:\n${d.kaspiSpecs.slice(0, 15).map((s) => `${s.name}: ${s.value}`).join('\n')}`,
-            `Предметы WB:\n${candidates.slice(0, 60).map((s) => `${s.id}: ${s.parentName} / ${s.name}`).join('\n')}`].join('\n\n'), { maxTokens: 100, json: true }), { budget: 15000 });
+            `Предметы WB:\n${candidates.slice(0, 60).map((s) => `${s.id}: ${s.parentName} / ${s.name}`).join('\n')}`].join('\n\n'), { maxTokens: 100, json: true, dahl: true }), { budget: 20000 });
         const pick = Number(ai.extractJson(answer).id);
         const hit = candidates.find((s) => s.id === pick);
         if (hit) return { ...hit, by: 'ai' };
@@ -625,7 +625,7 @@ function createKaspiWbService({ store, kaspiCard, priceBook, images, design, ai,
           `ISBN: ${d0.isbn || '—'}`,
           `Характеристики Kaspi:\n${d0.kaspiSpecs.map((s) => `${s.name}: ${s.value}`).join('\n').slice(0, 3000)}`,
           `Описание: ${String(d0.description || '').slice(0, 1500)}`,
-          `Характеристики WB для заполнения:\n${JSON.stringify(spec)}`].join('\n\n'), { maxTokens: 3000, json: true }), { budget: 20000 });
+          `Характеристики WB для заполнения:\n${JSON.stringify(spec)}`].join('\n\n'), { maxTokens: 3000, json: true, dahl: true }), { budget: 20000 });
       raw = ai.extractJson(answer) || {};
     } catch (error) {
       aiError = error.message;
@@ -655,7 +655,7 @@ function createKaspiWbService({ store, kaspiCard, priceBook, images, design, ai,
         `Ты пишешь названия товаров для Wildberries. Не длиннее ${TITLE_MAX} символов, по-русски, без бренда в начале, без эмодзи, без капслока, `
         + 'без слов «хит», «скидка», «акция», без кавычек вокруг всего названия. Для книги — «<Название книги> <Автор>» или тип товара и название. Ответь только названием.',
         `Текущее название: ${d.title}\nНазвание на Kaspi: ${(d.kaspi && d.kaspi.title) || '—'}\nПредмет WB: ${d.subjectName || '—'}\nБренд: ${d.brand || '—'}\n`
-        + `Характеристики:\n${d.kaspiSpecs.slice(0, 12).map((s) => `${s.name}: ${s.value}`).join('\n')}`, { maxTokens: 120 }), { budget: 15000 });
+        + `Характеристики:\n${d.kaspiSpecs.slice(0, 12).map((s) => `${s.name}: ${s.value}`).join('\n')}`, { maxTokens: 120, dahl: true }), { budget: 20000 });
     } catch (error) {
       const err = new Error(error.message.startsWith('AI') ? error.message : `AI недоступен: ${error.message}`);
       err.code = 'ai_unavailable';
@@ -671,7 +671,7 @@ function createKaspiWbService({ store, kaspiCard, priceBook, images, design, ai,
       'Ты пишешь описание товара для карточки Wildberries. По-русски, 600–1500 символов, 2–4 абзаца, только по данным ниже — '
       + 'без выдуманных фактов, без ссылок, цен, e-mail и эмодзи, без слов «хит», «скидка». Ответь только текстом описания.',
       [`Товар: ${d.title}`, `Название на Kaspi: ${(d.kaspi && d.kaspi.title) || '—'}`, `Бренд: ${d.brand || '—'}`,
-        `Характеристики:\n${d.kaspiSpecs.map((x) => `${x.name}: ${x.value}`).join('\n').slice(0, 2500)}`].join('\n'), { maxTokens: 1500 }), { budget: 20000 });
+        `Характеристики:\n${d.kaspiSpecs.map((x) => `${x.name}: ${x.value}`).join('\n').slice(0, 2500)}`].join('\n'), { maxTokens: 1500, dahl: true }), { budget: 20000 });
     const text = cleanDescription(out).slice(0, DESC_MAX);
     if (text.length < 100) throw new Error('AI вернул слишком короткое описание');
     return text;
@@ -717,7 +717,7 @@ function createKaspiWbService({ store, kaspiCard, priceBook, images, design, ai,
       + 'размер индивидуальной упаковки. Не завышай: это одна единица товара, не коробка.',
       [`Товар: ${d.title}`, `Название на Kaspi: ${(d.kaspi && d.kaspi.title) || '—'}`,
         `Категория: ${[...((d.kaspiCategory && d.kaspiCategory.path) || []), d.kaspiCategory && d.kaspiCategory.title, d.subjectName].filter(Boolean).join(' / ')}`,
-        `Характеристики:\n${d.kaspiSpecs.map((x) => `${x.name}: ${x.value}`).join('\n').slice(0, 2000)}`].join('\n'), { maxTokens: 200, json: true }), { budget: 15000 });
+        `Характеристики:\n${d.kaspiSpecs.map((x) => `${x.name}: ${x.value}`).join('\n').slice(0, 2000)}`].join('\n'), { maxTokens: 200, json: true, dahl: true }), { budget: 20000 });
     const dims = saneDims(ai.extractJson(answer));
     if (!dims) throw new Error('AI вернул неправдоподобные габариты');
     return dims;

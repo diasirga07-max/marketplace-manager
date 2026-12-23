@@ -180,6 +180,7 @@ async function handler(req, res) {
         kaspi: kaspi.configured() ? 'KASPI_API_TOKEN задан' : 'нет KASPI_API_TOKEN',
         blob: images.blobConfigured() ? 'Vercel Blob подключён' : 'нет BLOB_READ_WRITE_TOKEN — фото отдаются через op=img',
         ai: ai.aiStatus(),
+        aiReserve: require('./dahl').configured() ? 'DAHL_API_KEY задан' : 'нет DAHL_API_KEY',
         imageAi: design.cfConfigured() ? 'Cloudflare Workers AI подключён' : 'нет CLOUDFLARE_ACCOUNT_ID / CLOUDFLARE_API_TOKEN',
         cron: process.env.CRON_SECRET ? 'CRON_SECRET задан' : 'нет CRON_SECRET',
         flip: flipClient.configured() ? 'FLIP_API_KEY задан' : 'нет FLIP_API_KEY',

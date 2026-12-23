@@ -1236,3 +1236,52 @@ test('author: nothing on WB or from AI → «Автор не найден», a l
   r = await service.autoAttributes({}, { id: card.id });
   assert.equal(r.card.attributes[K], 'Постников В.Ю.');
 });
+
+test('Dahl reserve: only after Gemini fails, only for cards, key stays in the header', async () => {
+  const realFetch = global.fetch;
+  const saved = Object.fromEntries(['GEMINI_API_KEY', 'DAHL_API_KEY', 'AGNES_API_KEY', 'DAHL_MODEL'].map((k) => [k, process.env[k]]));
+  const load = () => {
+    globalThis.__GB_CARDS_AI_DOWN = { until: 0, reason: '', model: '' };
+    for (const f of ['ai', 'dahl']) delete require.cache[require.resolve(`../lib/cards/${f}`)];
+    return require('../lib/cards/ai');
+  };
+  const okDahl = (content, finish = 'stop') => ({ ok: true, status: 200, json: async () => ({ choices: [{ finish_reason: finish, message: { content } }] }) });
+  const quota = { ok: false, status: 429, json: async () => ({ error: { message: 'quota' } }) };
+  const good = '<think>{"kk":"x"}</think>{"kk":"Балаларға арналған қызықты кітап.","ru":"Интересная книга."}';
+  let dahlCalls = [];
+  const serve = (gemini, answers) => { dahlCalls = []; global.fetch = async (url, init) => {
+    if (!/dahl/.test(url)) return gemini;
+    assert.ok(!String(url).includes('dahl_k') && !init.body.includes('dahl_k'));
+    assert.equal(init.headers.Authorization, 'Bearer dahl_k');
+    dahlCalls.push(JSON.parse(init.body).model);
+    return answers[Math.min(dahlCalls.length, answers.length) - 1];
+  }; };
+  try {
+    delete process.env.AGNES_API_KEY; delete process.env.DAHL_MODEL;
+    Object.assign(process.env, { GEMINI_API_KEY: 'g', DAHL_API_KEY: 'dahl_k' });
+    let m = load(); serve(quota, [okDahl(good)]);
+    assert.match(await m.rewriteDescription({}, { title: 't', description: 'd' }), /^Балаларға[\s\S]*Интересная/);
+    assert.equal(dahlCalls.length, 1);
+    // buyers' texts (Kaspi robot) call chat without dahl: true
+    await assert.rejects(m.chat(null, 's', 'отзыв'), /исчерпан лимит Gemini$/);
+    assert.equal(dahlCalls.length, 1);
+    // Gemini works → Dahl is not asked
+    m = load(); serve({ ok: true, status: 200, json: async () => ({ candidates: [{ content: { parts: [{ text: 'Книга' }] } }] }) }, [okDahl('x')]);
+    assert.equal(await m.rewriteTitle({}, { title: 'x' }), 'Книга');
+    assert.equal(dahlCalls.length, 0);
+    // cut answer / unknown model → the next model
+    m = load(); serve(quota, [{ ok: false, status: 404, json: async () => ({}) }, okDahl('{"a"', 'length'), okDahl('Название')]);
+    assert.equal(await m.rewriteTitle({}, { title: 'x' }), 'Название');
+    assert.equal(new Set(dahlCalls).size, 3);
+    // no tokens left → clear message, no more requests for a while
+    m = load(); serve(quota, [{ ok: false, status: 402, json: async () => ({}) }]);
+    await assert.rejects(m.rewriteTitle({}, { title: 'x' }), /^Error: AI недоступен: исчерпан лимит Gemini; Dahl: закончились токены/);
+    await assert.rejects(m.rewriteTitle({}, { title: 'x' }), /закончились токены/);
+    assert.equal(dahlCalls.length, 1);
+  } finally {
+    global.fetch = realFetch;
+    for (const [k, v] of Object.entries(saved)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
+    load();
+    for (const f of ['ai', 'dahl']) delete require.cache[require.resolve(`../lib/cards/${f}`)];
+  }
+});

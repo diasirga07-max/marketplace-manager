@@ -133,7 +133,7 @@ function createService({ store, wb, kaspi, ai, images, price, design, isbn: isbn
     let pick;
     let aiError = '';
     try {
-      pick = await timed('AI категория', () => ai.pickCategory(req, { categories: cats, wb: card.wb, learned }), { detail: (r) => `${r.code} (${r.by})` });
+      pick = await timed('AI категория', () => ai.pickCategory(req, { categories: cats, wb: card.wb, learned }), { budget: 30_000, detail: (r) => `${r.code} (${r.by})` });
     } catch (error) {
       aiError = error.message;
       const top = ai.__test.rankCategories(cats, card.wb);
@@ -185,7 +185,7 @@ function createService({ store, wb, kaspi, ai, images, price, design, isbn: isbn
     if (remaining.length) {
       try {
         const filled = await timed('AI атрибуты (только пустые)', () => ai.fillAttributes(req, { attrs: remaining, wb: card.wb, heuristic: false }),
-          { detail: (r) => `${Object.keys(r.values).length} из ${remaining.length}` });
+          { budget: 30_000, detail: (r) => `${Object.keys(r.values).length} из ${remaining.length}` });
         if (filled.error) aiError = filled.error;
         for (const a of remaining) {
           const v = filled.values[a.code];
