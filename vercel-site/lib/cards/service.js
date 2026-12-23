@@ -169,6 +169,11 @@ function createService({ store, wb, kaspi, ai, images, price, design, isbn: isbn
       if (empty(existing[k]) && empty(values[k])) { values[k] = v; sources[k] = 'wb'; }
     }
     console.log(`[cards] WB → Kaspi напрямую: ${Object.keys(values).length} из ${attrs.length} (${wbPart.matched.map((m) => `${m.code}←${m.from}`).join(', ').slice(0, 600)})`);
+    const fromWbCount = Object.keys(values).length;
+    for (const a of attrs) {
+      const yes = empty(existing[a.code]) && empty(values[a.code]) ? mapping.largePrintYes(a) : null;
+      if (yes != null) { values[a.code] = yes; sources[a.code] = 'default'; }
+    }
     const remaining = attrs.filter((a) => empty(values[a.code]) && empty(existing[a.code]));
     let aiError = '';
     let aiCount = 0;
@@ -186,7 +191,7 @@ function createService({ store, wb, kaspi, ai, images, price, design, isbn: isbn
       }
     }
     const missing = attrs.filter((a) => a.mandatory && empty(values[a.code]) && empty(existing[a.code])).map((a) => a.title);
-    return { values, sources, aiError, wbCount: Object.keys(values).length - aiCount, aiCount, missing };
+    return { values, sources, aiError, wbCount: fromWbCount, aiCount, missing };
   }
 
   function shortError(text) {
@@ -443,6 +448,7 @@ function createService({ store, wb, kaspi, ai, images, price, design, isbn: isbn
         priceRub: data.wbPriceRub,
       },
     });
+    card.auto = { ...(card.auto || {}), descPending: true };
     if (!card.sku) note(card, 'sku', 'Не удалось прочитать «Прайс KASPI» — укажите артикул вручную');
     if (card.isbnSource === 'generated') note(card, 'isbn', `ISBN не найден на WB и в поиске — сгенерирован ${isbnLib.format(card.isbn)}. Проверьте перед публикацией`);
     await timed('Сохранение черновика', () => mutate((list) => { list.push(card); }), { budget: 10000 });
@@ -471,6 +477,7 @@ function createService({ store, wb, kaspi, ai, images, price, design, isbn: isbn
       },
     });
     if (!card.title) throw bad('Укажите название товара');
+    card.auto = { ...(card.auto || {}), descPending: true };
     if (!card.sku) note(card, 'sku', 'Не удалось прочитать «Прайс KASPI» — укажите артикул вручную');
     await mutate((list) => { list.push(card); });
     return { card };
@@ -505,14 +512,19 @@ function createService({ store, wb, kaspi, ai, images, price, design, isbn: isbn
 
   async function save({ id, patch }) {
     const fields = sanitize(patch || {});
-    if ('description' in fields) fields.description = cr.applyBlock(fields.description, await getSettings());
-    if ('images' in fields) fields.images = cr.productPhotos(fields.images, await getSettings());
+    const st = await getSettings();
+    if ('description' in fields) fields.description = cr.applyBlock(fields.description, st);
+    if ('images' in fields) fields.images = cr.productPhotos(fields.images, st);
     if (fields.sku && !SKU_RE.test(fields.sku)) throw bad('Артикул: только латиница, цифры, «-» и «_», до 40 символов');
     const card = await mutate((list) => {
       const c = list.find((x) => x.id === id);
       if (!c) throw bad('Карточка не найдена');
       if (fields.sku && list.some((x) => x.id !== id && x.sku === fields.sku)) throw bad(`Артикул ${fields.sku} уже используется в другой карточке`);
       if ('isbn' in fields && fields.isbn !== (c.isbn || '')) c.isbnSource = fields.isbn ? 'manual' : '';
+      // a Russian text typed by hand is never replaced automatically (only by the «AI: KZ + RU» button)
+      if ('description' in fields && fields.description !== cr.applyBlock(c.description, st) && !cr.splitLangs(plainDescription(fields.description, st)).kk) {
+        c.auto = { ...(c.auto || {}), descManual: true };
+      }
       Object.assign(c, fields, { updatedAt: now() });
       if (c.status === 'error') c.status = 'draft';
       return c;
@@ -598,6 +610,7 @@ function createService({ store, wb, kaspi, ai, images, price, design, isbn: isbn
     return {
       card: { ...card, description: cr.applyBlock(card.description, st), images: cr.productPhotos(card.images, st) },
       settings: settingsView(st, origin),
+      needsKk: needsKk(card, st),
     };
   }
 
@@ -627,6 +640,62 @@ function createService({ store, wb, kaspi, ai, images, price, design, isbn: isbn
     if (!cr.stripBlock(description, [st.copyrightText, cr.DEFAULT_TEXT, ...st.previousTexts]).trim()) throw bad('ИИ вернул пустое описание');
     const saved = await save({ id, patch: { description } });
     return { card: summary(saved.card), status: card.status };
+  }
+
+  // ---------- automatic Kazakh + Russian description ----------
+  function plainDescription(description, st) {
+    return cr.stripBlock(description, [st.copyrightText, cr.DEFAULT_TEXT, ...st.previousTexts]);
+  }
+
+  // Not sent to Kaspi yet, has a text, no Kazakh part and was not typed by hand.
+  function needsKk(card, st) {
+    if (!['draft', 'error'].includes(card.status) || (card.auto && card.auto.descManual)) return false;
+    const text = plainDescription(card.description, st);
+    return Boolean(text) && !cr.splitLangs(text).kk;
+  }
+
+  // Runs without a button: when a draft is opened and from the cron. Saves only if nobody
+  // changed the description while the AI was working.
+  async function autoDescription(req, { id }) {
+    const card = await find(id);
+    const st = await getSettings();
+    if (!needsKk(card, st)) return { skipped: true, description: cr.applyBlock(card.description, st) };
+    const { description } = await aiDescription(req, { id, description: card.description });
+    if (!cr.splitLangs(plainDescription(description, st)).kk) throw bad('ИИ не вернул описание на казахском');
+    let saved = false;
+    const updated = await patchCard(id, (c) => {
+      if (c.description !== card.description) return;
+      c.description = description;
+      if (c.auto) { delete c.auto.descPending; delete c.auto.descTries; }
+      saved = true;
+    });
+    return { skipped: !saved, description: cr.applyBlock(updated.description, st) };
+  }
+
+  // Cron: new cards whose description step failed (AI limit, closed tab). Old cards are not
+  // rewritten in bulk — they are translated when opened.
+  const DESC_WAIT_MS = 10 * 60_000; // the browser does it first
+  const DESC_TRIES = 5;
+  async function descriptionsCron(req, { budgetMs = 12_000 } = {}) {
+    const started = Date.now();
+    const st = await getSettings();
+    const queue = (await all(true))
+      .filter((c) => c.auto && c.auto.descPending && (c.auto.descTries || 0) < DESC_TRIES && now() - (c.createdAt || 0) >= DESC_WAIT_MS && needsKk(c, st))
+      .sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+    let done = 0;
+    let error = '';
+    for (const c of queue) {
+      if (Date.now() - started > budgetMs) break; // one description takes up to 45 s, the function lives 60 s
+      try {
+        const r = await autoDescription(req, { id: c.id });
+        if (!r.skipped) done += 1;
+      } catch (e) {
+        error = e.message;
+        if (/^AI недоступен/.test(e.message)) break; // limit: the next run tries again
+        await patchCard(c.id, (x) => { x.auto = { ...(x.auto || {}), descTries: ((x.auto && x.auto.descTries) || 0) + 1 }; });
+      }
+    }
+    return { queue: queue.length, done, error };
   }
 
   // The limit is checked against the photo list the user SEES (count from the browser, unsaved
@@ -993,7 +1062,7 @@ function createService({ store, wb, kaspi, ai, images, price, design, isbn: isbn
   }
 
   return {
-    aiDescription, aiDescriptionSave, ids, repairSkus, aiTitle, attributesRu, designPhoto, designText, uploadUrl, autoAttributes, autoCategory, autofill, changeCategory, check, saveSettings, settings, settingsImage, view, createFromWb, createManual, cron, duplicate, find, list,
+    aiDescription, aiDescriptionSave, autoDescription, descriptionsCron, ids, repairSkus, aiTitle, attributesRu, designPhoto, designText, uploadUrl, autoAttributes, autoCategory, autofill, changeCategory, check, saveSettings, settings, settingsImage, view, createFromWb, createManual, cron, duplicate, find, list,
     nextSku, priceAdd, pricePreview, publish, remove, save, upload, validate, xmlCheck,
     __test: { interpret, payload },
   };

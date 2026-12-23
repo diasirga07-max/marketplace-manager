@@ -455,6 +455,7 @@ async function downloadImage(raw, { maxBytes = 12 * 1024 * 1024, fetchImpl = fet
 }
 
 module.exports = {
+  agnesChat,
   DesignError, QUOTA_MESSAGE, SIZE,
   agnesConfigured, bookPrompt, cfConfigured, compose, planBackground, customPrompt, imageAiName, downloadImage, generateImage, isQuota, planDesign, templatePrompt, toSquareJpeg, whitePrompt,
   __test: { agnesImage, assertPublicUrl, layout, normalizePlan, overlayPng, privateIp, shrinkForModel },

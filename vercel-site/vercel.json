@@ -105,6 +105,10 @@
     {
       "path": "/api/cards?op=kwb-auto-cron",
       "schedule": "*/5 * * * *"
+    },
+    {
+      "path": "/api/cards?op=desc-cron",
+      "schedule": "3-59/10 * * * *"
     }
   ]
 }
