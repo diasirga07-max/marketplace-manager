@@ -5,6 +5,7 @@
 // section keeps working without AI; errors are reported as one short line «AI недоступен…».
 
 const cr = require('./copyright');
+const dahl = require('./dahl');
 
 const GEMINI = 'https://generativelanguage.googleapis.com/v1beta/models';
 // First available wins; GEMINI_MODEL overrides. A model that answers 404 is skipped and remembered.
@@ -61,7 +62,7 @@ const sleep = (ms) => new Promise((resolve) => { setTimeout(resolve, ms); });
 // req is unused (kept for the call sites); json: ask Gemini for a JSON answer.
 // timeout is the limit for the WHOLE call, retries included; attemptTimeout — for one request.
 // Overload (503) is frequent and short: the next model is asked at once, then a second round after a pause.
-async function chat(req, system, user, { maxTokens = 2000, timeout = 20000, attemptTimeout = Math.max(12_000, timeout / 2), signal, json = false } = {}) {
+async function geminiChat(req, system, user, { maxTokens = 2000, timeout = 20000, attemptTimeout = Math.max(12_000, timeout / 2), signal, json = false } = {}) {
   if (!apiKey()) throw new Error('AI недоступен: нет ключа GEMINI_API_KEY');
   if (DOWN.until > Date.now()) throw new Error(DOWN.reason);
   const deadline = Date.now() + timeout;
@@ -116,6 +117,24 @@ async function chat(req, system, user, { maxTokens = 2000, timeout = 20000, atte
     }
   }
   throw new Error(lastReason || 'AI недоступен: модель Gemini Flash-Lite не найдена');
+}
+
+// Gemini, then (only with dahl: true) the reserve AI within the same total time.
+// dahl: true is for product cards only: buyers' reviews and messages must never go to Dahl.
+async function chat(req, system, user, { dahl: allowDahl = false, dahlTimeout = Infinity, ...opts } = {}) {
+  const deadline = Date.now() + (opts.timeout || 20000);
+  try {
+    return await geminiChat(req, system, user, opts);
+  } catch (error) {
+    const left = Math.min(deadline - Date.now(), dahlTimeout);
+    if (!allowDahl || !dahl.configured() || left < 3000 || (opts.signal && opts.signal.aborted)) throw error;
+    console.warn(`[cards] ${error.message} — спрашиваем Dahl`);
+    try {
+      return await dahl.chat(system, user, { maxTokens: opts.maxTokens, timeout: left, signal: opts.signal });
+    } catch (second) {
+      throw new Error(`${error.message}; ${second.message}`);
+    }
+  }
 }
 
 function aiStatus() {
@@ -231,7 +250,7 @@ async function pickCategory(req, { categories, wb, learned }) {
         `Описание: ${String(wb.description || '').slice(0, 1200)}`,
         mine ? `Пользователь раньше выбирал для похожего товара категорию ${mine.category} — предпочти её, если она подходит.` : '',
         `Кандидаты (code — title):\n${top.map((c) => `${c.code} — ${c.title}`).join('\n')}`,
-      ].filter(Boolean).join('\n\n'), { maxTokens: 200, json: true });
+      ].filter(Boolean).join('\n\n'), { maxTokens: 200, timeout: 28_000, json: true, dahl: true });
     const code = String(extractJson(answer).code || '');
     if (categories.some((c) => c.code === code) && (pool.has(code) || (mine && code === mine.category))) return { code, by: 'ai' };
   } catch (error) {
@@ -309,7 +328,7 @@ async function fillAttributes(req, { attrs, wb, heuristic = true }) {
         `Характеристики WB:\n${optionsText(wb.options).slice(0, 3000)}`,
         `Описание: ${String(wb.description || '').slice(0, 1500)}`,
         `Атрибуты категории Kaspi:\n${JSON.stringify(spec)}`,
-      ].join('\n\n'), { maxTokens: 3000, json: true });
+      ].join('\n\n'), { maxTokens: 3000, timeout: 28_000, json: true, dahl: true });
     const raw = extractJson(answer);
     const values = { ...base };
     for (const a of attrs) {
@@ -355,7 +374,7 @@ async function rewriteTitle(req, { title, brand, wb }) {
       'Ты пишешь названия товаров для Kaspi.kz. Формат: «<Тип товара> <Название> <Автор или бренд>», до 200 символов, по-русски, без эмодзи, без капслока, '
       + 'без слов «WB», «Wildberries», «хит», «скидка», без кавычек вокруг всего названия. Ответь только названием.',
       `Текущее название: ${title}\nБренд: ${brand || '—'}\nПредмет: ${(wb && wb.subject) || '—'}\nХарактеристики:\n${optionsText(wb && wb.options).slice(0, 1200)}`,
-      { maxTokens: 200 });
+      { maxTokens: 200, dahl: true });
     return cleanTitle(out.replace(/^["«]|["»]$/g, '')) || cleanTitle(title);
   } catch (error) {
     const err = new Error(error.message.startsWith('AI') ? error.message : `AI недоступен: ${error.message}`);
@@ -381,11 +400,11 @@ async function rewriteDescription(req, input) {
   }
 }
 
-// Gemini first; when it is unavailable (quota, overload) — the user's Agnes AI text model.
+// Gemini → Dahl (reserve) → the user's Agnes AI text model.
 async function describeChat(req, system, user, timeout) {
   const deadline = Date.now() + timeout;
   try {
-    return await chat(req, system, user, { maxTokens: 4000, timeout, attemptTimeout: 15_000, json: true });
+    return await chat(req, system, user, { maxTokens: 4000, timeout, attemptTimeout: 15_000, json: true, dahl: true, dahlTimeout: 28_000 });
   } catch (error) {
     const design = require('./design'); // lazy: sharp is heavy
     const left = deadline - Date.now();
@@ -441,7 +460,7 @@ async function translateLabels(req, texts) {
     'Ты переводишь названия характеристик и значения из каталога маркетплейса Kaspi.kz на русский язык. '
     + 'Отвечай только JSON-объектом {"исходная строка": "перевод"}. Перевод короткий, как подпись поля в интернет-магазине, с заглавной буквы. '
     + 'Код вида «Kids books*Large font» переводи по смыслу части после «*» («Крупный шрифт»). Единицы, бренды, артикулы и числа не переводи.',
-    JSON.stringify(list), { maxTokens: 4000, json: true });
+    JSON.stringify(list), { maxTokens: 4000, json: true, dahl: true });
   const raw = extractJson(answer);
   const out = {};
   for (const t of list) {
