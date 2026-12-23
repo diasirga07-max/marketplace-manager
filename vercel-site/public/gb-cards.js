@@ -84,6 +84,14 @@ html[data-gb-theme=dark] #gbCards,html[data-gb-theme=dark] #gcBar,html[data-gb-t
 .gc-phmenu button{display:block;width:100%;text-align:left;border:0;background:none;padding:7px 9px;border-radius:8px;font:inherit;font-size:13px;cursor:pointer;color:var(--ink)}.gc-phmenu button:hover{background:var(--soft)}
 .gc-phbar{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin-bottom:10px}
 .gc-photos.drop{outline:3px dashed var(--green);outline-offset:4px}
+.gc-ph.hasg{aspect-ratio:auto;display:flex;flex-direction:column}.gc-ph.hasg>img{aspect-ratio:3/4;height:auto;flex:1 0 auto}
+.gc-ph .gptb{flex:0 0 34px;width:100%;border:0;border-top:1px solid var(--line);background:var(--card);color:var(--ink);font-family:inherit;font-weight:700;font-size:11px;line-height:1.15;padding:2px 4px;cursor:pointer}.gc-ph .gptb:hover{background:var(--soft)}
+.gc-ph.hasg .sel,.gc-ph.hasg .ai,.gc-ph.hasg .gc-flip-badge{bottom:40px}.gc-ph.hasg .gc-phmenu{bottom:76px}.gc-ph.hasg .cover[style]{bottom:40px!important}
+.gc-ph .main{position:absolute;top:36px;right:6px;width:24px;height:24px;border-radius:50%;border:0;padding:0;background:rgba(0,0,0,.6);color:#fff;cursor:pointer;font-size:13px;line-height:24px}
+.gc-ready{border:2px dashed var(--line);border-radius:12px;padding:12px;margin-top:10px;display:flex;flex-wrap:wrap;gap:10px;align-items:center;font-size:13px}.gc-ready:focus{outline:2px solid #84caff}.gc-ready.drop{border-color:var(--green);background:var(--soft)}
+.gc-ready>span{flex:1 1 220px}.gc-ready img{width:48px;height:64px;object-fit:cover;border-radius:8px}
+.gc-gpt-grid{display:grid;grid-template-columns:220px minmax(0,1fr);gap:14px}.gc-gpt-pv{height:290px;border-radius:12px;background:var(--soft);display:grid;place-items:center;overflow:hidden}.gc-gpt-pv img{width:100%;height:290px;object-fit:contain}
+@media(max-width:600px){.gc-gpt-grid{grid-template-columns:minmax(0,1fr)}.gc-gpt-pv,.gc-gpt-pv img{height:130px}#ggPrompt{min-height:0!important;height:130px}}
 .gc-res{display:grid;grid-template-columns:1fr 1fr;gap:10px;border:1px solid var(--line);border-radius:14px;padding:10px}.gc-res img{width:100%;aspect-ratio:1/1;object-fit:contain;background:var(--soft);border-radius:10px}
 .gc-res .cap{font-size:11px;font-weight:800;color:var(--muted);margin-bottom:4px;letter-spacing:.05em}
 .gc-res .acts{grid-column:1/-1;display:flex;flex-wrap:wrap;gap:6px}.gc-res.done{opacity:.55}
@@ -188,6 +196,7 @@ function build(){
   const bar=document.createElement('div');bar.id='gcBar';bar.className='gc-bar';document.body.appendChild(bar);
   root.addEventListener('click',onClick);root.addEventListener('input',onInput);root.addEventListener('change',onChange);
   bar.addEventListener('click',onClick);
+  bindReady();
   document.addEventListener('click',e=>{if(S.photoMenu&&!e.target.closest('.gc-phmenu')&&!e.target.closest('[data-act="ph-menu"]')){S.photoMenu='';if(S.view==='card')renderBody()}if(S.menu&&!e.target.closest('.gc-menu')){S.menu='';if(S.view==='list')renderBody()}const cl=$('#gcCatList');if(cl&&!e.target.closest('.gc-combo'))cl.remove()});
   return root;
 }
@@ -378,7 +387,7 @@ function flipDraftHtml(d){
   const src=d.source==='kaspi'?`Kaspi ${d.kaspiCode?`<a class="gc-link" href="${esc(d.sourceUrl||('https://kaspi.kz/shop/p/-'+d.kaspiCode+'/'))}" target="_blank" rel="noopener">${esc(d.kaspiCode)} ↗</a>`:''}`:d.source==='card'?`моя карточка WB → Kaspi (${esc(d.article||'')})`:'введено вручную';
   const chars=(d.characteristics||[]).map((c,i)=>`<div class="gc-flip-char"><input class="gc-in" data-flip-char="${i}" data-k="name" value="${esc(c.name)}" placeholder="Название"><input class="gc-in" data-flip-char="${i}" data-k="value" value="${esc(c.value)}" placeholder="Значение"><button class="gc-btn sm danger" data-act="flip-char-rm" data-idx="${i}" title="Удалить">×</button></div>`).join('');
   const sheet=d.copyright&&((S.settings&&S.settings.copyrightImage)||'/cards-copyright.jpg?v=2');
-  const tiles=(d.images||[]).map((u,i)=>`<div class="gc-ph" draggable="true" data-fidx="${i}"><img src="${esc(u)}" alt="" loading="lazy"><span class="n">${i+1}</span>${i===0?'<span class="cover" style="top:auto;bottom:6px">ОБЛОЖКА</span>':''}<button class="x" data-act="flip-photo-rm" data-idx="${i}" title="Удалить">×</button>${isBlobUrl(u)?'':'<span class="gc-flip-badge" title="Будет скачано, сконвертировано в JPG и загружено в Vercel Blob перед предпросмотром">не в Blob</span>'}</div>`).join('');
+  const tiles=(d.images||[]).map((u,i)=>`<div class="gc-ph hasg" draggable="true" data-fidx="${i}"><img src="${esc(u)}" alt="" loading="lazy"><span class="n">${i+1}</span>${i===0?'<span class="cover" style="top:auto;bottom:6px">ОБЛОЖКА</span>':''}<button class="x" data-act="flip-photo-rm" data-idx="${i}" title="Удалить">×</button>${isBlobUrl(u)?'':'<span class="gc-flip-badge" title="Будет скачано, сконвертировано в JPG и загружено в Vercel Blob перед предпросмотром">не в Blob</span>'}${gptTile(i)}</div>`).join('');
   const sheetTile=sheet?`<div class="gc-ph lock" title="Лист «Авторское право» — последнее фото. Выключается галочкой ниже."><img src="${esc(sheet)}" alt=""><span class="lockbadge">🔒 Авторское право</span></div>`:'';
   const dup=d.duplicates;
   const dupHtml=!dup?'<div class="gc-flip-pre">Ещё не проверено.</div>':`
@@ -415,6 +424,7 @@ function flipDraftHtml(d){
       <div class="gc-card"><div class="gc-row" style="margin-bottom:8px"><div class="gc-h" style="margin:0;margin-right:auto">Характеристики Flip (${(d.characteristics||[]).length})</div><button class="gc-btn sm" data-act="flip-char-add">＋ Добавить</button></div>${chars||'<div class="gc-flip-pre">Нет характеристик.</div>'}</div>
       <div class="gc-card"><div class="gc-row" style="margin-bottom:8px"><div class="gc-h" style="margin:0">Фото (${(d.images||[]).length}${sheet?' + лист':''})</div><span class="gc-flip-pre">Перетащите, чтобы поменять порядок. Первое — обложка. Перед предпросмотром фото конвертируются в JPG и загружаются в Vercel Blob.</span></div>
         <div class="gc-photos" id="gfPhotos">${tiles}${sheetTile}</div>
+        ${readyHtml()}
         <div class="gc-row" style="margin-top:8px;flex-wrap:nowrap"><input class="gc-in" id="gfPhotoUrl" placeholder="https://… ссылка на фото"><button class="gc-btn sm" data-act="flip-photo-add">＋ Фото по ссылке</button></div>
         <label class="gc-row" style="justify-content:flex-start;margin-top:8px"><input type="checkbox" data-flip="copyright" ${d.copyright?'checked':''}> Лист «Авторское право» последним фото</label></div>
       <div class="gc-card"><div class="gc-row" style="margin-bottom:6px"><div class="gc-h" style="margin:0;margin-right:auto">Есть ли товар на Flip</div><button class="gc-btn sm" data-act="flip-dups" ${F.busy?'disabled':''}>${F.busy==='dups'?'<span class="gc-spin"></span> Проверяем…':'Проверить дубли'}</button></div>
@@ -727,7 +737,7 @@ function wbDraftHtml(d){
   const charsHtml=!d.subjectId?'<div class="gc-flip-pre">Сначала выберите предмет WB — характеристики зависят от него.</div>':!d.chars.length?'<div class="gc-flip-pre">У предмета нет характеристик для заполнения.</div>':`${req.map(charRow).join('')}${opt.length?`<details ${req.length?'':'open'} style="margin-top:6px"><summary style="cursor:pointer;font-weight:700;font-size:13px">Необязательные (заполнено ${filledN(opt)} из ${opt.length})</summary><div style="margin-top:8px">${opt.map(charRow).join('')}</div></details>`:''}`;
   const subjList=W.subjList?(W.subjList.length?`<div class="gc-wb-subj">${W.subjList.map(s=>`<button class="gc-btn sm" data-act="kwb-subj-pick" data-sid="${esc(s.id)}" data-name="${esc(s.name)}" data-parent="${esc(s.parentName)}" ${b?'disabled':''}><span style="color:var(--muted);font-weight:500">${esc(s.parentName)} /</span> ${esc(s.name)}</button>`).join('')}</div>`:'<div class="gc-flip-pre" style="margin-top:6px">Ничего не найдено — попробуйте другое слово (например «литература», «книги»).</div>'):'';
   const sheet=d.copyright&&((S.settings&&S.settings.copyrightImage)||'/cards-copyright.jpg?v=2');
-  const tiles=(d.images||[]).map((u,i)=>`<div class="gc-ph" draggable="${lock?'false':'true'}" data-widx="${i}"><img src="${esc(u)}" alt="" loading="lazy"><span class="n">${i+1}</span>${i===0?'<span class="cover" style="top:auto;bottom:6px">ОБЛОЖКА</span>':''}${lock?'':`<button class="x" data-act="kwb-photo-rm" data-idx="${i}" title="Удалить">×</button>`}${isBlobUrl(u)?'':'<span class="gc-flip-badge" title="Перед предпросмотром фото скачается, станет JPG (не меньше 700×900) и загрузится в Vercel Blob">не в Blob</span>'}</div>`).join('');
+  const tiles=(d.images||[]).map((u,i)=>`<div class="gc-ph hasg" draggable="${lock?'false':'true'}" data-widx="${i}"><img src="${esc(u)}" alt="" loading="lazy"><span class="n">${i+1}</span>${i===0?'<span class="cover" style="top:auto;bottom:6px">ОБЛОЖКА</span>':''}${lock?'':`<button class="x" data-act="kwb-photo-rm" data-idx="${i}" title="Удалить">×</button>`}${isBlobUrl(u)?'':'<span class="gc-flip-badge" title="Перед предпросмотром фото скачается, станет JPG (не меньше 700×900) и загрузится в Vercel Blob">не в Blob</span>'}${gptTile(i,lock)}</div>`).join('');
   const sheetTile=sheet?`<div class="gc-ph lock" title="Лист «Авторское право» — последнее фото"><img src="${esc(sheet)}" alt=""><span class="lockbadge">🔒 Авторское право</span></div>`:'';
   const pv=W.preview;
   const pvPrice=pv&&pv.price?(pv.price.wb?(pv.price.currency==='KZT'?wbMoney(pv.price.wb,'KZT'):`${wbMoney(pv.price.wb,pv.price.currency)} (${money(pv.price.kzt)})`):'—'):'—';
@@ -768,6 +778,7 @@ function wbDraftHtml(d){
       <div class="gc-card"><div class="gc-row" style="margin-bottom:8px"><div class="gc-h" style="margin:0;margin-right:auto">Габариты и вес с упаковкой *</div>${d.dimsBy?`<span class="gc-pill ${d.dimsBy==='ai'?'warn':'muted'}">${esc(DIMS_BY[d.dimsBy]||d.dimsBy)}</span>`:''}${lock?'':`<button class="gc-btn sm" data-act="kwb-ai-dims" ${b?'disabled':''}>${b==='dims'?'<span class="gc-spin"></span>':'✨'} Оценить AI</button>`}</div><div class="gc-wb-dims">${WB_DIMS.map(([k,l])=>`<div class="gc-f"><label>${esc(l)}</label><input class="gc-in${Number(d.dims[k])>0?'':' gc-miss'}" inputmode="decimal" data-kwb-dim="${k}" value="${esc(d.dims[k]==null?'':d.dims[k])}" ${dis}></div>`).join('')}</div><div class="hint" style="font-size:12px;color:var(--muted);margin-top:6px">Длина, ширина, высота — целые сантиметры, вес — килограммы. WB сверяет их на складе.</div></div>
       <div class="gc-card"><div class="gc-row" style="margin-bottom:8px"><div class="gc-h" style="margin:0">Фото (${(d.images||[]).length}${sheet?' + лист':''})</div><span class="gc-flip-pre">Первое — обложка, порядок — перетаскиванием. На WB фото уходят после создания карточки, до 30 штук, не меньше 700×900.</span></div>
         <div class="gc-photos" id="gwPhotos">${tiles}${sheetTile}</div>
+        ${readyHtml()}
         ${lock?'':`<div class="gc-row" style="margin-top:8px;flex-wrap:nowrap"><input class="gc-in" id="gwPhotoUrl" placeholder="https://… ссылка на фото"><button class="gc-btn sm" data-act="kwb-photo-add">＋ Фото по ссылке</button></div>
         <label class="gc-row" style="justify-content:flex-start;margin-top:8px"><input type="checkbox" data-kwb="copyright" ${d.copyright?'checked':''}> Лист «Авторское право» последним фото</label>`}</div>
       ${pvHtml}
@@ -1445,12 +1456,12 @@ function photosHtml(c,cls){
   const busy=Boolean(S.batch);
   const tiles=c.images.map((u,i)=>{
     const on=S.sel.has(u),work=S.working.has(u);
-    return `<div class="gc-ph${on?' sel-on':''}" draggable="${work?'false':'true'}" data-idx="${i}"><img src="${esc(u)}" alt="" loading="lazy"><span class="n">${i+1}</span>${i===0?'<span class="cover">ОБЛОЖКА</span>':''}
+    return `<div class="gc-ph hasg${on?' sel-on':''}" draggable="${work?'false':'true'}" data-idx="${i}"><img src="${esc(u)}" alt="" loading="lazy"><span class="n">${i+1}</span>${i===0?'<span class="cover">ОБЛОЖКА</span>':''}
       ${work?'':`<button class="x" data-act="rm-photo" data-idx="${i}" title="Удалить">×</button>`}
       <label class="sel" title="Выбрать для обработки"><input type="checkbox" data-sel="${i}" ${on?'checked':''} ${busy?'disabled':''}></label>
       ${work?'':`<button class="ai" data-act="ph-menu" data-idx="${i}" title="Обработать фото ИИ" ${busy?'disabled':''}>✨</button>`}
       ${S.photoMenu===u&&!work?`<div class="gc-phmenu">${Object.entries(ACTIONS).map(([k,t])=>`<button data-act="ph-ai" data-action="${k}" data-idx="${i}">${t}</button>`).join('')}</div>`:''}
-      ${work?'<div class="busy"><span class="gc-spin"></span>ИИ рисует…</div>':''}</div>`}).join('');
+      ${work?'<div class="busy"><span class="gc-spin"></span>ИИ рисует…</div>':''}${gptTile(i,work)}</div>`}).join('');
   const pend=S.pending.map(p=>`<div class="gc-ph pend"><div class="busy" style="background:none"><span class="gc-spin"></span>${esc(p.label||'Загрузка…')}</div></div>`).join('');
   const add=room()>0?`<label class="gc-add" title="jpg, png, webp — можно несколько">＋<br>Загрузить фото<input type="file" accept="image/jpeg,image/png,image/webp" multiple hidden id="gcFile"></label>`:'';
   const sheetTile=sheet()?`<div class="gc-ph lock" title="Лист об авторском праве — всегда последнее фото. Заменить картинку можно в настройках раздела."><img src="${esc(sheet())}" alt="Авторское право"><span class="n">${shown}</span><span class="lockbadge">🔒 Авторское право</span></div>`:'';
@@ -1467,6 +1478,7 @@ function photosHtml(c,cls){
       ${progress}
     </div>
     <div class="gc-photos${cls('images')}" id="gcPhotos" style="border-radius:12px">${tiles}${pend}${add}${sheetTile}</div>
+    ${readyHtml()}
     ${over>0?`<div class="gc-note warn" style="margin-top:8px">С WB скопированы все фото (${c.images.length}). Kaspi принимает до 10 вместе с листом «Авторское право» — удалите лишние: <b>${over}</b>. Пока их больше, публикация недоступна.</div>`:room()===0&&!S.pending.length?'<div class="hint" style="margin-top:8px;font-size:12px;color:var(--muted)">Добавлено 10 из 10, удалите фото, чтобы загрузить новое.</div>':''}</div>`;
 }
 
@@ -1513,7 +1525,117 @@ function onPaste(e){
   const url=[fromHtml,text].find(u=>/^https?:\/\/\S+$/i.test(u||''));
   if(url){e.preventDefault();addUrl(url)}
 }
-document.addEventListener('paste',onPaste);
+document.addEventListener('paste',e=>{if(!readyPaste(e))onPaste(e)});
+
+// ---------- «Открыть в ChatGPT» (dialog: gb-cards-chatgpt.js) and the finished photo ----------
+// The same block works in the card editor (step 2) and in the Flip / WB drafts.
+function gptTarget(){
+  if(!S.open)return null;
+  if(S.view==='card')return S.card&&S.step===2?{kind:'kaspi',id:S.card.id,doc:S.card,locked:false,save:()=>save(true),busy:()=>S.busy==='save',orig:()=>S.orig,setOrig:v=>{S.orig=v}}:null;
+  const X=S.section==='flip'?S.flip:S.section==='wb'?S.wb:null;if(!X||!X.draft)return null;
+  const flip=X===S.flip;
+  return {kind:flip?'flip':'wb',id:X.draft.id,doc:X.draft,locked:flip?['sent','moderation'].includes(X.draft.status):Boolean(wbLocked(X.draft)),
+    save:()=>{X.preview=null;return flip?saveFlip(true):saveWb(true)},busy:()=>X.busy==='save',orig:()=>X.draftOrig,setOrig:v=>{X.draftOrig=v;X.preview=null}};
+}
+function gptAuthor(T){
+  const one=v=>(Array.isArray(v)?v:[v]).map(x=>String(x==null?'':x).trim()).filter(x=>x&&!isNoAuthor(x)).join(', ');
+  const isAuthor=n=>/^автор(ы|\(ы\))?( книги)?$/i.test(String(n||'').trim());
+  const d=T.doc,named=l=>one(((l||[]).find(x=>isAuthor(x.name)&&one(x.value))||{}).value);
+  if(T.kind!=='kaspi')return named(d.characteristics)||named(d.chars)||named(d.kaspiSpecs);
+  for(const [code,v] of Object.entries(d.attributes||{})){
+    const a=(S.attrs||[]).find(x=>x.code===code);
+    if(!/\*author$/i.test(code)&&!isAuthor(a&&a.title))continue;
+    const names=(Array.isArray(v)?v:[v]).map(x=>{const h=a&&a.dictionary&&(a.values||[]).find(y=>y.code===String(x));return h?h.name:x});
+    if(one(names))return one(names);
+  }
+  return named(d.wb&&d.wb.options);
+}
+function gptTile(i,locked){return `${i>0&&!locked?`<button class="main" data-act="gpt-main" data-idx="${i}" title="Сделать главным" aria-label="Сделать главным">★</button>`:''}<button class="gptb" data-act="gpt-open" data-idx="${i}">Открыть в ChatGPT</button>`}
+async function openChatGpt({src,file}){
+  const T=gptTarget();if(!T)return;
+  if(!window.GBChatGPT){notice('Обновите страницу','warn');return}
+  if(!S.settings)await loadSettings();
+  if(!S.settings){notice('Не удалось загрузить промт — попробуйте ещё раз','err');return}
+  GBChatGPT.open({src,file,title:T.doc.title,author:gptAuthor(T),settings:S.settings,notice,canReturn:!T.locked,zone:()=>readyHtml(true),onLaunch(){S.gptFor=T.kind+T.id},
+    async saveTemplate(template){const r=await api('chatgpt-template',{body:{template},timeout:20000,label:'Сохранение промта'});S.settings=r.settings;return r.settings}});
+}
+
+function readyHtml(modal){
+  const T=gptTarget();if(!T||T.locked)return '';
+  const R=S.ready&&S.ready.key===T.kind+T.id?S.ready:{},i=R.url?T.doc.images.indexOf(R.url):-1;
+  const state=R.busy?'<span><span class="gc-spin"></span> Сохраняем фото в карточку…</span>'
+    :i>=0?`<img src="${esc(R.url)}" alt=""><span><b>Фото сохранено в карточке (№ ${i+1}).</b> Исходное фото осталось.</span>${i?'<button class="gc-btn green sm" data-act="ready-main">★ Сделать главным</button>':'<span class="gc-pill ok" style="flex:none">Главное фото</span>'}`
+    :`<span><b>Вставить готовое фото</b><br>Нажмите сюда и Ctrl/⌘+V, перетащите файл или выберите его. Фото сразу сохранится в этой карточке.</span>`;
+  return `<div class="gc-ready" tabindex="0" aria-label="Вставить готовое фото">${state}<label class="gc-btn sm">📥 ${i>=0?'Ещё фото':'Выбрать файл'}<input type="file" accept="image/*" hidden data-gpt-file="ready" ${R.busy?'disabled':''}></label>${modal?'':'<label class="gc-btn sm">🖼 Своё фото → ChatGPT<input type="file" accept="image/*" hidden data-gpt-file="own"></label>'}</div>`;
+}
+function readyRefresh(){renderBody();renderBar();if(window.GBChatGPT)GBChatGPT.refresh()}
+
+let readyChain=Promise.resolve();
+function addReady(file){
+  const T=gptTarget();if(!T||T.locked)return;
+  if(!/^image\//i.test(file.type||'')){notice('Это не изображение','warn');return}
+  const key=T.kind+T.id,cur=()=>{const t=gptTarget();return t&&t.kind+t.id===key?t:null};
+  S.ready={key,busy:true};readyRefresh();
+  const run=async()=>{
+    let url='';
+    try{
+      const data=await resizeToJpeg(file);
+      while(cur()&&cur().busy())await new Promise(r=>setTimeout(r,150));
+      const before=cur()&&cur().orig();
+      const r=await api('chatgpt-result',{body:{kind:T.kind,id:T.id,data},timeout:58000,label:'Сохранение готового фото'});
+      url=r.url;
+      while(cur()&&cur().busy())await new Promise(x=>setTimeout(x,150));
+      const now=cur();
+      if(now){
+        // The server has already added the photo; other unsaved edits on the screen stay unsaved.
+        const raced=now.orig()!==before;
+        if(!now.doc.images.includes(url))now.doc.images.push(url);
+        now.setOrig(JSON.stringify({...JSON.parse(now.orig()),images:r.images}));
+        if(raced)await now.save(); // the draft was saved meanwhile, maybe without this photo
+      }
+      notice(r.existing?'Это фото уже есть в карточке':'Готовое фото сохранено в карточке','ok');
+    }catch(e){notice(e.message,'err')}
+    if(S.ready&&S.ready.key===key)S.ready={key,url};
+    readyRefresh();
+  };
+  readyChain=readyChain.then(run,run);
+}
+async function makeMain(url){
+  const T=gptTarget();if(!T||T.locked||T.busy())return;
+  const a=T.doc.images,i=a.indexOf(url);if(i<1)return;
+  a.splice(i,1);a.unshift(url);
+  const ok=await T.save();if(ok)notice('Главное фото изменено','ok');
+  readyRefresh();
+}
+
+function clipImage(cd){
+  const f=[...(cd.files||[])].find(x=>/^image\//i.test(x.type));if(f)return f;
+  for(const it of cd.items||[])if(it.kind==='file'&&/^image\//i.test(it.type)){const x=it.getAsFile();if(x)return x}
+  return null;
+}
+// → true when the pasted picture is the finished photo. In the card editor Ctrl+V keeps its old meaning
+// (own photo, saved with the draft) until ChatGPT was opened for this card or the zone is selected.
+function readyPaste(e){
+  const T=gptTarget();if(!T||T.locked||!e.clipboardData)return false;
+  const modal=document.querySelector('.gc-modal'),a=document.activeElement;
+  if(modal&&!(modal.id==='gcGpt'&&GBChatGPT.launched()))return false;
+  if(a&&/^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName)&&e.clipboardData.getData('text/plain'))return false;
+  if(!modal&&T.kind==='kaspi'&&S.gptFor!==T.kind+T.id&&!(a&&a.closest('.gc-ready')))return false;
+  const f=clipImage(e.clipboardData);if(!f)return false;
+  e.preventDefault();addReady(f);return true;
+}
+function bindReady(){
+  const zone=e=>e.target.closest&&e.target.closest('.gc-ready');
+  const files=e=>[...((e.dataTransfer&&e.dataTransfer.types)||[])].some(t=>t==='Files'||t==='text/uri-list');
+  document.addEventListener('dragover',e=>{const z=zone(e);if(z&&files(e)){e.preventDefault();z.classList.add('drop')}});
+  document.addEventListener('dragleave',e=>{const z=zone(e);if(z&&!z.contains(e.relatedTarget))z.classList.remove('drop')});
+  document.addEventListener('drop',e=>{const z=zone(e);if(!z||!files(e))return;e.preventDefault();z.classList.remove('drop');
+    const f=[...e.dataTransfer.files].find(x=>/^image\//i.test(x.type));
+    if(f)addReady(f);else notice('Перетащился не файл, а ссылка. Скопируйте фото в ChatGPT и вставьте сюда или скачайте его и выберите файл','warn')});
+  // the zone inside the ChatGPT dialog is outside #gbCards
+  document.addEventListener('change',e=>{if(e.target.dataset&&e.target.dataset.gptFile&&e.target.closest('#gcGpt'))onChange(e)});
+  document.addEventListener('click',e=>{if(e.target.closest('#gcGpt [data-act="ready-main"]'))makeMain(S.ready&&S.ready.url)});
+}
 
 // ---------- AI processing (one request per photo, in order) ----------
 function promptModal(title,initial=''){
@@ -1702,6 +1824,9 @@ async function onClick(e){
   if(act.startsWith('flip-')&&await flipClick(act,t,e))return;
   if(act.startsWith('kwb-')&&await wbClick(act,t,e))return;
   switch(act){
+    case 'gpt-open':{const T=gptTarget(),u=T&&T.doc.images[Number(t.dataset.idx)];if(u)openChatGpt({src:u});return}
+    case 'gpt-main':{const T=gptTarget(),u=T&&T.doc.images[Number(t.dataset.idx)];if(u)makeMain(u);return}
+    case 'ready-main':return makeMain(S.ready&&S.ready.url);
     case 'close':return close();
     case 'reload':S.list=null;renderBody();return loadList();
     case 'add':return addModal();
@@ -1768,6 +1893,7 @@ function setAttr(t){
 
 function onChange(e){
   const t=e.target;
+  if(t.dataset.gptFile){const f=t.files[0],own=t.dataset.gptFile==='own';t.value='';if(f)own?openChatGpt({file:f}):addReady(f);return}
   if(S.section==='flip'&&flipChange(t))return;
   if(S.section==='wb'&&wbChange(t))return;
   if(t.id==='gcFile'){const files=[...t.files];t.value='';if(files.length)addFiles(files);return}

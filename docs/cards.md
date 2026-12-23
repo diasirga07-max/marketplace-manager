@@ -34,6 +34,16 @@
 - `AGNES_API_KEY` задан → «Дизайн по шаблону / Белый фон / Свой запрос» рисует Agnes AI (`agnes-image-2.5-flash`, меняется `AGNES_IMAGE_MODEL`), `POST https://apihub.agnes-ai.com/v1/images/generations`, фото товара — `extra_body.image` (data URI).
 - Ошибка Agnes быстрее 15 с (квота, 429, фильтр) → рисует Cloudflare Workers AI (если подключён).
 
+## «Открыть в ChatGPT»
+
+Без API OpenAI, без автоматизации chatgpt.com и без cookies: вставляет и отправляет фото сам пользователь. UI — `public/gb-cards-chatgpt.js` (диалог) и блок «Открыть в ChatGPT» в `gb-cards.js`, сервер — `lib/cards/chatgpt.js`. Работает в карточке (шаг 2) и в черновиках Flip и WB. Генерация через Agnes AI не меняется.
+
+- Промт — текст «Дизайн по шаблону» + «Книга: «{название}». Автор: {автор}.». Правки хранятся отдельно (`settings.chatgptTemplate`, `op=chatgpt-template`) и на Agnes не влияют; название и автор в сохранённом тексте снова становятся `{название}` и `{автор}`.
+- Компьютер: PNG готовится при выборе фото; по клику — `clipboard.write`, затем вкладка `https://chatgpt.com/?hints=picture_v2&q=…`. Вкладка заблокирована → ссылка; буфер недоступен → «Скачать фото»; ссылка длиннее 6000 символов → без `q` и «Скопировать промт».
+- Телефон с `navigator.canShare({files})`: «Поделиться» (только файл) и «Скопировать промт».
+- `op=chatgpt-photo&url=` (код доступа обязателен): только https `basket-NN.wbbasket.ru`, `resources.cdn-kaspi.kz` и своё хранилище Blob; без редиректов; до 12 МБ; содержимое проверяет sharp, SVG не принимается. Если CDN Kaspi не пускает сервер — через ретранслятор.
+- «Вставить готовое фото» (Ctrl+V, перетаскивание, файл) → `op=chatgpt-result`: фото добавляется последним и сразу сохраняется, исходное остаётся. ★ на фото — «Сделать главным».
+
 # Kaspi → Flip
 
 Вкладка «Kaspi → Flip» внутри `/cards`. UI — тот же `public/gb-cards.js`. Сервер — `lib/cards/flip-service.js`: ops `flip-*` в `lib/cards/handler.js`, новых serverless-функций нет. Все ops, кроме `cron`, требуют `GB_ACCESS_CODE`.
