@@ -1361,6 +1361,7 @@ async function settingsModal(){
     <div class="gc-f"><div class="gc-row"><label style="margin-right:auto;font-size:12px;font-weight:700;color:var(--muted)">Шаблон дизайна карточек (для «✨ Дизайн по шаблону»)</label><button class="gc-btn sm" id="gsTplReset">Сбросить к стандартному</button></div>
       <textarea class="gc-ta" id="gsTpl" style="min-height:260px;font-size:13px">${esc(st.designTemplate||'')}</textarea>
       <div class="hint">ИИ для картинок: ${st.imageAi?esc(st.imageAi):'не подключён — добавьте CLOUDFLARE_ACCOUNT_ID и CLOUDFLARE_API_TOKEN в Vercel'}.</div></div>
+    <label class="gc-row" style="justify-content:flex-start"><input type="checkbox" id="gsCover" ${st.autoCover===false?'':'checked'}> ИИ сам делает обложку для каждого черновика</label>
     <div id="gsMsg"></div>
     <div class="gc-row" style="justify-content:flex-end"><button class="gc-btn" data-close>Отмена</button><button class="gc-btn green" id="gsSave">Сохранить</button></div></div>`;
   document.body.appendChild(m);
@@ -1369,7 +1370,7 @@ async function settingsModal(){
     try{const data=await resizeToJpeg(f);const r=await api('settings-image',{body:{data},label:'Загрузка листа'});S.settings=r.settings;$('#gsImg',m).src=r.settings.copyrightImage;msg('Картинка заменена — она будет последним фото во всех карточках','ok')}catch(err){msg(err.message,'err')}};
   const rs=$('#gsReset',m);if(rs)rs.onclick=async()=>{try{const r=await api('save-settings',{body:{resetImage:true}});S.settings=r.settings;$('#gsImg',m).src=r.settings.copyrightImage;msg('Возвращён лист по умолчанию','ok')}catch(err){msg(err.message,'err')}};
   $('#gsTplReset',m).onclick=()=>{if(confirm('Вернуть стандартный текст шаблона?')){$('#gsTpl',m).value=(S.settings&&S.settings.defaultTemplate)||''}};
-  $('#gsSave',m).onclick=async()=>{try{const r=await api('save-settings',{body:{copyrightText:$('#gsText',m).value,designTemplate:$('#gsTpl',m).value}});S.settings=r.settings;m.remove();notice('Настройки сохранены','ok')}catch(err){msg(err.message,'err')}};
+  $('#gsSave',m).onclick=async()=>{try{const r=await api('save-settings',{body:{autoCover:$('#gsCover',m).checked,copyrightText:$('#gsText',m).value,designTemplate:$('#gsTpl',m).value}});S.settings=r.settings;m.remove();notice('Настройки сохранены','ok')}catch(err){msg(err.message,'err')}};
   m.addEventListener('click',e=>{if(e.target===m||e.target.closest('[data-close]'))m.remove()});
 }
 
@@ -1444,6 +1445,31 @@ async function autofill(){
 
 // ---------- photos ----------
 // ---------- photos block ----------
+// AI cover: drawn by the server (op=cover-cron) without a click. An open card looks for it every 20 s.
+const coverOf=c=>(c&&c.auto&&c.auto.cover)||{};
+const COVER_TRIES=3;
+function coverWaits(c){const x=coverOf(c);return Boolean(S.settings&&S.settings.autoCover&&c.status==='draft'&&!x.url&&x.state!=='done'&&(x.tries||0)<COVER_TRIES&&/^https:\/\/basket-\d+\.wbbasket\.ru\//.test(c.images[0]||'')&&(x.state||!(c.designs||[]).some(d=>d.sourceUrl===c.images[0])))}
+function coverHtml(c){
+  const x=coverOf(c);
+  if(coverWaits(c))return `<div class="gc-note info" style="margin-bottom:10px">${x.state==='pause'?`ИИ-обложка отложена: ${esc(x.error)}. Попробуем снова сами.`:'<span class="gc-spin"></span> ИИ сам сделает обложку из первого фото. Можно закрыть страницу; исходное фото останется вторым.'}</div>`;
+  return x.state==='error'&&!x.url?`<div class="gc-note warn" style="margin-bottom:10px">ИИ-обложка не получилась: ${esc(x.error)}. Запустите вручную: ✨ на фото.</div>`:'';
+}
+async function coverPoll(){
+  const c=S.card;if(!S.open||S.view!=='card'||!c||S.busy||document.hidden||!coverWaits(c))return;
+  try{
+    const r=await api('get',{params:{id:c.id},timeout:20000});
+    if(S.card!==c||S.busy)return;
+    const x=coverOf(r.card),old=JSON.stringify(coverOf(c));if(JSON.stringify(x)===old)return;
+    c.auto={...(c.auto||{}),cover:x};
+    if(x.url&&r.card.images.includes(x.url)&&!c.images.includes(x.url)){
+      const o=JSON.parse(S.orig);o.images=r.card.images;S.orig=JSON.stringify(o);c.images.unshift(x.url);
+      notice('ИИ сделал обложку','ok');
+    }
+    if(S.step===2){const a=document.activeElement;if(!(a&&/^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName)))renderBody()}
+    renderBar();
+  }catch{}
+}
+setInterval(coverPoll,20000);
 // The limit is always counted from the list shown on screen: product photos + uploads in progress
 // + the copyright sheet (always last) ≤ 10.
 const MAX_PHOTOS=9;
@@ -1469,7 +1495,7 @@ function photosHtml(c,cls){
   const resN=S.results.filter(r=>!r.closed&&!r.done).length;
   const over=c.images.length-MAX_PHOTOS;
   return `<div class="gc-card"><div class="gc-row" style="margin-bottom:8px"><div class="gc-h" style="margin:0${over>0?';color:var(--red)':''}">Фотографии (${shown} / 10)</div><span style="font-size:12px;color:var(--muted)">Перетащите, чтобы поменять порядок. Первое фото — обложка, последнее — лист «Авторское право». Свои фото: кнопка, перетаскивание файлов сюда или Cmd/Ctrl+V.</span></div>
-    <div class="gc-phbar">
+    ${coverHtml(c)}<div class="gc-phbar">
       <button class="gc-btn sm" data-act="sel-all" ${busy||!c.images.length?'disabled':''}>Выбрать все</button>
       <button class="gc-btn sm" data-act="sel-none" ${busy||!selN?'disabled':''}>Снять выбор</button>
       <select class="gc-sel" id="gcBatchAction" style="width:auto;padding:5px 8px;font-size:13px" ${busy?'disabled':''}>${Object.entries(ACTIONS).map(([k,t])=>`<option value="${k}" ${(S.batchAction||'template')===k?'selected':''}>${t}</option>`).join('')}</select>
@@ -1779,7 +1805,7 @@ function bindDnD(){
 // ---------- actions ----------
 async function save(quiet=false){
   const c=S.card;S.busy='save';renderBar();
-  try{const r=await api('save',{body:{id:c.id,patch:editable(c)}});setCard(r.card);if(!quiet)notice('Черновик сохранён','ok');return true}
+  try{const r=await api('save',{body:{id:c.id,patch:editable(c),coverSeen:coverOf(c).url||''}});setCard(r.card);if(!quiet)notice('Черновик сохранён','ok');return true}
   catch(e){notice(e.message,'err');return false}
   finally{S.busy='';renderHead();renderBody();renderBar()}
 }

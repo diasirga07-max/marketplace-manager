@@ -69,7 +69,7 @@
       "maxDuration": 300
     },
     "api/cards.js": {
-      "maxDuration": 60,
+      "maxDuration": 120,
       "includeFiles": "lib/cards/fonts/**"
     }
   },
@@ -105,6 +105,10 @@
     {
       "path": "/api/cards?op=kwb-auto-cron",
       "schedule": "*/5 * * * *"
+    },
+    {
+      "path": "/api/cards?op=cover-cron",
+      "schedule": "*/2 * * * *"
     },
     {
       "path": "/api/cards?op=desc-cron",
