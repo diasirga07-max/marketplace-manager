@@ -212,6 +212,18 @@ function largePrintYes(attr) {
   return attr.multiValued ? [value] : value;
 }
 
+// No author on WB and the AI does not know it → «Автор не найден» (user rule, 2026-12-23).
+// The stub counts as an empty field: a later WB / AI answer replaces it.
+const NO_AUTHOR = 'Автор не найден';
+function isNoAuthor(v) {
+  return norm(Array.isArray(v) ? v[0] : v) === norm(NO_AUTHOR);
+}
+function authorStub(attr) {
+  if (!/\*author$/i.test(String(attr.code || '')) && !/^автор$/.test(norm(attr.title))) return null;
+  if (attr.dictionary || isNumeric(attr) || attr.type === 'boolean') return null;
+  return attr.multiValued ? [NO_AUTHOR] : NO_AUTHOR;
+}
+
 // WB options that never describe the product itself.
 const IGNORE_WB = /^(комплектация|страна производства|тип книги|гарантийный срок|тнвэд|икпу)$/;
 
@@ -262,4 +274,4 @@ function fromWb(attrs, card) {
   return { values, sources, matched };
 }
 
-module.exports = { dictMatch, dictionaryTitle, fit, fromWb, isBookCategory, largePrintYes, norm, russianTitle, similarity, __test: { firstNumber, parts, wbSize, words, sameWord } };
+module.exports = { dictMatch, dictionaryTitle, fit, fromWb, authorStub, isBookCategory, isNoAuthor, largePrintYes, norm, russianTitle, similarity, __test: { firstNumber, parts, wbSize, words, sameWord } };

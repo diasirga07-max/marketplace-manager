@@ -155,7 +155,12 @@ function createService({ store, wb, kaspi, ai, images, price, design, isbn: isbn
 
   // WB first (direct transfer, no AI), then AI only for what is still empty.
   // existing: values already on the card (user input wins and is never overwritten).
-  async function fillPipeline(req, attrs, card, existing = {}) {
+  function withoutStubs(values) {
+    return Object.fromEntries(Object.entries(values || {}).filter(([, v]) => !mapping.isNoAuthor(v)));
+  }
+
+  async function fillPipeline(req, attrs, card, current = {}) {
+    const existing = withoutStubs(current);
     const wbPart = mapping.fromWb(attrs, card);
     const values = {};
     const sources = {};
@@ -190,6 +195,10 @@ function createService({ store, wb, kaspi, ai, images, price, design, isbn: isbn
         aiError = error.message;
       }
     }
+    for (const a of attrs) {
+      const stub = empty(existing[a.code]) && empty(values[a.code]) ? mapping.authorStub(a) : null;
+      if (stub != null) { values[a.code] = stub; sources[a.code] = 'default'; }
+    }
     const missing = attrs.filter((a) => a.mandatory && empty(values[a.code]) && empty(existing[a.code])).map((a) => a.title);
     return { values, sources, aiError, wbCount: fromWbCount, aiCount, missing };
   }
@@ -206,8 +215,9 @@ function createService({ store, wb, kaspi, ai, images, price, design, isbn: isbn
     const info = await attributesRu(req, card.categoryCode);
     const r = await fillPipeline(req, info.attributes, card, card.attributes || {});
     const updated = await patchCard(id, (c) => {
-      c.attributes = { ...r.values, ...(c.attributes || {}) };
-      c.attrSource = { ...r.sources, ...(c.attrSource || {}) };
+      const kept = withoutStubs(c.attributes);
+      c.attributes = { ...r.values, ...kept };
+      c.attrSource = { ...(c.attrSource || {}), ...Object.fromEntries(Object.entries(r.sources).filter(([k]) => !(k in kept))) };
       c.auto = c.auto || {};
       delete c.auto.error;
       c.auto.attributesBy = r.aiCount ? 'wb+ai' : 'wb';
@@ -589,8 +599,9 @@ function createService({ store, wb, kaspi, ai, images, price, design, isbn: isbn
     const carried = oldCode === code ? { values: { ...values }, sources: { ...sources } } : carryOver(oldInfo.attributes, newInfo.attributes, values, sources);
     console.log(`[cards] смена категории ${oldCode || '—'} → ${code}: перенесено ${Object.keys(carried.values).length}`);
     const r = await fillPipeline(req, newInfo.attributes, { ...card, categoryCode: code }, carried.values);
-    const finalValues = { ...r.values, ...carried.values };
-    const finalSources = { ...r.sources, ...carried.sources };
+    const kept = withoutStubs(carried.values);
+    const finalValues = { ...r.values, ...kept };
+    const finalSources = { ...r.sources, ...Object.fromEntries(Object.entries(carried.sources).filter(([k]) => k in kept)) };
     // remember the manual choice for similar products
     await rememberCategory({ ...card, categoryCode: code }).catch((e) => console.warn('cards learn', e.message));
     return {

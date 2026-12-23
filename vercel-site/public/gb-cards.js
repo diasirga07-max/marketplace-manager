@@ -1154,10 +1154,18 @@ function largePrintYes(a){
   else if(['number','integer','double','float','long'].includes(a.type))return null;
   return a.multiValued?[v]:v;
 }
-async function autoLargePrint(){
+// No author → «Автор не найден»; WB / AI may replace this stub later.
+const NO_AUTHOR='Автор не найден';
+const isNoAuthor=v=>String(Array.isArray(v)?v[0]:v||'').trim().toLowerCase()===NO_AUTHOR.toLowerCase();
+function authorStub(a){
+  if(!/\*author$/i.test(a.code||'')&&!/^автор$/i.test(String(a.title||'').trim()))return null;
+  if(a.dictionary||['boolean','number','integer','double','float','long'].includes(a.type))return null;
+  return a.multiValued?[NO_AUTHOR]:NO_AUTHOR;
+}
+async function autoDefaults(){
   const c=S.card;if(!c||!['draft','error'].includes(c.status)||S.attrsFor!==c.categoryCode)return;
   const add={},src={};
-  for(const a of S.attrs||[]){const v=emptyVal((c.attributes||{})[a.code])?largePrintYes(a):null;if(v!=null){add[a.code]=v;src[a.code]='default'}}
+  for(const a of S.attrs||[]){const v=emptyVal((c.attributes||{})[a.code])?largePrintYes(a)??authorStub(a):null;if(v!=null){add[a.code]=v;src[a.code]='default'}}
   if(!Object.keys(add).length)return;
   const clean=!dirty();
   c.attributes={...(c.attributes||{}),...add};c.attrSource={...(c.attrSource||{}),...src};
@@ -1180,7 +1188,7 @@ async function loadAttrs(code){
   if(S.attrsFor===code&&S.attrs)return;
   S.attrs=null;S.attrsFor=code;S.attrsError='';
   if(S.step===2)renderBody();
-  try{const r=await api('attributes',{params:{category:code},timeout:30000,label:'Характеристики Kaspi'});if(S.attrsFor===code){S.attrs=r.attributes;S.attrsPartial=Boolean(r.partial);autoLargePrint()}}catch(e){S.attrs=[];S.attrsError=e.message}
+  try{const r=await api('attributes',{params:{category:code},timeout:30000,label:'Характеристики Kaspi'});if(S.attrsFor===code){S.attrs=r.attributes;S.attrsPartial=Boolean(r.partial);autoDefaults()}}catch(e){S.attrs=[];S.attrsError=e.message}
   if(S.view==='card'){if(S.step===2)renderBody();renderBar()}
 }
 
@@ -1417,7 +1425,7 @@ async function chooseCategory(code){
 async function autofill(){
   S.busy='autofill';renderBody();renderBar();
   try{const cur=S.card.attributes||{};const r=await api('autofill',{body:{id:S.card.id,categoryCode:S.card.categoryCode,attributes:cur},timeout:55000,label:'Подбор характеристик'});
-    const src=S.card.attrSource||(S.card.attrSource={});for(const [k,v] of Object.entries(r.attributes||{})){if(emptyVal(cur[k])){cur[k]=v;src[k]=(r.sources||{})[k]||''}}S.card.attributes=cur;S.attrsPartial=Boolean(r.partial);
+    const src=S.card.attrSource||(S.card.attrSource={});for(const [k,v] of Object.entries(r.attributes||{})){if(emptyVal(cur[k])||isNoAuthor(cur[k])){cur[k]=v;src[k]=(r.sources||{})[k]||''}}S.card.attributes=cur;S.attrsPartial=Boolean(r.partial);
     notice(`С WB перенесено: ${r.wb||0}, AI заполнил: ${r.ai||0}${r.error?' · '+r.error:''}`,r.error?'warn':'ok')}
   catch(e){notice(e.message,'err')}
   finally{S.busy='';renderBody();renderBar()}

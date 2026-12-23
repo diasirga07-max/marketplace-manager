@@ -443,7 +443,8 @@ test('pipeline: WB first, AI only for empty fields, AI outage keeps WB values', 
   assert.equal(r2.auto.fill.wb, 11);
   assert.equal(r2.auto.aiError, 'AI недоступен');
   assert.equal((r2.auto.notes || {}).attributes, undefined, 'the AI error is shown once, not per step');
-  assert.deepEqual(r2.auto.fill.missing.sort(), ['Автор']);
+  assert.equal(r2.attributes['Books*Author'], 'Автор не найден');
+  assert.deepEqual(r2.auto.fill.missing, []);
 });
 
 // ---------- Blob storage ----------
@@ -1209,4 +1210,29 @@ test('description: Gemini limit → Agnes AI writes it', async () => {
     globalThis.__GB_CARDS_AI_DOWN = { until: 0, reason: '', model: '' };
     delete require.cache[require.resolve('../lib/cards/ai')];
   }
+});
+
+test('author: nothing on WB or from AI → «Автор не найден», a later answer replaces it, a typed name stays', async () => {
+  const author = { code: 'Kids books*Author', title: 'Автор', type: 'string', mandatory: true, multiValued: false, dictionary: false, values: [] };
+  const K = author.code;
+  assert.equal(mapping.authorStub({ code: 'x', title: 'Автор перевода', type: 'string' }), null);
+  assert.deepEqual(mapping.authorStub({ ...author, multiValued: true }), ['Автор не найден']);
+  const { service, deps } = fakes();
+  deps.kaspi.attributesInfo = async () => ({ attributes: [...ATTRS, author], partial: false, stats: {} });
+  let found = {}; let asked = [];
+  deps.ai.fillAttributes = async (req, { attrs }) => { asked = attrs.map((a) => a.code); return { values: found, by: 'ai' }; };
+  const { card } = await service.createFromWb({}, { url: '1' });
+  await service.autoCategory({}, { id: card.id });
+  let r = await service.autoAttributes({}, { id: card.id });
+  assert.equal(r.card.attributes[K], 'Автор не найден');
+  assert.ok(asked.includes(K), 'the AI is asked first');
+  assert.ok(!r.card.auto.fill.missing.includes('Автор'));
+  found = { [K]: 'Постников В.Ю.' };
+  assert.equal((await service.autofill({}, { id: card.id, attributes: r.card.attributes })).attributes[K], 'Постников В.Ю.');
+  r = await service.autoAttributes({}, { id: card.id });
+  assert.equal(r.card.attributes[K], 'Постников В.Ю.');
+  assert.equal(r.card.attrSource[K], 'ai');
+  found = { [K]: 'Другой' };
+  r = await service.autoAttributes({}, { id: card.id });
+  assert.equal(r.card.attributes[K], 'Постников В.Ю.');
 });
