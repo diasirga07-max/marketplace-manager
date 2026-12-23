@@ -29,6 +29,7 @@ const { timed } = require('./steps');
 
 const STATUSES = ['draft', 'sent', 'created', 'error'];
 const STATUS_RU = { draft: 'Черновик', sent: 'Отправлено на WB', created: 'Создана на WB', error: 'Ошибка' };
+const { updateList } = require('./update');
 const MAX_IMAGES = 30;
 const TITLE_MAX = 60;
 const DESC_MAX = 5000;
@@ -287,11 +288,7 @@ function createKaspiWbService({ store, kaspiCard, priceBook, images, design, ai,
   }
 
   async function mutate(fn) {
-    const list = await drafts(true);
-    const result = await fn(list);
-    const saved = await store.set('kwb-drafts', list);
-    if (saved && saved.persisted === false && store.durable && store.durable()) throw new Error(`Не удалось сохранить: ${saved.reason}`);
-    return result;
+    return updateList(store, 'kwb-drafts', fn, { read: upgrade });
   }
 
   async function find(id) {
@@ -766,10 +763,7 @@ function createKaspiWbService({ store, kaspiCard, priceBook, images, design, ai,
   }
 
   async function mutateQueue(fn) {
-    const list = await queue(true);
-    const result = await fn(list);
-    await store.set('kwb-queue', list.slice(-MAX_QUEUE));
-    return result;
+    return updateList(store, 'kwb-queue', fn, { write: (list) => list.slice(-MAX_QUEUE) });
   }
 
   async function updateJob(jobId, fields) {
@@ -812,6 +806,8 @@ function createKaspiWbService({ store, kaspiCard, priceBook, images, design, ai,
     const skipped = [];
     const added = await mutateQueue((list) => {
       const out = [];
+      invalid.length = 0;
+      skipped.length = 0;
       const activeCodes = new Set(list.filter((j) => AUTO_STAGES.includes(j.stage)).map((j) => j.code));
       for (const url of lines) {
         const code = kaspiCard.parseCode(url);

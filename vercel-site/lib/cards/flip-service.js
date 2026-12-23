@@ -24,6 +24,7 @@ const { timed } = require('./steps');
 
 const STATUSES = ['draft', 'sent', 'moderation', 'published', 'error'];
 const STATUS_RU = { draft: 'Черновик', sent: 'Отправлено на Flip', moderation: 'На модерации Flip', published: 'Опубликован', error: 'Ошибка' };
+const { updateList } = require('./update');
 const MAX_IMAGES = 30;
 const MAX_BATCH = 30;
 const PHOTOS_PER_STEP = 4;
@@ -97,11 +98,7 @@ function createFlipService({ store, kaspiCard, priceBook, images, design, wb, ai
   }
 
   async function mutate(fn) {
-    const list = await drafts(true);
-    const result = await fn(list);
-    const saved = await store.set('flip-drafts', list);
-    if (saved && saved.persisted === false && store.durable && store.durable()) throw new Error(`Не удалось сохранить: ${saved.reason}`);
-    return result;
+    return updateList(store, 'flip-drafts', fn, { read: upgrade });
   }
 
   async function find(id) {

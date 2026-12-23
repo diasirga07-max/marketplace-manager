@@ -1,0 +1,66 @@
+'use strict';
+
+// Simultaneous saves of the cards: nothing is lost (lib/cards/blob-store.js update).
+const test = require('node:test');
+const assert = require('node:assert/strict');
+
+const stub = (name, exports) => { const f = require.resolve(name); require.cache[f] = { id: f, filename: f, loaded: true, exports }; };
+const blobs = new Map();
+const pause = (ms) => new Promise((r) => { setTimeout(r, ms); });
+let afterPut = null;
+let sheet = async () => null;
+stub('@vercel/blob', {
+  async put(pathname, body, options) {
+    await pause(Math.random() * 6);
+    if (blobs.has(pathname)) { assert.equal(options.allowOverwrite, false); throw new Error('Vercel Blob: This blob already exists'); }
+    blobs.set(pathname, { pathname, url: `https://blob.test/${pathname}`, body, uploadedAt: new Date() });
+    if (afterPut) afterPut(pathname);
+    return {};
+  },
+  async list({ prefix }) { await pause(Math.random() * 3); return { blobs: [...blobs.values()].filter((b) => b.pathname.startsWith(prefix)), hasMore: false }; },
+  async del(urls) { for (const [k, b] of blobs) if (urls.includes(b.url)) blobs.delete(k); },
+});
+stub('../lib/cards/store', { durable: () => true, get: (k) => sheet(k), set: async () => ({ persisted: true }), status: () => ({}) });
+process.env.BLOB_READ_WRITE_TOKEN = 'vercel_blob_rw_test_secret';
+global.fetch = async (url) => { const b = [...blobs.values()].find((x) => x.url === url); return { ok: Boolean(b), status: b ? 200 : 404, json: async () => JSON.parse(b.body) }; };
+// Every load is another server instance with its own memory.
+const instance = () => {
+  delete globalThis.__GB_CARDS_BLOB_MEM;
+  delete require.cache[require.resolve('../lib/cards/blob-store')];
+  return require('../lib/cards/blob-store');
+};
+const { updateList } = require('../lib/cards/update');
+
+test('four servers save different cards at the same time — every change stays', async () => {
+  const servers = [instance(), instance(), instance(), instance()];
+  await servers[0].set('cards', Array.from({ length: 16 }, (_, i) => ({ id: i, n: 0 })));
+  await Promise.all(Array.from({ length: 16 }, (_, i) => updateList(servers[i % 4], 'cards', (list) => { list[i].n += 1; list.push({ id: `new${i}` }); })));
+  const list = await instance().getValue('cards', [], { fresh: true });
+  assert.deepEqual(list.slice(0, 16).map((c) => c.n), Array(16).fill(1));
+  assert.equal(new Set(list.map((c) => c.id)).size, 32);
+  assert.equal(list.length, 32, 'a repeated attempt adds nothing twice');
+});
+
+test('an old-style write after update() is still the newest one', async () => {
+  const s = instance();
+  await s.set('cards', [{ id: 'z' }]);
+  assert.deepEqual(await instance().getValue('cards', [], { fresh: true }), [{ id: 'z' }]);
+});
+
+test('the write succeeded but the answer was lost — the change is applied once', async () => {
+  afterPut = () => { afterPut = null; throw new Error('This blob already exists'); };
+  let runs = 0;
+  await updateList(instance(), 'cards', (list) => { runs += 1; list.push({ id: 'once' }); });
+  assert.equal(runs, 1);
+  assert.equal((await instance().getValue('cards', [], { fresh: true })).filter((c) => c.id === 'once').length, 1);
+});
+
+test('an error inside the change or a silent Google Sheet writes nothing', async () => {
+  const before = blobs.size;
+  const s = instance();
+  await assert.rejects(updateList(s, 'cards', (list) => { list.length = 0; throw new Error('стоп'); }), /стоп/);
+  assert.equal((await s.getValue('cards', [])).length, 2, 'memory is not spoiled');
+  sheet = async () => { throw new Error('timeout'); };
+  await assert.rejects(updateList(s, 'flip-drafts', (list) => { list.push({}); }), /timeout/);
+  assert.equal(blobs.size, before);
+});
