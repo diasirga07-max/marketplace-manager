@@ -8,16 +8,19 @@
 //   POST op=refresh                             one resumable load step
 //   GET  op=cron                                Vercel Cron (CRON_SECRET)
 //   GET/POST op=settings
+//   GET  op=competitors&days=7|14|30|90          «Заказы конкурентов»
+//   POST op=competitors-settings {names, minQty, booksOnly}
 //   POST op=snapshot {date, rating, delays, returns, cancels, chats}  · op=snapshot-delete {id}
 //   POST op=import {kind: returns|reviews, rows, mode: merge|replace} · op=import-clear {kind}
 
 const crypto = require('node:crypto');
 const { internal } = require('../grants-data-service');
+const competitors = require('./competitors');
 const compute = require('./compute');
 const loader = require('./loader');
 const store = require('./store');
 
-const VERSION = 'quality-1.0.0';
+const VERSION = 'quality-1.1.0';
 const STALE_MS = 60 * 60_000;
 const DAY_MS = 86_400_000;
 
@@ -238,6 +241,7 @@ async function dashboard(req, token) {
     ...base,
     ...result,
     calibration: calib,
+    transferRisk: competitors.transferRisk(dataset.orders, { now, endOfToday: compute.windowFor(now, 1).to, orderUrlTemplate: result.config.orderUrlTemplate }),
     dataset: {
       orders: dataset.orders.length,
       complete: dataset.complete,
@@ -251,6 +255,32 @@ async function dashboard(req, token) {
       refreshing,
       covers90: dataset.rangeFrom <= now - 97 * DAY_MS,
     },
+  };
+}
+
+async function competitorOrders(req, token) {
+  const q = req.query || {};
+  const days = [7, 14, 30, 90].includes(Number(q.days)) ? Number(q.days) : 30;
+  const [dataset, settings, userConfig] = await Promise.all([loader.readDataset(), store.getValue('competitors', {}), store.getValue('settings', {})]);
+  const now = Date.now();
+  const config = compute.mergeConfig(userConfig);
+  const win = compute.windowFor(now, days);
+  const orders = dataset ? dataset.orders : [];
+  const buyersReady = Boolean(dataset && dataset.buyers === loader.BUYERS);
+  let refreshing = false;
+  const stale = !dataset || !buyersReady || !dataset.complete || now - (dataset.updatedAt || 0) > STALE_MS;
+  if (token && stale) {
+    refreshing = true;
+    if (!(await store.hasLock('refresh'))) store.waitUntil(runRefresh(token, { deadlineMs: 200_000 }));
+  }
+  return {
+    ok: true,
+    version: VERSION,
+    window: { ...win, days },
+    ...competitors.computeCompetitors({ orders, settings, sellerFaultReasons: config.sellerFaultReasons, orderUrlTemplate: config.orderUrlTemplate, from: win.from, to: win.to }),
+    updatedAt: dataset ? dataset.updatedAt : 0,
+    buyersReady,
+    refreshing,
   };
 }
 
@@ -270,6 +300,13 @@ async function handler(req, res) {
       return send(res, 200, await runRefresh(token, { deadlineMs: 250_000, forceList: true }));
     }
     if (op === 'dashboard') return send(res, 200, await dashboard(req, token));
+    if (op === 'competitors') return send(res, 200, await competitorOrders(req, token));
+    if (op === 'competitors-settings') {
+      if (req.method !== 'POST') return send(res, 405, { ok: false, error: 'POST' });
+      const settings = competitors.normalizeSettings(body(req));
+      const saved = await store.set('competitors', settings);
+      return send(res, 200, { ok: true, settings, persisted: saved.persisted, warning: saved.reason || '' });
+    }
     if (op === 'list-check') {
       // Diagnostics: one creationDate window listed two ways (counts only, no order data).
       const q = req.query || {};
