@@ -13,7 +13,7 @@
 
 const sheets = require('../google-sheets');
 const { createSheetStore } = require('../sheet-kv');
-const { createBlobKv } = require('../blob-kv');
+const { createHybridKv } = require('../hybrid-kv');
 const { resolveColumns } = require('../column-map');
 const { DEFAULT_CITY } = require('./offers');
 
@@ -42,48 +42,18 @@ const sheetKv = createSheetStore({
   label: 'Демпинг',
 });
 
-// Основное хранилище — Vercel Blob (lib/blob-kv.js), если задан BLOB_READ_WRITE_TOKEN: скрытый лист
+// Основное хранилище — Vercel Blob (lib/hybrid-kv.js), если задан BLOB_READ_WRITE_TOKEN: скрытый лист
 // GB_Demping в общей Google Таблице упирался в квоту чтений — чтение «results» шло по минуте, cron
 // не успевал за 300 с. Первое чтение ключа переносит его из листа; дальше лист не читается и не пишется.
-// Без токена — как раньше (память → Runtime Cache → лист). Блокировки — в Runtime Cache (как раньше).
 // feed отвечает прокси прайса: держим его в памяти 20 с, чтобы не делать list() на каждый запрос.
-const blobKv = globalThis.__GB_DEMPING_BLOB_KV || (globalThis.__GB_DEMPING_BLOB_KV = createBlobKv({
+const kv = createHybridKv({
+  sheetKv,
   ns: 'demping',
   salt: 'gb-demping',
   label: 'Демпинг',
   memMs: (key) => (key === 'feed' ? 20_000 : 3000),
-  migrate: migrateFromSheet,
-}));
-
-const onBlob = () => blobKv.configured();
-
-// Перенос ключа из GB_Demping. Таблица бывает перегружена так, что не отвечает и за минуту, поэтому
-// сначала — последнее значение из памяти / Runtime Cache (раздел дублировал туда каждую запись и каждое
-// чтение листа, без похода в таблицу). Нет там — лист, но не дольше MIGRATE_SHEET_MS.
-// Ни там, ни там не получилось — ошибка (пусто поверх данных не пишется; следующий запуск повторит).
-const MIGRATE_SHEET_MS = 25_000;
-async function migrateFromSheet(key) {
-  const local = await sheetKv.get(key, { local: true }).catch(() => null);
-  if (local) return local;
-  let timer;
-  return Promise.race([
-    sheetKv.get(key, { fresh: true }),
-    new Promise((_, reject) => { timer = setTimeout(() => reject(new Error(`Google Таблица не ответила за ${MIGRATE_SHEET_MS / 1000} с`)), MIGRATE_SHEET_MS); }),
-  ]).finally(() => clearTimeout(timer));
-}
-
-const kv = {
-  durable: () => onBlob() || sheetKv.durable(),
-  get: (key, options) => (onBlob() ? blobKv.get(key, options) : sheetKv.get(key, options)),
-  getValue: (key, fallback, options) => (onBlob() ? blobKv.getValue(key, fallback, options) : sheetKv.getValue(key, fallback, options)),
-  set: (key, value, options) => (onBlob() ? blobKv.set(key, value) : sheetKv.set(key, value, options)),
-  status: () => (onBlob() ? { ...blobKv.status(), sheetLastError: sheetKv.status().lastError } : sheetKv.status()),
-  hasLock: (name) => sheetKv.hasLock(name),
-  setLock: (name, ttlMs) => sheetKv.setLock(name, ttlMs),
-  releaseLock: (name) => sheetKv.releaseLock(name),
-  blob: blobKv,
-  sheet: sheetKv,
-};
+  globalKey: '__GB_DEMPING_BLOB_KV',
+});
 
 const STATE = globalThis.__GB_DEMPING_STORE || (globalThis.__GB_DEMPING_STORE = { queue: Promise.resolve() });
 
