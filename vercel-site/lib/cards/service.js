@@ -240,13 +240,14 @@ function createService({ store, wb, kaspi, ai, images, price, design, isbn: isbn
       copyrightImage: String((v && v.copyrightImage) || ''),
       previousTexts: Array.isArray(v && v.previousTexts) ? v.previousTexts : [],
       designTemplate: (v && v.designTemplate && !LEGACY_TEMPLATE.test(v.designTemplate)) ? String(v.designTemplate) : DEFAULT_TEMPLATE,
+      chatgptTemplate: String((v && v.chatgptTemplate) || ''), // '' → the text of designTemplate
     };
   }
 
   function settingsView(settings, origin) {
     return {
       copyrightText: settings.copyrightText, copyrightImage: cr.sheetUrl(settings, origin), customImage: Boolean(settings.copyrightImage), defaultText: cr.DEFAULT_TEXT,
-      designTemplate: settings.designTemplate, defaultTemplate: DEFAULT_TEMPLATE,
+      designTemplate: settings.designTemplate, defaultTemplate: DEFAULT_TEMPLATE, chatgptTemplate: settings.chatgptTemplate,
       imageAi: design ? (design.imageAiName ? design.imageAiName() : (design.cfConfigured() ? 'Cloudflare Workers AI' : '')) : '',
     };
   }
@@ -263,7 +264,17 @@ function createService({ store, wb, kaspi, ai, images, price, design, isbn: isbn
       copyrightImage: resetImage ? '' : cur.copyrightImage,
       previousTexts: text !== cur.copyrightText ? [cur.copyrightText, ...cur.previousTexts].filter((t, i, a) => t && a.indexOf(t) === i).slice(0, 10) : cur.previousTexts,
       designTemplate: resetTemplate ? DEFAULT_TEMPLATE : (String(designTemplate == null ? cur.designTemplate : designTemplate).replace(/\r/g, '').trim() || DEFAULT_TEMPLATE),
+      chatgptTemplate: cur.chatgptTemplate,
     };
+    await store.set('settings', next);
+    return { settings: settingsView(next, origin) };
+  }
+
+  // Prompt of «Открыть в ChatGPT», with {название} and {автор}. Kept apart from designTemplate, so
+  // editing it never changes what Agnes AI gets.
+  async function saveChatgptTemplate({ template, origin }) {
+    const cur = await getSettings({ strict: true });
+    const next = { ...cur, chatgptTemplate: String(template == null ? '' : template).replace(/\r/g, '').trim().slice(0, 20000) };
     await store.set('settings', next);
     return { settings: settingsView(next, origin) };
   }
@@ -1073,7 +1084,7 @@ function createService({ store, wb, kaspi, ai, images, price, design, isbn: isbn
   }
 
   return {
-    aiDescription, aiDescriptionSave, autoDescription, descriptionsCron, ids, repairSkus, aiTitle, attributesRu, designPhoto, designText, uploadUrl, autoAttributes, autoCategory, autofill, changeCategory, check, saveSettings, settings, settingsImage, view, createFromWb, createManual, cron, duplicate, find, list,
+    aiDescription, aiDescriptionSave, autoDescription, descriptionsCron, ids, repairSkus, aiTitle, attributesRu, designPhoto, designText, uploadUrl, autoAttributes, autoCategory, autofill, changeCategory, check, saveChatgptTemplate, saveSettings, settings, settingsImage, view, createFromWb, createManual, cron, duplicate, find, list,
     nextSku, priceAdd, pricePreview, publish, remove, save, upload, validate, xmlCheck,
     __test: { interpret, payload },
   };

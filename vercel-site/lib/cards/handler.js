@@ -17,6 +17,9 @@
 //   POST op=autofill {id, categoryCode}
 //   POST op=ai-title / op=ai-description
 //   POST op=upload {id, data(base64)}  own photo → JPG → Vercel Blob
+//   GET  op=chatgpt-photo&url=         photo bytes for «Открыть в ChatGPT» (WB / Kaspi CDN / our Blob only, lib/cards/chatgpt.js)
+//   POST op=chatgpt-result {kind, id, data(base64)}  finished photo → Blob → added to the card / Flip draft / WB draft
+//   POST op=chatgpt-template {template}  prompt of «Открыть в ChatGPT» ('' → text of «Дизайн по шаблону»)
 //   POST op=validate {id}
 //   POST op=publish {id}               → Kaspi import
 //   POST op=check {id}                 «Проверить статус»
@@ -80,10 +83,12 @@ const priceBook = require('./price-book');
 const { createFlipService } = require('./flip-service');
 const wbContent = require('./wb-content');
 const { createKaspiWbService } = require('./kaspi-wb-service');
+const { createChatgpt } = require('./chatgpt');
 
 const service = createService({ store, wb, kaspi, ai, images, price, design });
 const flip = createFlipService({ store, kaspiCard, priceBook, images, design, wb, ai, duplicates: flipDuplicates, flipClient });
 const kwb = createKaspiWbService({ store, kaspiCard, priceBook, images, design, ai, wbApi: wbContent });
+const chatgpt = createChatgpt({ images, service, flip, kwb });
 
 function send(res, status, data) {
   res.statusCode = status;
@@ -117,7 +122,7 @@ function origin(req) {
   return `${proto}://${host}`;
 }
 
-const POST_OPS = new Set(['upload-url', 'design', 'design-text', 'parse', 'auto-category', 'auto-attributes', 'save-settings', 'settings-image', 'change-category', 'manual', 'save', 'autofill', 'ai-title', 'ai-description', 'ai-description-save', 'auto-description', 'fix-skus', 'upload', 'validate', 'publish', 'check', 'duplicate', 'delete', 'price-add', 'xml-check', 'flip-from-kaspi', 'flip-create-drafts', 'flip-manual', 'flip-save-draft', 'flip-save-settings', 'flip-delete-draft', 'flip-price', 'flip-duplicates', 'flip-photos', 'flip-preview', 'flip-submit',
+const POST_OPS = new Set(['chatgpt-result', 'chatgpt-template', 'upload-url', 'design', 'design-text', 'parse', 'auto-category', 'auto-attributes', 'save-settings', 'settings-image', 'change-category', 'manual', 'save', 'autofill', 'ai-title', 'ai-description', 'ai-description-save', 'auto-description', 'fix-skus', 'upload', 'validate', 'publish', 'check', 'duplicate', 'delete', 'price-add', 'xml-check', 'flip-from-kaspi', 'flip-create-drafts', 'flip-manual', 'flip-save-draft', 'flip-save-settings', 'flip-delete-draft', 'flip-price', 'flip-duplicates', 'flip-photos', 'flip-preview', 'flip-submit',
   'kwb-from-kaspi', 'kwb-manual', 'kwb-auto-subject', 'kwb-subject', 'kwb-autofill', 'kwb-ai-title', 'kwb-save', 'kwb-delete', 'kwb-save-settings',
   'kwb-currency', 'kwb-price', 'kwb-photos', 'kwb-preview', 'kwb-submit', 'kwb-check', 'kwb-enqueue', 'kwb-auto-step', 'kwb-queue-retry', 'kwb-queue-clear', 'kwb-ai-dims']);
 
@@ -237,6 +242,16 @@ async function handler(req, res) {
       case 'upload-url': return send(res, 200, { ok: true, ...(await service.uploadUrl(b)) });
       case 'design': return send(res, 200, { ok: true, ...(await service.designPhoto(req, b)) });
       case 'design-text': return send(res, 200, { ok: true, ...(await service.designText(b)) });
+      case 'chatgpt-photo': {
+        const file = await chatgpt.photo({ url: q.url });
+        res.statusCode = 200;
+        res.setHeader('Content-Type', file.type);
+        res.setHeader('X-Content-Type-Options', 'nosniff');
+        res.setHeader('Cache-Control', 'private, no-store');
+        return res.end(file.buffer);
+      }
+      case 'chatgpt-result': return send(res, 200, { ok: true, ...(await chatgpt.result(b)) });
+      case 'chatgpt-template': return send(res, 200, { ok: true, ...(await service.saveChatgptTemplate({ ...b, origin: origin(req) })) });
       case 'validate': return send(res, 200, { ok: true, ...(await service.validate(req, { ...b, origin: origin(req) })) });
       case 'publish': return send(res, 200, await service.publish(req, { ...b, origin: origin(req) }));
       case 'check': return send(res, 200, { ok: true, ...(await service.check(b)) });
