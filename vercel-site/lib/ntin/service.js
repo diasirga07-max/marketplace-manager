@@ -32,6 +32,8 @@ const CONCURRENCY = 4;
 // при уверенности ≥ 0.8, схожести названия ≥ 60% и совпавшем авторе; иначе — подсказка «ИИ советует».
 const AI_MIN_SCORE = 0.6;
 const AI_BATCH = 80;
+const DUPLICATE_LIMIT = 80; // similarity лучшего дубля НКТ выше — USE_EXISTING; от порога автопривязки не зависит
+const AUTO_THRESHOLD_MIN = Math.round(match.MIN_SCORE * 100);
 const KASPI_RETRY_MS = 3 * 86_400_000;
 const CABINET_MAX_AGE_MS = 12 * 3600_000;
 // После загрузки штрихкодов через кабинет итог видно только в следующем файле артикулов:
@@ -176,7 +178,7 @@ function setFound(rec, card, source, ctx, note = '') {
 function rememberAuto(rec, pick, scored) {
   rec.matchScore = Math.round((Number(pick.score) || 0) * 1000) / 1000;
   rec.autoCandidates = (scored || [])
-    .filter((c) => c && c.ntin && (c.score == null || c.score >= match.MIN_SCORE * 0.75))
+    .filter((c) => c && c.ntin && (c.score == null || c.score >= 0.45))
     .slice(0, match.MAX_CANDIDATES + 1)
     .map(candidateView);
   rec.autoFixed = false;
@@ -342,7 +344,7 @@ async function searchOne(rec, ctx, { settings, generated, budgetMs = 45_000 } = 
   }
   rec.status = 'not_in_nkt';
   rec.candidates = [];
-  rec.note = 'В НКТ нет похожих карточек (схожесть < 60%)';
+  rec.note = `В НКТ нет похожих карточек (схожесть < ${AUTO_THRESHOLD_MIN}%)`;
   ctx.touch(rec);
   return rec;
 }
@@ -545,10 +547,9 @@ async function handleDuplicates(rec, ctx) {
     return;
   }
   rec.duplicates = list.slice(0, 10);
-  // Лучший дубль (наибольшая similarity) выше порога автопривязки (по умолчанию 80) → USE_EXISTING с его NTIN.
-  const limit = Math.round(match.threshold((await store.settings().catch(() => ({}))).autoThreshold) * 100);
+  // Лучший дубль (наибольшая similarity) выше 80 → USE_EXISTING с его NTIN.
   const best = list.filter((d) => d.ntin && codes.validNtin(d.ntin)).sort((a, b) => b.similarity - a.similarity)[0];
-  const sure = best && best.similarity > limit ? best : null;
+  const sure = best && best.similarity > DUPLICATE_LIMIT ? best : null;
   if (sure) {
     if (ctx.dry) {
       rec.status = 'nkt_duplicates';
@@ -559,7 +560,7 @@ async function handleDuplicates(rec, ctx) {
     try {
       await nkt.duplicateDecision(rec.nktRequestId, 'USE_EXISTING', sure.ntin);
       rec.status = 'nkt_moderation';
-      rec.note = `НКТ нашёл дубль ${sure.ntin} (${sure.similarity}% > ${limit}%) — выбран существующий`;
+      rec.note = `НКТ нашёл дубль ${sure.ntin} (${sure.similarity}% > ${DUPLICATE_LIMIT}%) — выбран существующий`;
       ctx.log({ sku: rec.sku, action: 'Дубль: использовать существующий', target: 'nkt', request: JSON.stringify({ decision: 'USE_EXISTING', ntin: sure.ntin }), response: 'OK', ok: true });
     } catch (error) {
       rec.status = 'nkt_duplicates';
@@ -925,11 +926,12 @@ async function sendAllKaspi({ skus } = {}) {
   }, 290_000, 'Штрихкоды уже загружаются в Kaspi — подождите пару минут');
 }
 
-// «Нужен выбор» → кандидат с наибольшей схожестью (при равной — совпал автор, затем порядок НКТ).
+// «Нужен выбор» → кандидат с наибольшей схожестью (целые %); при равной — совпал автор, затем порядок списка:
+// match.decide уже поставил лучших первыми (издательство → язык → GTIN → свежая).
 function bestCandidate(candidates) {
   const list = (Array.isArray(candidates) ? candidates : []).filter((c) => c && codes.validNtin(c.ntin));
   if (!list.length) return null;
-  const score = (c) => (c.score == null ? -1 : Number(c.score) || 0);
+  const score = (c) => (c.score == null ? -1 : Math.round((Number(c.score) || 0) * 100));
   return list.map((c, i) => ({ c, i })).sort((a, b) => score(b.c) - score(a.c) || (b.c.authorOk === true) - (a.c.authorOk === true) || a.i - b.i)[0].c;
 }
 
@@ -1028,6 +1030,11 @@ async function action(op, b = {}) {
         if (b.reload) delete rec.enrichedAt;
         rec.status = 'no_barcode';
         await searchOne(rec, ctx, { settings, generated: await products.generatedIsbns(), budgetMs: 70_000 });
+        // Привязался сам — сразу в Kaspi. Если файл уже грузит другая кнопка, уйдёт с ближайшим cron.
+        if (rec.status === 'found' && kaspiDue(rec)) {
+          if (kaspiVia() !== 'worker') await sendKaspi([rec], ctx);
+          else await tryLock('kaspi', () => sendKaspi([rec], ctx), 200_000);
+        }
       });
     case 'choose':
     case 'manual':
@@ -1288,7 +1295,7 @@ async function saveSettings(b) {
   if (typeof b.ai === 'boolean') patch.ai = b.ai;
   if (b.autoThreshold != null) {
     const n = Math.round(Number(b.autoThreshold));
-    if (!Number.isFinite(n) || n < 60 || n > 99) throw bad('Порог автопривязки — от 60 до 99 %');
+    if (!Number.isFinite(n) || n < AUTO_THRESHOLD_MIN || n > 99) throw bad(`Порог автопривязки — от ${AUTO_THRESHOLD_MIN} до 99 %`);
     patch.autoThreshold = n;
   }
   return { ok: true, ...(await store.saveSettings(patch)) };

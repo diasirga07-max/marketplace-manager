@@ -176,7 +176,7 @@ function head(d){
       ${auto&&!S.running?'<span class="gnt-pill info" title="Cron продолжает поиск каждые 30 минут">авто: cron продолжает</span><button class="gnt-btn sm" data-act="auto-off">Выключить авто</button>':''}
       <label class="gnt-switch" title="Привязывать автоматически и сразу отправлять в Kaspi, если лучшая карточка НКТ похожа по названию выше порога. Несколько выше порога — выбор: схожесть → автор → издательство → язык → есть GTIN → самая свежая"><input type="checkbox" data-act="autoname" ${!d||d.settings.autoName!==false?'checked':''}><span>Автопривязка<span class="gnt-hide-m"> по названию</span></span></label>
       <label class="gnt-switch" title="ИИ (Gemini, как в «Копировании карточек») выбирает среди карточек, которые вернул НКТ. Сам привязывает только при уверенности 80%+, схожести 60%+ и совпавшем авторе; NTIN не придумывает"><input type="checkbox" data-act="ai" ${!d||d.settings.ai!==false?'checked':''}><span>🤖 ИИ-выбор</span></label>
-      <label class="gnt-switch" title="Порог автопривязки: выше — NTIN привязывается и уходит в Kaspi сам; 60% … порог — «Нужен выбор»; ниже 60% — «Нет в НКТ» (заявка). Тот же порог — для дублей при создании заявки">Порог<span class="gnt-hide-m"> автопривязки</span>, % <input type="number" class="gnt-num" min="60" max="99" step="1" data-act="threshold" value="${esc(d&&d.settings&&d.settings.autoThreshold||80)}"></label>
+      <label class="gnt-switch" title="Порог автопривязки: выше — NTIN привязывается и уходит в Kaspi сам; 50% … порог — «Нужен выбор»; ниже 50% — «Нет в НКТ» (заявка)">Порог<span class="gnt-hide-m"> автопривязки</span>, % <input type="number" class="gnt-num" min="50" max="99" step="1" data-act="threshold" value="${esc(d&&d.settings&&d.settings.autoThreshold||80)}"></label>
     </div>
     ${d?sendRow(d):''}
     <div class="gnt-row gnt-tools2">
@@ -488,7 +488,7 @@ async function aiChoice(){
 async function onChange(e){
   if(e.target.dataset.act==='threshold'){
     const v=Math.round(Number(e.target.value));const before=S.data&&S.data.settings&&S.data.settings.autoThreshold||80;
-    if(!(v>=60&&v<=99)){e.target.value=before;return toast('Порог автопривязки — от 60 до 99 %','err')}
+    if(!(v>=50&&v<=99)){e.target.value=before;return toast('Порог автопривязки — от 50 до 99 %','err')}
     try{const r=await api('settings',{body:{autoThreshold:v}});if(S.data)S.data.settings=r.settings;toast(`Порог автопривязки: выше ${v}% — сразу в Kaspi`,'ok')}
     catch(err){e.target.value=before;toast(err.message,'err')}
     return;
