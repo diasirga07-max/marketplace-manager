@@ -447,6 +447,48 @@ test('pipeline: WB first, AI only for empty fields, AI outage keeps WB values', 
   assert.deepEqual(r2.auto.fill.missing, []);
 });
 
+// ---------- drafts by category ----------
+test('drafts: grouped by category, filter, several moved to another category in one write', async () => {
+  const { service, deps } = fakes();
+  const mk = (id, categoryCode, categoryTitle, extra = {}) => ({ id, title: id, sku: `WB-${id}`, status: 'draft', source: 'WB', sourceId: id, images: [], attributes: {}, attrSource: {}, categoryCode, categoryTitle, wb: { title: id, subject: 'Книги', options: [] }, auto: {}, updatedAt: 1, ...extra });
+  const E = ['Master - Encyclopedias', 'Энциклопедии'];
+  const T = ['Master - Toys', 'Игрушки'];
+  await deps.store.set('cards', [mk('e1', ...E, { attributes: { 'Books*Pages': 77 }, attrSource: { 'Books*Pages': 'manual' }, auto: { notes: { category: 'проверьте' } } }), mk('n1', '', ''), mk('t1', ...T), mk('e2', ...E, { updatedAt: 5 }), mk('p1', ...E, { status: 'published' })]);
+  const l = await service.list({ status: 'draft', sort: 'category' });
+  assert.deepEqual(l.items.map((c) => c.id), ['n1', 't1', 'e2', 'e1']);
+  assert.deepEqual(l.categories.map((c) => [c.title, c.count]), [['Без категории', 1], ['Игрушки', 1], ['Энциклопедии', 2]]);
+  assert.deepEqual((await service.ids({ status: 'draft', category: 'none' })).items.map((c) => c.id), ['n1']);
+  assert.equal((await service.list({ status: 'draft', category: E[0] })).total, 2);
+
+  let writes = 0;
+  const { set } = deps.store;
+  deps.store.set = async (k, v) => { if (k === 'cards') writes += 1; return set(k, v); };
+  const { results } = await service.moveToCategory({}, { ids: ['e1', 'n1', 't1', 'p1', 'zz'], categoryCode: T[0] });
+  assert.equal(writes, 1);
+  assert.deepEqual(results.map((r) => r.ok), [true, true, true, false, false]);
+  assert.equal(results[2].same, true);
+  const e1 = await service.find('e1');
+  assert.equal(e1.categoryTitle, 'Игрушки');
+  assert.equal(e1.attributes['Books*Pages'], 77, 'a value typed by hand is carried over');
+  assert.equal(e1.attributes['Books*Cover'], 'hard', 'empty ones are filled');
+  assert.equal(e1.auto.notes.category, undefined);
+  assert.equal((await service.find('p1')).categoryCode, E[0], 'a published card is not touched');
+  assert.equal((await deps.store.getValue('learn', [])).length, 2);
+  await assert.rejects(service.moveToCategory({}, { ids: ['e2'], categoryCode: 'нет' }), /нет в Kaspi/);
+  await assert.rejects(service.moveToCategory({}, { ids: ['1', '2', '3', '4', '5', '6'], categoryCode: T[0] }), /до 5/);
+});
+
+test('drafts: a card edited while it is being moved keeps the edit', async () => {
+  const { service, deps } = fakes();
+  await deps.store.set('cards', [{ id: 'a', title: 'a', status: 'draft', categoryCode: 'Master - Toys', attributes: {}, wb: { title: 'a', options: [] }, auto: {}, images: [] }]);
+  deps.ai.fillAttributes = async () => { const list = await deps.store.getValue('cards', []); list[0].attributes = { 'Books*Pages': 5 }; await deps.store.set('cards', list); return { values: { 'Books*Pages': 160 }, by: 'ai' }; };
+  const { results } = await service.moveToCategory({}, { ids: ['a'], categoryCode: 'Master - Encyclopedias' });
+  assert.match(results[0].error, /изменили/);
+  const a = await service.find('a');
+  assert.equal(a.categoryCode, 'Master - Toys');
+  assert.deepEqual(a.attributes, { 'Books*Pages': 5 });
+});
+
 // ---------- Blob storage ----------
 test('blob store: versions are immutable, latest wins, sheet copy runs in background, migration from sheet', async () => {
   const blobs = new Map();

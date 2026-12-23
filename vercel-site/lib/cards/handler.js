@@ -4,7 +4,8 @@
 // Long work is split into separate requests (parse → auto-category → auto-attributes), each step ≤ 20 s.
 // Every op requires GB_ACCESS_CODE (lib/access-guard.js) except:
 //   op=health, op=img (public JPG of a WB photo — Kaspi downloads it), op=cron (CRON_SECRET).
-//   GET  op=list&status=&page=&q=      table
+//   GET  op=list&status=&page=&q=&category=&sort=category   table + categories of the filter with counts
+//   POST op=move-category {ids, categoryCode}   up to 5 drafts → another Kaspi category, saved
 //   GET  op=get&id=                    one card
 //   GET  op=next-sku&book=1         WB00001 / WBBOOK00001 (shared counter)
 //   GET  op=categories                 Kaspi categories (24h cache)
@@ -123,7 +124,7 @@ function origin(req) {
   return `${proto}://${host}`;
 }
 
-const POST_OPS = new Set(['chatgpt-result', 'chatgpt-template', 'upload-url', 'design', 'design-text', 'parse', 'auto-category', 'auto-attributes', 'save-settings', 'settings-image', 'change-category', 'manual', 'save', 'autofill', 'ai-title', 'ai-description', 'ai-description-save', 'auto-description', 'fix-skus', 'upload', 'validate', 'publish', 'check', 'duplicate', 'delete', 'price-add', 'xml-check', 'flip-from-kaspi', 'flip-create-drafts', 'flip-manual', 'flip-save-draft', 'flip-save-settings', 'flip-delete-draft', 'flip-price', 'flip-duplicates', 'flip-photos', 'flip-preview', 'flip-submit',
+const POST_OPS = new Set(['chatgpt-result', 'chatgpt-template', 'upload-url', 'design', 'design-text', 'parse', 'auto-category', 'auto-attributes', 'save-settings', 'settings-image', 'change-category', 'move-category', 'manual', 'save', 'autofill', 'ai-title', 'ai-description', 'ai-description-save', 'auto-description', 'fix-skus', 'upload', 'validate', 'publish', 'check', 'duplicate', 'delete', 'price-add', 'xml-check', 'flip-from-kaspi', 'flip-create-drafts', 'flip-manual', 'flip-save-draft', 'flip-save-settings', 'flip-delete-draft', 'flip-price', 'flip-duplicates', 'flip-photos', 'flip-preview', 'flip-submit',
   'kwb-from-kaspi', 'kwb-manual', 'kwb-auto-subject', 'kwb-subject', 'kwb-autofill', 'kwb-ai-title', 'kwb-save', 'kwb-delete', 'kwb-save-settings',
   'kwb-currency', 'kwb-price', 'kwb-photos', 'kwb-preview', 'kwb-submit', 'kwb-check', 'kwb-enqueue', 'kwb-auto-step', 'kwb-queue-retry', 'kwb-queue-clear', 'kwb-ai-dims']);
 
@@ -221,12 +222,13 @@ async function handler(req, res) {
     }
     const b = body(req);
     switch (op) {
-      case 'list': return send(res, 200, { ok: true, ...(await service.list({ status: q.status, page: q.page, q: q.q })) });
+      case 'list': return send(res, 200, { ok: true, ...(await service.list({ status: q.status, page: q.page, q: q.q, category: q.category, sort: q.sort })) });
       case 'get': return send(res, 200, { ok: true, ...(await service.view(String(q.id || ''), origin(req))) });
       case 'settings': return send(res, 200, { ok: true, ...(await service.settings({ origin: origin(req) })) });
       case 'save-settings': return send(res, 200, { ok: true, ...(await service.saveSettings({ ...b, origin: origin(req) })) });
       case 'settings-image': return send(res, 200, { ok: true, ...(await service.settingsImage({ ...b, origin: origin(req) })) });
       case 'change-category': return send(res, 200, { ok: true, ...(await service.changeCategory(req, b)) });
+      case 'move-category': return send(res, 200, { ok: true, ...(await service.moveToCategory(req, b)) });
       case 'next-sku': return send(res, 200, { ok: true, sku: await service.nextSku({ book: q.book === '1' }) });
       case 'categories': return send(res, 200, { ok: true, categories: await timed('Kaspi категории', (signal) => kaspi.categories({ signal })) });
       case 'attributes': {
@@ -244,7 +246,7 @@ async function handler(req, res) {
       case 'ai-description-save': return send(res, 200, { ok: true, ...(await service.aiDescriptionSave(req, b)) });
       case 'auto-description': return send(res, 200, { ok: true, ...(await service.autoDescription(req, b)) });
       case 'fix-skus': return send(res, 200, { ok: true, ...(await service.repairSkus()) });
-      case 'ids': return send(res, 200, { ok: true, ...(await service.ids({ status: q.status, q: q.q })) });
+      case 'ids': return send(res, 200, { ok: true, ...(await service.ids({ status: q.status, q: q.q, category: q.category, sort: q.sort })) });
       case 'upload': return send(res, 200, { ok: true, ...(await service.upload(b)) });
       case 'upload-url': return send(res, 200, { ok: true, ...(await service.uploadUrl(b)) });
       case 'design': return send(res, 200, { ok: true, ...(await service.designPhoto(req, b)) });
