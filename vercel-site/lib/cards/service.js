@@ -12,6 +12,7 @@ const LEGACY_TEMPLATE = /^\s*Ты\s*—\s*профессиональный ди�
 const isbnDefault = require('./isbn');
 
 const STATUSES = ['draft', 'review', 'published', 'error'];
+const { updateList, updateValue } = require('./update');
 const MAX_IMAGES = cr.MAX_PHOTOS; // Kaspi: 9 product photos + the copyright sheet = 10
 const MAX_DRAFT_IMAGES = 60; // a draft keeps every WB photo; extra ones are deleted by hand before publishing
 const DEFAULT_PRICE = 6000; // ₸, every new card starts with it — the real price is set later
@@ -32,11 +33,7 @@ function createService({ store, wb, kaspi, ai, images, price, design, isbn: isbn
   }
 
   async function mutate(fn) {
-    const list = await all(true);
-    const result = await fn(list);
-    const saved = await store.set('cards', list);
-    if (saved && saved.persisted === false && store.durable()) throw new Error(`Не удалось сохранить: ${saved.reason}`);
-    return result;
+    return updateList(store, 'cards', fn); // fn may run again: see lib/cards/update.js
   }
 
   async function find(id) {
@@ -234,7 +231,15 @@ function createService({ store, wb, kaspi, ai, images, price, design, isbn: isbn
   // Reads wait for the Google Sheet at most 5 s (the last known settings / defaults are used
   // meanwhile); saving settings reads without that limit, so it never overwrites them with defaults.
   async function getSettings({ strict = false } = {}) {
-    const v = await store.getValue('settings', {}, strict ? undefined : { deadline: 5000 });
+    return parseSettings(await store.getValue('settings', {}, strict ? undefined : { deadline: 5000 }));
+  }
+
+  // change(current) → new settings; two saves at once do not cancel each other.
+  async function updateSettings(change) {
+    return updateValue(store, 'settings', {}, (v) => change(parseSettings(v)));
+  }
+
+  function parseSettings(v) {
     return {
       copyrightText: String((v && v.copyrightText) || cr.DEFAULT_TEXT),
       copyrightImage: String((v && v.copyrightImage) || ''),
@@ -258,26 +263,24 @@ function createService({ store, wb, kaspi, ai, images, price, design, isbn: isbn
   }
 
   async function saveSettings({ autoCover, copyrightText, resetImage, designTemplate, resetTemplate, origin }) {
-    const cur = await getSettings({ strict: true });
-    const text = String(copyrightText == null ? cur.copyrightText : copyrightText).replace(/\r/g, '').trim() || cr.DEFAULT_TEXT;
-    const next = {
-      copyrightText: text,
-      copyrightImage: resetImage ? '' : cur.copyrightImage,
-      previousTexts: text !== cur.copyrightText ? [cur.copyrightText, ...cur.previousTexts].filter((t, i, a) => t && a.indexOf(t) === i).slice(0, 10) : cur.previousTexts,
-      designTemplate: resetTemplate ? DEFAULT_TEMPLATE : (String(designTemplate == null ? cur.designTemplate : designTemplate).replace(/\r/g, '').trim() || DEFAULT_TEMPLATE),
-      chatgptTemplate: cur.chatgptTemplate,
-      autoCover: autoCover == null ? cur.autoCover : Boolean(autoCover),
-    };
-    await store.set('settings', next);
+    const next = await updateSettings((cur) => {
+      const text = String(copyrightText == null ? cur.copyrightText : copyrightText).replace(/\r/g, '').trim() || cr.DEFAULT_TEXT;
+      return {
+        copyrightText: text,
+        copyrightImage: resetImage ? '' : cur.copyrightImage,
+        previousTexts: text !== cur.copyrightText ? [cur.copyrightText, ...cur.previousTexts].filter((t, i, a) => t && a.indexOf(t) === i).slice(0, 10) : cur.previousTexts,
+        designTemplate: resetTemplate ? DEFAULT_TEMPLATE : (String(designTemplate == null ? cur.designTemplate : designTemplate).replace(/\r/g, '').trim() || DEFAULT_TEMPLATE),
+        chatgptTemplate: cur.chatgptTemplate,
+        autoCover: autoCover == null ? cur.autoCover : Boolean(autoCover),
+      };
+    });
     return { settings: settingsView(next, origin) };
   }
 
   // Prompt of «Открыть в ChatGPT», with {название} and {автор}. Kept apart from designTemplate, so
   // editing it never changes what Agnes AI gets.
   async function saveChatgptTemplate({ template, origin }) {
-    const cur = await getSettings({ strict: true });
-    const next = { ...cur, chatgptTemplate: String(template == null ? '' : template).replace(/\r/g, '').trim().slice(0, 20000) };
-    await store.set('settings', next);
+    const next = await updateSettings((cur) => ({ ...cur, chatgptTemplate: String(template == null ? '' : template).replace(/\r/g, '').trim().slice(0, 20000) }));
     return { settings: settingsView(next, origin) };
   }
 
@@ -286,9 +289,7 @@ function createService({ store, wb, kaspi, ai, images, price, design, isbn: isbn
     if (!buf.length) throw bad('Пустой файл');
     if (buf.length > 4 * 1024 * 1024) throw bad('Файл больше 4 МБ');
     const url = await timed('Лист «Авторское право» → Blob', () => images.upload(buf, { folder: 'settings' }));
-    const cur = await getSettings({ strict: true });
-    const next = { ...cur, copyrightImage: url };
-    await store.set('settings', next);
+    const next = await updateSettings((cur) => ({ ...cur, copyrightImage: url }));
     return { settings: settingsView(next, origin) };
   }
 
@@ -432,6 +433,7 @@ function createService({ store, wb, kaspi, ai, images, price, design, isbn: isbn
     const byId = new Map(broken.map((c, i) => [c.id, skus[i]]));
     const fixed = [];
     await mutate((cards) => {
+      fixed.length = 0;
       for (const c of cards) {
         const sku = byId.get(c.id);
         if (sku && needsSku(c)) { fixed.push({ id: c.id, from: c.sku || '', sku }); c.sku = sku; c.updatedAt = now(); if (c.notes) delete c.notes.sku; }
@@ -694,6 +696,7 @@ function createService({ store, wb, kaspi, ai, images, price, design, isbn: isbn
     if (!cr.splitLangs(plainDescription(description, st)).kk) throw bad('ИИ не вернул описание на казахском');
     let saved = false;
     const updated = await patchCard(id, (c) => {
+      saved = false;
       if (c.description !== card.description) return;
       c.description = description;
       if (c.auto) { delete c.auto.descPending; delete c.auto.descTries; }
@@ -841,7 +844,12 @@ function createService({ store, wb, kaspi, ai, images, price, design, isbn: isbn
     const { id } = queue[0];
     const src = queue[0].images[0];
     const setCover = (fn) => patchCard(id, (c) => { c.auto = { ...(c.auto || {}), cover: fn((c.auto && c.auto.cover) || {}, c) }; });
-    await setCover((x) => ({ tries: (x.tries || 0) + 1, state: 'working', at: now() }));
+    let claimed = false;
+    await setCover((x, c) => {
+      claimed = needsCover(c) && c.images[0] === src;
+      return claimed ? { tries: (x.tries || 0) + 1, state: 'working', at: now() } : c.auto && c.auto.cover;
+    });
+    if (!claimed) return { busy: true }; // another run or the user was faster
     try {
       const { design: d } = await designPhoto(req, { id, imageUrl: src, total: queue[0].images.length, action: 'template' });
       await setCover((x, c) => {
