@@ -629,6 +629,7 @@ function createKaspiWbService({ store, kaspiCard, priceBook, images, design, ai,
     }
     let filled = 0;
     const d = await patch(id, (x) => {
+      filled = 0;
       for (const c of x.chars) {
         if (String(c.value || '').trim()) continue;
         const v = asText(raw[c.id] != null ? raw[c.id] : raw[String(c.id)]);
