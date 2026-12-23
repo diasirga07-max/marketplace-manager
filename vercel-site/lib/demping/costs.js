@@ -80,4 +80,28 @@ function recommendedMin(costs, minProfit = 0) {
   return null;
 }
 
-module.exports = { KASPI_DELIVERY_BANDS, costsOf, kaspiDelivery, num, profitAt, rate, recommendedMin };
+// Цена, при которой бот не продаёт в минус. price уже выбрана правилами демпинга и лежит в [lo; hi].
+//   прибыль ≥ 0 → без изменений;
+//   иначе ближайшая безубыточная цена ниже (граница тарифа доставки: 3 001 ₸ в минус, а 3 000 ₸ — нет),
+//   затем ближайшая выше; если в [lo; hi] безубыточной цены нет — hi и loss: true.
+// Опт неизвестен — проверить нельзя, цена не меняется.
+function guardPrice(price, costs, { lo = 1, hi = Infinity } = {}) {
+  if (!costs || !(costs.cost > 0) || !(price > 0) || profitAt(price, costs) >= -EPS) return { price, guarded: false, loss: false };
+  const keep = 1 - costs.tax - costs.commission;
+  const ranges = [];
+  let from = 1;
+  for (const band of KASPI_DELIVERY_BANDS) {
+    const need = keep > 0 ? Math.ceil((fixedCosts(costs) + band.fee) / keep - EPS) : Infinity;
+    const a = Math.max(from, need, Math.ceil(lo));
+    const b = Math.min(band.upTo, Math.floor(hi));
+    if (a <= b) ranges.push([a, b]);
+    from = band.upTo + 1;
+  }
+  const below = ranges.filter(([, b]) => b < price).pop();
+  if (below) return { price: below[1], guarded: true, loss: false };
+  const above = ranges.find(([a]) => a > price);
+  if (above) return { price: above[0], guarded: true, loss: false };
+  return { price: Number.isFinite(hi) ? hi : price, guarded: true, loss: true };
+}
+
+module.exports = { KASPI_DELIVERY_BANDS, costsOf, guardPrice, kaspiDelivery, num, profitAt, rate, recommendedMin };

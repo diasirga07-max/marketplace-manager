@@ -75,6 +75,10 @@
   },
   "crons": [
     {
+      "path": "/api/data?module=profit&op=cron",
+      "schedule": "4-59/10 * * * *"
+    },
+    {
       "path": "/api/data?module=quality&op=cron",
       "schedule": "17 1 * * *"
     },

@@ -21,6 +21,7 @@ const CATALOG_WARM_MS = 25_000; // прогрев каталога «Прайс 
 const TABLE_READ_MS = 60_000; // чтение листа «ДЕМПИНГ» в cron
 const SHEET_COPY_MS = 40_000; // после дедлайна проверки: копия в лист «ДЕМПИНГ» (запас до 300 с)
 const FEED_BUDGET_MS = 1500;
+const FEED_CATALOG_MS = 5_000; // каталог для проверки на убыток обычно уже в памяти
 const SEARCH_LIMIT = 60;
 
 function httpError(message, status = 400, extra = {}) {
@@ -316,19 +317,37 @@ async function saveSettings(input) {
 
 // ---------- проверка цен ----------
 
+// Мин. цена задаётся один раз, а опт растёт: ниже безубыточной по сегодняшнему опту бот не ставит.
+function guardDecision(decided, product, { lo, hi }) {
+  const guard = costs.guardPrice(decided.price, product.costs, { lo: lo || 1, hi });
+  if (!guard.guarded) return decided;
+  const text = guard.loss ? `даже макс. цена ${hi} ₸ ниже безубыточной — поднимите её` : `по сегодняшнему опту убыток — ставим ${guard.price} ₸`;
+  return {
+    ...decided,
+    price: guard.price,
+    changed: guard.price !== decided.from,
+    reason: `${decided.reason}; ${text}`,
+    atMin: decided.atMin && guard.price === decided.price,
+    guarded: true,
+    loss: guard.loss,
+  };
+}
+
 function evaluate(row, product, fetched, prev, settings) {
   const m = engine.market(fetched.offers, { merchantId: settings.merchantId });
   const base = product.basePrice;
   const myPrice = prev.price ?? row.sheetPrice ?? base;
-  const decision = engine.decide({
+  const hi = row.max ?? base;
+  const decided = engine.decide({
     myPrice,
     leaderPrice: m.leaderPrice,
     min: row.min,
-    max: row.max ?? base,
+    max: hi,
     step: row.step ?? engine.DEFAULT_STEP,
     lower: row.lower,
     raise: row.raise,
   });
+  const decision = guardDecision(decided, product, { lo: row.min, hi });
   const apply = row.enabled;
   const price = apply ? decision.price : (prev.price ?? null);
   const status = engine.statusOf({ market: m, decision: apply ? decision : null });
@@ -558,14 +577,18 @@ async function cron() {
 
 // mode: ТЕСТ → "test"; БОЕВОЙ при остановленном боте → "off"; БОЕВОЙ и бот активен → "live".
 // Prices go out only in "live", and only for enabled products whose demping price lies within [мин; макс].
-function buildFeed({ settings, rows, results, now = Date.now() }) {
+// catalog (если прочитан): цена, ставшая убыточной после роста опта, поправляется и до следующей проверки товара.
+function buildFeed({ settings, rows, results, catalog = null, now = Date.now() }) {
   const mode = settings.mode !== 'live' ? 'test' : settings.botEnabled ? 'live' : 'off';
   const prices = {};
   if (mode === 'live') {
     for (const row of rows) {
       if (!row.enabled || !(row.min > 0) || !(row.max > 0) || row.min > row.max) continue;
       const price = results[row.sku] && results[row.sku].price;
-      if (Number.isInteger(price) && price >= row.min && price <= row.max) prices[row.sku] = price;
+      if (Number.isInteger(price) && price >= row.min && price <= row.max) {
+        const product = catalog && catalog.bySku.get(row.sku);
+        prices[row.sku] = product ? costs.guardPrice(price, product.costs, { lo: row.min, hi: row.max }).price : price;
+      }
     }
   }
   return { ok: true, mode, updatedAt: new Date(now).toISOString(), prices };
@@ -575,8 +598,12 @@ async function refreshFeed({ settings, table } = {}) {
   const s = settings || await store.getSettings({ fresh: true });
   let snapshot;
   try {
-    const [t, results] = await Promise.all([table || store.readTable({ patient: true }), store.getResults({ fresh: store.kv.durable() })]);
-    snapshot = buildFeed({ settings: s, rows: t.items, results });
+    const [t, results, catalog] = await Promise.all([
+      table || store.readTable({ patient: true }),
+      store.getResults({ fresh: store.kv.durable() }),
+      s.mode === 'live' && s.botEnabled ? withTimeout(loadCatalog(), FEED_CATALOG_MS).catch(() => null) : null,
+    ]);
+    snapshot = buildFeed({ settings: s, rows: t.items, results, catalog });
   } catch (error) {
     // Could not read the table: never keep stale live prices — send none.
     snapshot = { ...buildFeed({ settings: s, rows: [], results: {} }), warning: error.message };
@@ -634,5 +661,5 @@ module.exports = {
   star,
   state,
   updateProducts,
-  __test: { buildItem, catalogFromColumns: catalogCache.catalogFromColumns, configProblems, counters, defaultsFor, evaluate, kaspiCodeFrom: catalogCache.kaspiCodeFrom, productFrom: catalogCache.productFrom, reset: () => catalogCache.__test.reset() },
+  __test: { buildFeed, buildItem, catalogFromColumns: catalogCache.catalogFromColumns, configProblems, counters, defaultsFor, evaluate, kaspiCodeFrom: catalogCache.kaspiCodeFrom, productFrom: catalogCache.productFrom, reset: () => catalogCache.__test.reset() },
 };

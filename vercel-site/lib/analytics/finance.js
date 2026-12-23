@@ -6,6 +6,7 @@
 
 const { normalizeSku } = require('../sales-core');
 const consumablesCalc = require('../consumables/calc');
+const profitCore = require('../profit/core');
 const {
   bucketKey,
   bucketList,
@@ -92,10 +93,13 @@ function catalogItem(catalog, sku) {
 // «Расходники» (optional `consumables` = {config, history}): cost of the order
 // on its completion date; stretch goes to its own item, label/bag/tape are
 // split by quantity.
-function explodeLines(orders, catalog, rawSettings, consumables = null) {
+// `ledger` — зафиксированные условия заказов (lib/profit/ledger.js): опт, ставки, упаковка и доставка из него.
+function explodeLines(orders, catalog, rawSettings, consumables = null, ledger = null) {
   const settings = normalizeSettings(rawSettings);
   const priceIndex = consumables && consumables.config ? consumablesCalc.priceIndex(consumables.history) : null;
-  const consumablesCtx = { monthOrders: consumables && consumables.monthOrders };
+  const consumablesCtx = priceIndex
+    ? { config: consumables.config, index: priceIndex, monthOrders: consumables.monthOrders }
+    : null;
   const commissionRate = settings.commissionPct / 100;
   const deliveryRate = settings.deliveryPct / 100;
   const lines = [];
@@ -111,19 +115,27 @@ function explodeLines(orders, catalog, rawSettings, consumables = null) {
       continue;
     }
     const weights = weightsOf(items);
-    const consumableCost = priceIndex && order.kind === 'sale'
-      ? consumablesCalc.orderCost(consumables.config, priceIndex, items.map((item) => ({ sku: item.sku, qty: item.qty })), localIso(num(order.at)), consumablesCtx)
+    const isSale = (order.kind || 'sale') === 'sale';
+    const saved = ledger && isSale ? ledger.get(order.code || order.id) : null;
+    const final = saved && saved.f;
+    const terms = items.map((item) => profitCore.resolveTerms(
+      saved, item.sku, item.sku ? catalogItem(catalog, item.sku) : null,
+      { taxRate: settings.taxPct / 100, commissionRate },
+    ));
+    const packs = isSale
+      ? profitCore.orderPackaging(consumablesCtx, items, localIso(num(order.at)), terms.map((t) => t.pack))
       : null;
     items.forEach((item, index) => {
       const share = weights[index];
       const sales = total * share;
       const qty = pos(item.qty);
       const record = item.sku ? catalogItem(catalog, item.sku) : null;
-      const wholesale = record && Number.isFinite(record.wholesale) ? record.wholesale : null;
-      const deliverySource = order.deliverySource || 'api';
+      const t = terms[index];
+      const wholesale = t.wholesale;
+      const deliverySource = (final ? final[2] : order.deliverySource) || 'api';
       const delivery = deliverySource === 'tariff' && settings.deliveryFallback === 'percent'
         ? sales * deliveryRate
-        : pos(order.delivery) * share;
+        : pos(final ? final[1] : order.delivery) * share;
       lines.push({
         orderId: String(order.id || order.code || ''),
         kind: order.kind || 'sale',
@@ -137,12 +149,15 @@ function explodeLines(orders, catalog, rawSettings, consumables = null) {
         cost: wholesale == null || !item.sku ? null : wholesale * qty,
         commission: order.commission != null && Number.isFinite(Number(order.commission))
           ? pos(order.commission) * share
-          : sales * commissionRate,
+          : sales * t.commission,
         commissionSource: order.commission != null ? 'api' : 'settings',
         delivery,
         deliverySource: deliverySource === 'tariff' && settings.deliveryFallback === 'percent' ? 'percent' : deliverySource,
-        extra: pos(order.extra) * share,
-        consumables: consumableCost ? consumableCost.items[index].total : 0,
+        extra: pos(final ? final[3] : order.extra) * share,
+        tax: sales * t.tax,
+        own: isSale ? t.own * qty : 0,
+        consumables: packs ? (t.packFixed ? t.pack : packs[index]) * qty : 0, // упаковка
+        costState: t.state,
       });
     });
   }
@@ -198,6 +213,10 @@ function emptyTotals() {
     commissionFromApi: 0,
     consumables: 0,
     coveredConsumables: 0,
+    own: 0,
+    coveredOwn: 0,
+    tax: 0,
+    coveredTax: 0,
   };
 }
 
@@ -212,6 +231,8 @@ function accumulate(lines) {
     totals.delivery += line.delivery;
     totals.kaspiExtra += line.extra;
     totals.consumables += line.consumables || 0;
+    totals.own += line.own || 0;
+    totals.tax += line.tax || 0;
     if (line.deliverySource === 'api') totals.deliveryFromApi += line.delivery;
     if (line.commissionSource === 'api') totals.commissionFromApi += line.commission;
     if (line.cost != null) {
@@ -222,6 +243,8 @@ function accumulate(lines) {
       totals.coveredDelivery += line.delivery;
       totals.coveredKaspiExtra += line.extra;
       totals.coveredConsumables += line.consumables || 0;
+      totals.coveredOwn += line.own || 0;
+      totals.coveredTax += line.tax || 0;
     }
   }
   totals.orders = orderIds.size;
@@ -234,15 +257,15 @@ function finish(totals, otherExpenses, rawSettings, cancellations) {
   const other = num(otherExpenses && otherExpenses.total);
   const gross = totals.coveredRevenue - totals.cogs;
   const beforeTax = gross - totals.coveredCommission - totals.coveredDelivery - totals.coveredKaspiExtra
-    - (totals.coveredConsumables || 0) - other;
+    - (totals.coveredConsumables || 0) - totals.coveredOwn - other;
   let tax;
   let coveredTax;
   if (settings.taxBase === 'profit') {
     tax = Math.max(0, beforeTax) * rate;
     coveredTax = tax;
   } else {
-    tax = totals.revenue * rate;
-    coveredTax = totals.coveredRevenue * rate;
+    tax = totals.tax;
+    coveredTax = totals.coveredTax;
   }
   const net = beforeTax - coveredTax;
   const coverage = totals.units > 0
@@ -263,7 +286,8 @@ function finish(totals, otherExpenses, rawSettings, cancellations) {
     consumables: totals.consumables || 0,
     otherExpenses: other,
     otherByCategory: (otherExpenses && otherExpenses.byCategory) || {},
-    expenses: totals.kaspiExtra + other,
+    ownExpenses: totals.own,
+    expenses: totals.kaspiExtra + totals.own + other,
     tax,
     grossProfit: gross,
     netProfit: net,
@@ -430,6 +454,7 @@ function profitAndLoss({ sales, period, expenses, settings, share = 1 }) {
     row('commission', 'Комиссия Kaspi', (s) => -s.commission),
     row('delivery', 'Доставка', (s) => -s.delivery),
     row('consumables', 'Расходники', (s) => -s.consumables),
+    row('ownExpenses', 'Своя доставка и реклама (прайс)', (s) => -s.ownExpenses),
     row('kaspiExtra', 'Доп. расходы Kaspi', (s) => -s.kaspiExtra),
     ...categories.map((category) => row(`exp:${category}`, category, (s) => -(s.otherByCategory[category] || 0), 'expense')),
     row('tax', `Налог (${normalized.taxPct}% от ${normalized.taxBase === 'profit' ? 'прибыли' : 'выручки'})`, (s) => -s.tax),
