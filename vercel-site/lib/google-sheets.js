@@ -220,6 +220,19 @@ async function sheetId(title) {
   return hit.properties.sheetId;
 }
 
+// Make sure the tab has at least `lastRow` rows. A write past the grid ("exceeds grid limits.
+// Max rows: …") is refused by Google, so a tab that filled up is grown first, with spare rows.
+async function ensureRows(title, lastRow, readOptions) {
+  const json = await request('?fields=sheets.properties(sheetId,title,gridProperties.rowCount)', { label: 'Google Sheets meta', ...readLimits(readOptions) });
+  const hit = (json.sheets || []).find((sheet) => sheet.properties.title === title);
+  if (!hit) throw new Error(`Лист «${title}» не найден`);
+  const rowCount = Number(hit.properties.gridProperties && hit.properties.gridProperties.rowCount) || 0;
+  if (rowCount >= lastRow) return { added: 0, rowCount };
+  const added = lastRow - rowCount + 200;
+  await batchUpdate([{ appendDimension: { sheetId: hit.properties.sheetId, dimension: 'ROWS', length: added } }], 'Google Sheets add rows');
+  return { added, rowCount: rowCount + added };
+}
+
 module.exports = {
   PATIENT,
   QUICK_READ,
@@ -230,6 +243,7 @@ module.exports = {
   batchPutValues,
   clearValues,
   configured,
+  ensureRows,
   ensureSheet,
   getValues,
   putValues,

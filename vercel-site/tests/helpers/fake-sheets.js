@@ -28,6 +28,7 @@ function createFake() {
   const tabs = new Map();
   const hidden = new Map();
   const calls = [];
+  const maxRows = new Map(); // tab → grid row count, when a test limits it (like a real sheet)
   const grid = (tab) => {
     if (!tabs.has(tab)) throw new Error(`fake-sheets: tab «${tab}» does not exist`);
     return tabs.get(tab);
@@ -66,7 +67,23 @@ function createFake() {
     },
     getValues: async (tab, range = 'A:Z') => { calls.push(['getValues', tab, range]); return read(tab, range); },
     batchGetValues: async (tab, ranges) => { calls.push(['batchGetValues', tab, ranges.length]); return ranges.map((r) => read(tab, r)); },
-    putValues: async (tab, range, values) => { calls.push(['putValues', tab, range]); write(tab, range, values); return {}; },
+    putValues: async (tab, range, values) => {
+      calls.push(['putValues', tab, range]);
+      const { r0 } = parseRange(range);
+      const limit = maxRows.get(tab);
+      if (limit && r0 + values.length > limit) {
+        throw Object.assign(new Error(`Google Sheets PUT 400: exceeds grid limits. Max rows: ${limit}`), { status: 400 });
+      }
+      write(tab, range, values);
+      return {};
+    },
+    ensureRows: async (tab, lastRow) => {
+      calls.push(['ensureRows', tab, lastRow]);
+      const limit = maxRows.get(tab);
+      if (!limit || limit >= lastRow) return { added: 0, rowCount: limit || lastRow };
+      maxRows.set(tab, lastRow + 200);
+      return { added: lastRow + 200 - limit, rowCount: lastRow + 200 };
+    },
     batchPutValues: async (tab, data) => { calls.push(['batchPutValues', tab, data.length]); for (const d of data) write(tab, d.range, d.values); return {}; },
     clearValues: async (tab, range = 'A2:Z') => {
       calls.push(['clearValues', tab, range]);
@@ -83,6 +100,7 @@ function createFake() {
     calls,
     tabs,
     hidden,
+    limitRows(tab, n) { maxRows.set(tab, n); },
     seed(tab, rows) { tabs.set(tab, rows.map((row) => row.slice())); hidden.set(tab, false); },
     rows(tab) { return read(tab, 'A1:ZZ'); },
   };
