@@ -28,6 +28,7 @@
 //   POST op=price-add {id, wholesale}  row in «Прайс KASPI» (only after explicit confirmation in the UI)
 //   POST op=xml-check {id}
 //   GET  op=desc-cron                  Vercel Cron: описания KZ/RU новых карточек, если ИИ был недоступен
+//   GET  op=cover-cron                 Vercel Cron: AI cover for the next draft (service.coversCron)
 //   GET  op=cron                       Vercel Cron every 15 min → status of every «На проверке Kaspi» card
 //                                      (+ Flip drafts «Отправлено / На модерации Flip», lib/cards/flip-service.js)
 // «Kaspi → Flip» (lib/cards/flip-service.js), all under GB_ACCESS_CODE:
@@ -205,6 +206,12 @@ async function handler(req, res) {
       if (!cronAuthorized(req)) return send(res, 401, { ok: false, error: 'Unauthorized' });
       return send(res, 200, { ok: true, ...(await service.descriptionsCron(req)) });
     }
+    if (op === 'cover-cron') {
+      if (!cronAuthorized(req)) return send(res, 401, { ok: false, error: 'Unauthorized' });
+      const r = await service.coversCron(req);
+      console.log('[cards] обложки', JSON.stringify(r));
+      return send(res, 200, { ok: true, ...r });
+    }
     if (op === 'cron') {
       if (!cronAuthorized(req)) return send(res, 401, { ok: false, error: 'Unauthorized' });
       const kaspiPart = await service.cron();
@@ -309,7 +316,7 @@ async function handler(req, res) {
 
 function isPublic(req) {
   const op = String((req.query && req.query.op) || 'health');
-  return op === 'health' || op === 'cron' || op === 'img' || op === 'kwb-auto-cron' || op === 'desc-cron';
+  return op === 'health' || op === 'cron' || op === 'img' || op === 'kwb-auto-cron' || op === 'desc-cron' || op === 'cover-cron';
 }
 
 module.exports = { handler, isPublic, service, flip, kwb };

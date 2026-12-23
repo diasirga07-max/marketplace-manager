@@ -240,6 +240,7 @@ function createService({ store, wb, kaspi, ai, images, price, design, isbn: isbn
       copyrightImage: String((v && v.copyrightImage) || ''),
       previousTexts: Array.isArray(v && v.previousTexts) ? v.previousTexts : [],
       designTemplate: (v && v.designTemplate && !LEGACY_TEMPLATE.test(v.designTemplate)) ? String(v.designTemplate) : DEFAULT_TEMPLATE,
+      autoCover: !(v && v.autoCover === false), // AI cover for every draft without a click
       chatgptTemplate: String((v && v.chatgptTemplate) || ''), // '' → the text of designTemplate
     };
   }
@@ -247,7 +248,7 @@ function createService({ store, wb, kaspi, ai, images, price, design, isbn: isbn
   function settingsView(settings, origin) {
     return {
       copyrightText: settings.copyrightText, copyrightImage: cr.sheetUrl(settings, origin), customImage: Boolean(settings.copyrightImage), defaultText: cr.DEFAULT_TEXT,
-      designTemplate: settings.designTemplate, defaultTemplate: DEFAULT_TEMPLATE, chatgptTemplate: settings.chatgptTemplate,
+      designTemplate: settings.designTemplate, defaultTemplate: DEFAULT_TEMPLATE, chatgptTemplate: settings.chatgptTemplate, autoCover: settings.autoCover,
       imageAi: design ? (design.imageAiName ? design.imageAiName() : (design.cfConfigured() ? 'Cloudflare Workers AI' : '')) : '',
     };
   }
@@ -256,7 +257,7 @@ function createService({ store, wb, kaspi, ai, images, price, design, isbn: isbn
     return { settings: settingsView(await getSettings(), origin) };
   }
 
-  async function saveSettings({ copyrightText, resetImage, designTemplate, resetTemplate, origin }) {
+  async function saveSettings({ autoCover, copyrightText, resetImage, designTemplate, resetTemplate, origin }) {
     const cur = await getSettings({ strict: true });
     const text = String(copyrightText == null ? cur.copyrightText : copyrightText).replace(/\r/g, '').trim() || cr.DEFAULT_TEXT;
     const next = {
@@ -265,6 +266,7 @@ function createService({ store, wb, kaspi, ai, images, price, design, isbn: isbn
       previousTexts: text !== cur.copyrightText ? [cur.copyrightText, ...cur.previousTexts].filter((t, i, a) => t && a.indexOf(t) === i).slice(0, 10) : cur.previousTexts,
       designTemplate: resetTemplate ? DEFAULT_TEMPLATE : (String(designTemplate == null ? cur.designTemplate : designTemplate).replace(/\r/g, '').trim() || DEFAULT_TEMPLATE),
       chatgptTemplate: cur.chatgptTemplate,
+      autoCover: autoCover == null ? cur.autoCover : Boolean(autoCover),
     };
     await store.set('settings', next);
     return { settings: settingsView(next, origin) };
@@ -531,7 +533,9 @@ function createService({ store, wb, kaspi, ai, images, price, design, isbn: isbn
     await store.set('learn', next);
   }
 
-  async function save({ id, patch }) {
+  // coverSeen: the AI cover the browser knows about. A page opened before the cover was drawn sends the
+  // old photo list — the cover is put back; a cover the user has seen and deleted stays deleted.
+  async function save({ id, patch, coverSeen }) {
     const fields = sanitize(patch || {});
     const st = await getSettings();
     if ('description' in fields) fields.description = cr.applyBlock(fields.description, st);
@@ -545,6 +549,10 @@ function createService({ store, wb, kaspi, ai, images, price, design, isbn: isbn
       // a Russian text typed by hand is never replaced automatically (only by the «AI: KZ + RU» button)
       if ('description' in fields && fields.description !== cr.applyBlock(c.description, st) && !cr.splitLangs(plainDescription(fields.description, st)).kk) {
         c.auto = { ...(c.auto || {}), descManual: true };
+      }
+      const cover = c.auto && c.auto.cover && c.auto.cover.url;
+      if (cover && fields.images && coverSeen !== undefined && coverSeen !== cover && c.images.includes(cover) && !fields.images.includes(cover)) {
+        fields.images = [cover, ...fields.images].slice(0, MAX_DRAFT_IMAGES);
       }
       Object.assign(c, fields, { updatedAt: now() });
       if (c.status === 'error') c.status = 'draft';
@@ -802,6 +810,52 @@ function createService({ store, wb, kaspi, ai, images, price, design, isbn: isbn
     };
     await saveDesign(id, record, { setStyle: Boolean(plan) });
     return { design: record };
+  }
+
+  // ---------- automatic cover (Vercel Cron, one draft per run) ----------
+  // The first WB photo of every draft → «Дизайн по шаблону» → becomes the first photo; the original moves
+  // to the second place. A cover chosen or already processed by hand is not touched.
+  const COVER_TRIES = 3;
+  const COVER_WAIT_MS = 60_000; // the browser is still saving the category and the attributes
+  const COVER_STALE_MS = 5 * 60_000; // the run was cut off
+  const COVER_PAUSE_MS = 30 * 60_000;
+  const COVER_PAUSE = new Set(['ai_quota', 'agnes_auth', 'cf_auth', 'not_configured', 'network']); // not the photo's fault
+
+  function needsCover(c) {
+    const src = (c.images || [])[0];
+    const cover = c.auto && c.auto.cover;
+    if (c.status !== 'draft' || !src || !wb.isWbImage(src) || now() - (c.createdAt || 0) < COVER_WAIT_MS) return false;
+    if (!cover) return !(c.designs || []).some((d) => d.sourceUrl === src);
+    if (cover.url || cover.state === 'done' || (cover.tries || 0) >= COVER_TRIES) return false;
+    return cover.state !== 'working' || now() - cover.at >= COVER_STALE_MS;
+  }
+
+  async function coversCron(req) {
+    if (!(await getSettings()).autoCover) return { off: true };
+    const list = await all(true);
+    const covers = list.map((c) => c.auto && c.auto.cover).filter(Boolean);
+    if (covers.some((x) => x.state === 'pause' && now() - x.at < COVER_PAUSE_MS)) return { paused: true };
+    if (covers.some((x) => x.state === 'working' && now() - x.at < COVER_STALE_MS)) return { busy: true };
+    const queue = list.filter(needsCover).sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+    if (!queue.length) return { queue: 0 };
+    const { id } = queue[0];
+    const src = queue[0].images[0];
+    const setCover = (fn) => patchCard(id, (c) => { c.auto = { ...(c.auto || {}), cover: fn((c.auto && c.auto.cover) || {}, c) }; });
+    await setCover((x) => ({ tries: (x.tries || 0) + 1, state: 'working', at: now() }));
+    try {
+      const { design: d } = await designPhoto(req, { id, imageUrl: src, total: queue[0].images.length, action: 'template' });
+      await setCover((x, c) => {
+        // deleted or sent to Kaspi meanwhile → the result only stays in card.designs
+        if (c.status !== 'draft' || !c.images.includes(src)) return { tries: x.tries, state: 'done', at: now() };
+        c.images = [d.finalUrl, ...c.images.filter((u) => u !== d.finalUrl)].slice(0, MAX_DRAFT_IMAGES);
+        return { tries: x.tries, state: 'done', at: now(), url: d.finalUrl };
+      });
+      return { queue: queue.length - 1, done: id };
+    } catch (error) {
+      const pause = COVER_PAUSE.has(error.code);
+      await setCover((x) => ({ tries: (x.tries || 1) - (pause ? 1 : 0), state: pause ? 'pause' : 'error', at: now(), error: String(error.message || error).slice(0, 300) }));
+      return { queue: queue.length, error: error.message };
+    }
   }
 
   // «Изменить текст»: only the captions are redrawn over the stored AI background — no AI call.
@@ -1084,7 +1138,7 @@ function createService({ store, wb, kaspi, ai, images, price, design, isbn: isbn
   }
 
   return {
-    aiDescription, aiDescriptionSave, autoDescription, descriptionsCron, ids, repairSkus, aiTitle, attributesRu, designPhoto, designText, uploadUrl, autoAttributes, autoCategory, autofill, changeCategory, check, saveChatgptTemplate, saveSettings, settings, settingsImage, view, createFromWb, createManual, cron, duplicate, find, list,
+    aiDescription, aiDescriptionSave, autoDescription, coversCron, descriptionsCron, ids, repairSkus, aiTitle, attributesRu, designPhoto, designText, uploadUrl, autoAttributes, autoCategory, autofill, changeCategory, check, saveChatgptTemplate, saveSettings, settings, settingsImage, view, createFromWb, createManual, cron, duplicate, find, list,
     nextSku, priceAdd, pricePreview, publish, remove, save, upload, validate, xmlCheck,
     __test: { interpret, payload },
   };

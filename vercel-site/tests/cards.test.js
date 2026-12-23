@@ -1285,3 +1285,49 @@ test('Dahl reserve: only after Gemini fails, only for cards, key stays in the he
     for (const f of ['ai', 'dahl']) delete require.cache[require.resolve(`../lib/cards/${f}`)];
   }
 });
+
+test('automatic cover: one draft per run, AI photo first, original second, limits and switch', async () => {
+  const { deps } = fakes();
+  const src = (n, i) => `https://basket-12.wbbasket.ru/vol1/part1/${n}/images/big/${i}.webp`;
+  const mk = (id, extra = {}) => ({ id, sourceId: id, status: 'draft', title: id, images: [src(id, 1), src(id, 2)], createdAt: 1, wb: {}, ...extra });
+  await deps.store.set('cards', [mk('1', { createdAt: 5 }), mk('2', { status: 'published', createdAt: 9 }), mk('3', { images: ['https://x.public.blob.vercel-storage.com/own.jpg'], createdAt: 9 }),
+    mk('4', { designs: [{ id: 'd', sourceUrl: src('4', 1) }], createdAt: 9 }), mk('5'), mk('6', { createdAt: Date.now() })]);
+  const jpg = await sharpLib({ create: { width: 20, height: 20, channels: 3, background: '#cde' } }).jpeg().toBuffer();
+  deps.images.putJpeg = async (name) => `https://x.public.blob.vercel-storage.com/${name}`;
+  deps.wb = { ...deps.wb, isWbImage: (u) => /wbbasket/.test(u), image: async () => jpg };
+  let fail = null;
+  let gen = 0;
+  deps.design = { ...design, planBackground: async () => ({ background: 'x' }), generateImage: async () => { gen += 1; if (fail) throw fail; return jpg; } };
+  const svc = createService(deps);
+  const get = async (id) => (await deps.store.getValue('cards', [])).find((c) => c.id === id);
+
+  await svc.saveSettings({ autoCover: false });
+  assert.deepEqual(await svc.coversCron({}), { off: true });
+  await svc.saveSettings({ autoCover: true });
+  assert.equal((await svc.coversCron({})).done, '1', 'the newest suitable draft');
+  let c = await get('1');
+  assert.match(c.images[0], /design-/);
+  assert.deepEqual(c.images.slice(1), [src('1', 1), src('1', 2)]);
+
+  // a page opened before the cover saves the old list → the cover stays; deleted by the user → stays deleted
+  const cover = c.images[0];
+  assert.equal((await svc.save({ id: '1', patch: { images: [src('1', 1)] }, coverSeen: '' })).card.images[0], cover);
+  assert.deepEqual((await svc.save({ id: '1', patch: { images: [src('1', 1)] }, coverSeen: cover })).card.images, [src('1', 1)]);
+
+  // quota → pause, the attempt is not counted
+  fail = Object.assign(new Error('лимит'), { code: 'ai_quota' });
+  await svc.coversCron({});
+  c = await get('5');
+  assert.equal(c.auto.cover.state, 'pause');
+  assert.equal(c.auto.cover.tries, 0);
+  gen = 0;
+  assert.deepEqual(await svc.coversCron({}), { paused: true });
+  assert.equal(gen, 0);
+  const age = async () => { const l = await deps.store.getValue('cards', []); l.find((x) => x.id === '5').auto.cover.at = 0; await deps.store.set('cards', l); };
+  await age();
+  fail = new Error('плохой ответ');
+  for (let i = 0; i < 5; i += 1) await svc.coversCron({});
+  assert.equal(gen, 3, 'at most 3 attempts');
+  assert.equal((await get('5')).images.length, 2);
+  assert.deepEqual(await svc.coversCron({}), { queue: 0 }, 'published, own cover, processed by hand and just added are skipped');
+});
