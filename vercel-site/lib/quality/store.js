@@ -4,9 +4,17 @@
 // project already uses (see lib/analytics/store.js):
 //   memory → Vercel Runtime Cache → hidden Google Sheet tab «GB_Качество»
 // Values are JSON, gzip+base64, split into ≤45 000-char cells (D..Z).
+//
+// With BLOB_READ_WRITE_TOKEN the storage is Vercel Blob (lib/blob-kv.js), as in
+// NTIN and «Демпинг»: ~12 000 orders no longer fit a sheet write before its
+// timeout, so every refresh lost its progress. A key missing in Blob is copied
+// from the old storage on first read. Blob URLs are public (only unguessable)
+// and orders carry «Имя Ф», so values are encrypted. Locks: Runtime Cache.
 
 const zlib = require('node:zlib');
+const crypto = require('node:crypto');
 const sheets = require('../google-sheets');
+const { createBlobKv } = require('../blob-kv');
 
 const TAB = 'GB_Качество';
 const HEADER = ['key', 'savedAt', 'parts', 'data…'];
@@ -85,8 +93,53 @@ function rowKey(key, i) {
   return i ? `${key}~${i}` : key;
 }
 
+// Reloadable from Kaspi: an unreadable old copy must not block the section.
+const RELOADABLE = new Set(['dataset', 'refreshStatus']);
+
+const blob = createBlobKv({
+  ns: 'quality',
+  salt: 'gb-quality',
+  label: 'Quality',
+  memMs: (key) => (key === 'dataset' ? 30_000 : 15_000),
+  migrate: async (key) => {
+    const old = await legacyGet(key, { strict: !RELOADABLE.has(key) });
+    return old ? { value: seal(old.value) } : null;
+  },
+});
+
+function cipherKey() {
+  return crypto.createHash('sha256').update(`gb-quality-data:${process.env.BLOB_READ_WRITE_TOKEN || ''}`).digest();
+}
+
+function seal(value) {
+  const iv = crypto.randomBytes(12);
+  const c = crypto.createCipheriv('aes-256-gcm', cipherKey(), iv);
+  const data = Buffer.concat([c.update(zlib.gzipSync(Buffer.from(JSON.stringify(value)))), c.final()]);
+  return { sealed: Buffer.concat([iv, c.getAuthTag(), data]).toString('base64') };
+}
+
+function unseal(value) {
+  const raw = Buffer.from(value.sealed, 'base64');
+  const d = crypto.createDecipheriv('aes-256-gcm', cipherKey(), raw.subarray(0, 12));
+  d.setAuthTag(raw.subarray(12, 28));
+  return JSON.parse(zlib.gunzipSync(Buffer.concat([d.update(raw.subarray(28)), d.final()])).toString('utf8'));
+}
+
+const OPENED = new Map(); // key → last unsealed entry (blob entries are immutable)
+
 // get(key) → { value, savedAt } | null
-async function get(key, { maxMemoryAgeMs = 15_000 } = {}) {
+async function get(key, options) {
+  if (!blob.configured()) return legacyGet(key, options);
+  const entry = await blob.get(key);
+  if (!entry || !entry.value) return null;
+  const seen = OPENED.get(key);
+  if (seen && seen.from === entry) return seen.entry;
+  const opened = { savedAt: entry.savedAt, value: unseal(entry.value) };
+  OPENED.set(key, { from: entry, entry: opened });
+  return opened;
+}
+
+async function legacyGet(key, { maxMemoryAgeMs = 15_000, strict = false } = {}) {
   const mem = STATE.memory.get(key);
   if (mem && Date.now() - mem.readAt < maxMemoryAgeMs) return mem.entry;
   const cached = await rcGet(`kv:${key}`);
@@ -112,6 +165,7 @@ async function get(key, { maxMemoryAgeMs = 15_000 } = {}) {
       }
     } catch (error) {
       noteError(`read ${key}`, error);
+      if (strict && !entry) throw error;
     }
   }
   if (!entry && mem) entry = mem.entry;
@@ -125,6 +179,12 @@ async function getValue(key, fallback) {
 }
 
 async function set(key, value) {
+  if (!blob.configured()) return legacySet(key, value);
+  const saved = await blob.set(key, seal(value));
+  return { entry: { savedAt: saved.entry.savedAt, value }, persisted: saved.persisted, reason: saved.reason };
+}
+
+async function legacySet(key, value) {
   const entry = { savedAt: Date.now(), value };
   STATE.memory.set(key, { entry, readAt: Date.now() });
   await rcSet(`kv:${key}`, entry, 7 * 86_400);
@@ -170,7 +230,8 @@ async function releaseLock(name) {
 }
 
 function status() {
+  if (blob.configured()) return blob.status();
   return { storage: sheets.configured() ? 'google-sheets + runtime-cache' : 'runtime-cache (нет GOOGLE_SERVICE_ACCOUNT_JSON)', tab: TAB, lastError: STATE.lastError };
 }
 
-module.exports = { get, getValue, hasLock, releaseLock, set, setLock, status, waitUntil, __test: { pack, unpack } };
+module.exports = { get, getValue, hasLock, releaseLock, set, setLock, status, waitUntil, __test: { pack, unpack, blob } };

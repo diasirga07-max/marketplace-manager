@@ -9,7 +9,7 @@
 | Метрики, детализация, калибровка, рекомендации | `vercel-site/lib/quality/compute.js` |
 | Загрузка из Kaspi (окна ≤14 дней, все state, все страницы, ретраи) | `vercel-site/lib/quality/loader.js` |
 | «Заказы конкурентов» и «Передать курьеру» (чистые функции) | `vercel-site/lib/quality/competitors.js` |
-| Хранилище (память → Vercel Runtime Cache → скрытый лист `GB_Качество`) | `vercel-site/lib/quality/store.js` |
+| Хранилище (Vercel Blob, зашифровано; без `BLOB_READ_WRITE_TOKEN` — память → Runtime Cache → скрытый лист `GB_Качество`) | `vercel-site/lib/quality/store.js` |
 | API `/api/quality` → `/api/data?module=quality` | `vercel-site/lib/quality/handler.js` |
 | UI (оверлей в Control Center + страница `/quality`) | `vercel-site/public/gb-quality.js`, `vercel-site/public/quality.html` |
 | Тесты | `vercel-site/tests/quality-*.test.js` |
