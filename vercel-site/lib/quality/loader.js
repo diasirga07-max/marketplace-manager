@@ -6,14 +6,18 @@
 //      (retries/backoff + concurrency limit live in kaspiGet).
 //   2. GET /orders/{id}/entries for every order (+ product → SKU lookup),
 //      resumable: work stops at the deadline and continues on the next run.
-// Orders are stored compactly, without customer data.
+// Orders are stored compactly. The only customer data kept is the short label
+// «Имя Ф» (first name + initial) for «Заказы конкурентов»: no phone, address or
+// full surname.
 
 const { internal, __test: dataTest } = require('../grants-data-service');
 const store = require('./store');
+const { buyerLabel } = require('./competitors');
 
 const { kaspiGet, listOrders, mapLimit, SHEET_ID } = internal;
 const DAY_MS = 86_400_000;
 const SCHEMA = 2; // 2: order.days (Kaspi window membership)
+const BUYERS = 1; // dataset.buyers: every order was listed since order.buyer exists
 const RANGE_DAYS = 100; // 90-day metrics + 7-day week-ago comparison + margin
 const WINDOW_MS = 14 * DAY_MS - 1; // Kaspi: creationDate filter spans at most 14 days
 const STATES = ['NEW', 'SIGN_REQUIRED', 'PICKUP', 'DELIVERY', 'KASPI_DELIVERY', 'ARCHIVE'];
@@ -69,7 +73,7 @@ function n(v) {
   return Number.isFinite(x) && x > 0 ? x : 0;
 }
 
-// Only fields needed for metrics. No customer, address or phone.
+// Only fields needed for metrics. Customer: «Имя Ф» only.
 function normalizeOrder(order) {
   const a = (order && order.attributes) || {};
   const kd = a.kaspiDelivery && typeof a.kaspiDelivery === 'object' ? a.kaspiDelivery : {};
@@ -88,6 +92,7 @@ function normalizeOrder(order) {
     preOrder: a.preOrder === true,
     deliveryMode: String(a.deliveryMode || ''),
     total: n(a.totalPrice),
+    buyer: buyerLabel(a.customer),
   };
 }
 
@@ -203,9 +208,12 @@ async function refresh({ token, deadline = Date.now() + 230_000, forceList = fal
   let listErrors = [];
   let listedAt = previous.listedAt || 0;
 
+  // Datasets saved before order.buyer existed need one full listing.
+  let buyers = previous.orders.length ? previous.buyers || 0 : BUYERS;
+  const needBuyers = buyers !== BUYERS;
   let fullListedAt = previous.fullListedAt || 0;
   if (forceList || !listedAt || now - listedAt > LIST_TTL_MS || previous.schema !== SCHEMA) {
-    const full = forceList || !fullListedAt || now - fullListedAt > FULL_LIST_TTL_MS || previous.schema !== SCHEMA;
+    const full = forceList || !fullListedAt || now - fullListedAt > FULL_LIST_TTL_MS || needBuyers || previous.schema !== SCHEMA;
     const listFrom = full ? from : now - RECENT_DAYS * DAY_MS;
     const { lists, tasks, errors } = await listAll(token, listFrom, now);
     listErrors = errors;
@@ -241,13 +249,13 @@ async function refresh({ token, deadline = Date.now() + 230_000, forceList = fal
       if (lastDay < fromDay) byId.delete(id);
     }
     listedAt = now;
-    if (full && !errors.length) fullListedAt = now;
+    if (full && !errors.length) { fullListedAt = now; buyers = BUYERS; }
   }
 
   const snapshot = () => {
     const orders = [...byId.values()].sort((a, b) => b.createdAt - a.createdAt);
     const remaining = orders.filter((o) => !Array.isArray(o.items)).length;
-    return { orders, remaining, dataset: { schema: SCHEMA, orders, products, listedAt, fullListedAt, rangeFrom: from, rangeTo: now, complete: remaining === 0, listErrors, updatedAt: Date.now() } };
+    return { orders, remaining, dataset: { schema: SCHEMA, orders, products, listedAt, fullListedAt, buyers, rangeFrom: from, rangeTo: now, complete: remaining === 0, listErrors, updatedAt: Date.now() } };
   };
   const status = async (phase, extra = {}) => {
     const { orders, remaining } = snapshot();
@@ -314,6 +322,7 @@ module.exports = {
   sheetBrands,
   windows,
   STATUS_KEY,
+  BUYERS,
   lastRun: () => MEM.last,
   __test: { listAll, dayWindows },
 };

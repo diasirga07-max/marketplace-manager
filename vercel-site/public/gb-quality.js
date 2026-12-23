@@ -17,7 +17,7 @@ const DIMS=[['brand','Бренды'],['sku','Товары (SKU)'],['category','�
 const ZONE_LABEL={good:'Хорошо',normal:'Нормально',bad:'Плохо',nodata:'Нет данных',manual:'Ручной ввод'};
 const STATUS_LEVELS=['Очень плохо','Плохо','Нормально','Хорошо','Отлично'];
 
-const S={days:30,brand:'',category:'',asOf:'',data:null,loading:false,refreshing:false,open:false,detail:null,dim:'sku',targets:{},timer:null,seq:0};
+const S={days:30,brand:'',category:'',asOf:'',data:null,loading:false,refreshing:false,open:false,detail:null,dim:'sku',targets:{},timer:null,seq:0,view:'metrics',folds:{},comp:null,compSeq:0,compName:'',compOutcome:''};
 
 // ---------- utils ----------
 const $=(sel,root=document)=>root.querySelector(sel);
@@ -105,6 +105,11 @@ function style(){
 .gq-chart{width:100%;max-width:900px;height:auto;display:block}
 .gq-note{font-size:12px;color:var(--gq-mute);line-height:1.5}
 .gq-tag{display:inline-block;font-size:10px;font-weight:800;padding:1px 6px;border-radius:6px;background:#f2f4f7;color:var(--gq-mute);margin-left:4px;vertical-align:middle}.gq-tag.auto{background:#fef0c7;color:#93370d}.gq-tag.multi{background:#e0eaff;color:#3538cd}
+.gq-filters.comp .gq-only-metrics{display:none}.gq-views{margin-bottom:12px}
+.gq-fold{background:#fff;border:1px solid var(--gq-line);border-radius:14px;margin-bottom:12px}.gq-fold>summary{cursor:pointer;padding:14px;font-weight:800;font-size:14px}.gq-fold>.gq-section{border:0;margin:0;padding-top:0}
+.gq-names{display:flex;gap:6px;flex-wrap:wrap;margin-bottom:10px}.gq-names button{border:1px solid var(--gq-line);background:var(--gq-card);color:var(--gq-ink);border-radius:999px;padding:6px 11px;font-weight:700;font-size:13px;cursor:pointer}.gq-names button.on{background:#111;color:#fff;border-color:#111}
+.gq-chip+.gq-chip{margin-left:4px}
+@media(max-width:760px){.gq-ctab,.gq-ctab tbody,.gq-ctab tr,.gq-ctab td{display:block;min-width:0!important;width:100%}.gq-ctab thead{display:none}.gq-ctab tr{padding:10px;border-top:1px solid var(--gq-line)}.gq-ctab tr:first-child{border-top:0}.gq-table.gq-ctab td{border:0!important;padding:3px 0!important;text-align:left}}
 @media(max-width:760px){.gq-head{position:static;padding:10px 16px;gap:6px}.gq-head .gq-btn{padding:6px 9px;font-size:12px}.gq-title{font-size:19px}.gq-body{padding:12px 16px}.gq-grid2{grid-template-columns:1fr}.gq-modal{padding:0}.gq-dialog{border-radius:0;min-height:100vh}.gq-cv{font-size:26px}}
 `;
   document.head.appendChild(s);
@@ -128,14 +133,16 @@ function build(){
   </div>
   <div class="gq-body">
     <div id="gqMsg" class="gq-msg" role="status" aria-live="polite"></div>
-    <div class="gq-filters">
+    <div class="gq-tabs gq-views" role="tablist"><button type="button" role="tab" data-view="metrics" class="on">Показатели</button><button type="button" role="tab" data-view="competitors">Заказы конкурентов</button></div>
+    <div class="gq-filters" id="gqFilters">
       <label>Период <select id="gqDays" class="gq-select"><option value="7">7 дней</option><option value="14">14 дней</option><option value="30" selected>30 дней (как Kaspi)</option><option value="90">90 дней</option></select></label>
-      <label>Бренд <select id="gqBrand" class="gq-select"><option value="">Все бренды</option></select></label>
-      <label>Категория <select id="gqCat" class="gq-select"><option value="">Все категории</option></select></label>
-      <label>На дату <input id="gqAsOf" class="gq-input" type="date"></label>
-      <span class="gq-sp"></span><span class="gq-note" id="gqData"></span>
+      <label class="gq-only-metrics">Бренд <select id="gqBrand" class="gq-select"><option value="">Все бренды</option></select></label>
+      <label class="gq-only-metrics">Категория <select id="gqCat" class="gq-select"><option value="">Все категории</option></select></label>
+      <label class="gq-only-metrics">На дату <input id="gqAsOf" class="gq-input" type="date"></label>
+      <span class="gq-sp"></span><span class="gq-note gq-only-metrics" id="gqData"></span>
     </div>
     <div id="gqMain"><div class="gq-empty">Загрузка…</div></div>
+    <div id="gqComp" hidden></div>
   </div>`;
   if(STANDALONE)document.body.appendChild(root);else document.body.appendChild(root);
   $('#gqRefresh',root).onclick=()=>refreshLoop(true);
@@ -143,10 +150,11 @@ function build(){
   $('#gqImportBtn',root).onclick=openImport;
   $('#gqSettingsBtn',root).onclick=openSettings;
   if(!STANDALONE)$('#gqClose',root).onclick=close;
-  $('#gqDays',root).onchange=e=>{S.days=Number(e.target.value)||30;load()};
+  $('#gqDays',root).onchange=e=>{S.days=Number(e.target.value)||30;load();if(S.view==='competitors')loadComp()};
   $('#gqBrand',root).onchange=e=>{S.brand=e.target.value;load()};
   $('#gqCat',root).onchange=e=>{S.category=e.target.value;load()};
   $('#gqAsOf',root).onchange=e=>{S.asOf=e.target.value;load()};
+  root.querySelectorAll('[data-view]').forEach(b=>b.onclick=()=>setView(b.dataset.view));
   return root;
 }
 
@@ -162,7 +170,7 @@ async function load({quiet=false}={}){
   }catch(e){if(seq===S.seq){toast('Не удалось загрузить показатели: '+e.message,'err',0);if(!S.data)$('#gqMain').innerHTML='<div class="gq-empty">Ошибка загрузки. '+esc(e.message)+'</div>'}}
   finally{if(seq===S.seq)S.loading=false}
 }
-function scheduleReload(ms){clearTimeout(S.reloadT);S.reloadT=setTimeout(()=>{if(S.open||STANDALONE)load({quiet:true})},ms)}
+function scheduleReload(ms){clearTimeout(S.reloadT);S.reloadT=setTimeout(()=>{if(S.open||STANDALONE){load({quiet:true});if(S.view==='competitors')loadComp()}},ms)}
 
 async function refreshLoop(forceList){
   if(S.refreshing)return;S.refreshing=true;const b=$('#gqRefresh');b.disabled=true;
@@ -178,12 +186,21 @@ async function refreshLoop(forceList){
       if(r.complete)break;
     }
   }catch(e){toast('Ошибка загрузки из Kaspi: '+e.message,'err',0)}
-  finally{S.refreshing=false;b.disabled=false;b.textContent='↻ Обновить из Kaspi'}
+  finally{S.refreshing=false;if(S.view==='competitors')loadComp();b.disabled=false;b.textContent='↻ Обновить из Kaspi'}
 }
 
 // ---------- rendering ----------
 function threshold(key){return S.data&&S.data.config&&S.data.config.thresholds?S.data.config.thresholds[key]:null}
 function snapPair(key){const s=S.data&&S.data.snapshot;return s&&s[key]&&s[key].total?s[key]:null}
+
+// Цифра кабинета — заголовок карточки, только пока снимок свежий и считан за то
+// же окно без фильтров. Иначе показываем расчёт, а старый снимок — справочно.
+const SNAP_FRESH_DAYS=3;
+function snapAge(){const s=S.data&&S.data.snapshot,w=S.data&&S.data.window;const to=(w&&w.toDay)||isoAlmaty(Date.now());return s&&s.date?Math.round((Date.parse(to)-Date.parse(s.date))/DAY):null}
+function officialPair(key){const a=snapAge();return a!=null&&a>=0&&a<=SNAP_FRESH_DAYS&&S.days===30&&!S.brand&&!S.category?snapPair(key):null}
+// Без официальной цифры возвраты без причины нельзя назвать ни хорошими, ни плохими.
+function zoneFor(key){const o=officialPair(key),m=S.data.metrics&&S.data.metrics[key];if(o)return zoneOf(o.bad/o.total,threshold(key));if(!m)return 'nodata';const z=zoneOf(m.value,threshold(key));return m.unknown&&zoneOf(m.upperBound,threshold(key))!==z?'nodata':z}
+function manualAge(){const a=snapAge();return a!=null&&a>SNAP_FRESH_DAYS?'<div class="gq-line">⚠ Снимку '+cnt(a)+' дн. — обновите цифры из кабинета. <button class="gq-btn small" type="button" data-open="snap">Обновить</button></div>':''}
 
 function scaleHtml(key,value){
   const t=threshold(key);if(!t||t.good==null||!isNum(value))return '';
@@ -204,15 +221,15 @@ function sparkline(key){
 }
 
 function cardOrder(key){
-  const m=S.data.metrics&&S.data.metrics[key];const snap=snapPair(key);const w=S.data.window||{};
+  const m=S.data.metrics&&S.data.metrics[key];const snap=officialPair(key),old=snap?null:snapPair(key);const w=S.data.window||{};
   const official=snap?snap.bad/snap.total:null;
   const value=official!=null?official:(m?m.value:null);
-  const z=zoneOf(value,threshold(key));
+  const z=zoneFor(key);
   const delta=m&&isNum(m.weekDelta)?'<span class="gq-delta '+(m.weekDelta>0.0001?'up':m.weekDelta<-0.0001?'down':'')+'">'+(m.weekDelta>0.0001?'▲ ':m.weekDelta<-0.0001?'▼ ':'')+pp(m.weekDelta)+' за неделю</span>':'';
   const unknown=key==='returns'&&m&&m.unknown?'<div class="gq-line">⚠ Ещё '+cnt(m.unknown)+' возврат(ов) без причины («причина неизвестна»): верхняя граница '+pct(m.upperBound,2)+'. Загрузите CSV возвратов.</div>':'';
   return '<div class="gq-card '+z+'"><div class="gq-ct">'+esc(TITLES[key])+'</div>'+
     '<div><span class="gq-cv">'+pct(value,1)+'</span> <span class="gq-chip '+z+'">'+ZONE_LABEL[z]+'</span> '+(official!=null?'<span class="gq-chip src">кабинет '+esc(dm(S.data.snapshot.date))+'</span>':'<span class="gq-chip src">расчёт по API</span>')+'</div>'+
-    (official!=null?'<div class="gq-line">Кабинет: <b>'+cnt(snap.bad)+' из '+cnt(snap.total)+'</b> на '+esc(dmy(S.data.snapshot.date))+'</div>':'')+
+    (official!=null?'<div class="gq-line">Кабинет: <b>'+cnt(snap.bad)+' из '+cnt(snap.total)+'</b> на '+esc(dmy(S.data.snapshot.date))+'</div>':old?'<div class="gq-line">Кабинет на '+esc(dmy(S.data.snapshot.date))+': '+cnt(old.bad)+' из '+cnt(old.total)+' = '+pct(old.bad/old.total,1)+' (для справки)</div>':'')+
     (m?'<div class="gq-line">Наш расчёт: <b>'+cnt(m.bad)+' из '+cnt(m.total)+'</b> = <b>'+pct(m.value,2)+'</b> с '+esc(dm(w.fromDay))+' по '+esc(dm(w.toDay))+' '+delta+'</div>':'<div class="gq-line">Нет данных API</div>')+
     unknown+scaleHtml(key,value)+
     '<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-top:auto">'+sparkline(key)+'<button class="gq-btn small" type="button" data-why="'+key+'">Почему? →</button></div></div>';
@@ -222,7 +239,7 @@ function cardRating(){
   const r=S.data.manual&&S.data.manual.rating;
   if(!r)return '<div class="gq-card"><div class="gq-ct">Рейтинг</div><div class="gq-cv">—</div><div class="gq-line">Shop API не отдаёт отзывы и рейтинг. Введите значение из кабинета в «Снимок кабинета» или загрузите выгрузку отзывов.</div><button class="gq-btn small" type="button" data-open="snap">Ввести снимок</button></div>';
   const z=zoneOf(r.average,threshold('rating'));
-  return '<div class="gq-card '+z+'"><div class="gq-ct">Рейтинг</div><div><span class="gq-cv">'+num(r.average,r.source==='import'?2:1)+'</span> <span class="gq-chip '+z+'">'+ZONE_LABEL[z]+'</span> <span class="gq-chip src">'+(r.source==='snapshot'?'кабинет':'импорт отзывов')+'</span></div><div class="gq-line"><b>'+cnt(r.count)+'</b> оценок с '+esc(dm(r.from))+' по '+esc(dm(r.to))+' (90 дней)</div>'+scaleHtml('rating',r.average)+'<div style="display:flex;justify-content:flex-end;margin-top:auto"><button class="gq-btn small" type="button" data-why="rating">Почему? →</button></div></div>';
+  return '<div class="gq-card '+z+'"><div class="gq-ct">Рейтинг</div><div><span class="gq-cv">'+num(r.average,r.source==='import'?2:1)+'</span> <span class="gq-chip '+z+'">'+ZONE_LABEL[z]+'</span> <span class="gq-chip src">'+(r.source==='snapshot'?'кабинет':'импорт отзывов')+'</span></div><div class="gq-line"><b>'+cnt(r.count)+'</b> оценок с '+esc(dm(r.from))+' по '+esc(dm(r.to))+' (90 дней)</div>'+scaleHtml('rating',r.average)+(r.source==='snapshot'?manualAge():'')+'<div style="display:flex;justify-content:flex-end;margin-top:auto"><button class="gq-btn small" type="button" data-why="rating">Почему? →</button></div></div>';
 }
 
 function cardChats(kind){
@@ -230,16 +247,16 @@ function cardChats(kind){
   const title=TITLES[kind];
   if(!c)return '<div class="gq-card"><div class="gq-ct">'+title+'</div><div class="gq-cv">—</div><div class="gq-line">Чатов в Shop API нет — только ручной ввод из кабинета.</div><button class="gq-btn small" type="button" data-open="snap">Ввести снимок</button></div>';
   if(kind==='chatTime')return '<div class="gq-card"><div class="gq-ct">'+title+'</div><div><span class="gq-cv">'+(isNum(c.avgMinutes)?cnt(c.avgMinutes)+' <small>мин</small>':'—')+'</span> <span class="gq-chip manual">ручной ввод</span></div><div class="gq-line">По чатам с ответом · снимок '+esc(dmy(c.to))+'</div></div>';
-  return '<div class="gq-card"><div class="gq-ct">'+title+'</div><div><span class="gq-cv">'+pct(c.value,0)+'</span> <span class="gq-chip manual">ручной ввод</span></div><div class="gq-line"><b>'+cnt(c.answered)+' из '+cnt(c.total)+'</b> чатов с ответом · снимок '+esc(dmy(c.to))+'</div><div style="display:flex;justify-content:flex-end;margin-top:auto"><button class="gq-btn small" type="button" data-why="chats">Почему? →</button></div></div>';
+  return '<div class="gq-card"><div class="gq-ct">'+title+'</div><div><span class="gq-cv">'+pct(c.value,0)+'</span> <span class="gq-chip manual">ручной ввод</span></div><div class="gq-line"><b>'+cnt(c.answered)+' из '+cnt(c.total)+'</b> чатов с ответом · снимок '+esc(dmy(c.to))+'</div>'+manualAge()+'<div style="display:flex;justify-content:flex-end;margin-top:auto"><button class="gq-btn small" type="button" data-why="chats">Почему? →</button></div></div>';
 }
 
 function overall(){
   const zones=[];const m=S.data.metrics||{};
-  for(const k of ORDER_METRICS){const snap=snapPair(k);const v=snap?snap.bad/snap.total:m[k]&&m[k].value;zones.push(zoneOf(v,threshold(k)))}
+  for(const k of ORDER_METRICS)zones.push(zoneFor(k));
   const r=S.data.manual&&S.data.manual.rating;if(r)zones.push(zoneOf(r.average,threshold('rating')));
   const list=zones.filter(z=>['good','normal','bad'].includes(z));if(!list.length)return null;
   const bads=list.filter(z=>z==='bad').length,normals=list.filter(z=>z==='normal').length;
-  const cv=snapPair('cancels'),cancel=cv?cv.bad/cv.total:m.cancels&&m.cancels.value;
+  const cv=officialPair('cancels'),cancel=cv?cv.bad/cv.total:m.cancels&&m.cancels.value;
   const veryBad=isNum(cancel)&&cancel>=0.1;
   return veryBad||bads>=2?0:bads===1?1:normals>=2?2:normals===1?3:4;
 }
@@ -261,14 +278,90 @@ function render(){
   const worse=ORDER_METRICS.filter(k=>d.metrics[k]&&isNum(d.metrics[k].weekDelta)&&d.metrics[k].weekDelta>0.001);
   let html='<div class="gq-status"><b>Общий статус:</b><div class="gq-levels">'+STATUS_LEVELS.map((l,i)=>'<span class="gq-level l'+i+(i===level?' on':'')+'">'+l+'</span>').join('')+'</div>'+
     (worse.length?'<span class="gq-warn">⚠ Ухудшается за неделю: '+worse.map(k=>esc(TITLES[k])+' ('+pp(d.metrics[k].weekDelta)+')').join(', ')+'</span>':'<span class="gq-note">За неделю показатели не ухудшились.</span>')+
-    '<span class="gq-note">Статус: по официальным цифрам последнего снимка кабинета, где их нет — по расчёту API.</span></div>';
+    '<span class="gq-note">'+(officialPair('cancels')?'Статус — по снимку кабинета от '+esc(dmy(d.snapshot.date))+'.':'Статус — по нашему расчёту: свежего снимка кабинета за это окно нет.')+'</span></div>';
+  html+=riskHtml();
   html+='<div class="gq-cards">'+cardRating()+cardOrder('delays')+cardOrder('returns')+cardOrder('cancels')+cardChats('chats')+cardChats('chatTime')+'</div>';
   html+='<div id="gqDetail"></div>';
-  html+=recsHtml()+calibHtml()+reasonsHtml();
+  html+=recsHtml()+fold('calib','Сверка с кабинетом Kaspi',calibHtml())+fold('reasons','Причины отмен: что считать нашей виной',reasonsHtml());
   $('#gqMain').innerHTML=html;
   bindCards();bindReasons();
+  root.querySelectorAll('[data-fold]').forEach(x=>x.ontoggle=()=>{S.folds[x.dataset.fold]=x.open});
   if(S.detail)renderDetail();
 }
+
+function fold(id,title,html){return html?'<details class="gq-fold" data-fold="'+id+'"'+(S.folds[id]?' open':'')+'><summary>'+esc(title)+'</summary>'+html+'</details>':''}
+
+const itemsHtml=list=>(list||[]).map(i=>'<div>'+esc(i.name)+' <b>× '+cnt(i.qty)+'</b> <span class="gq-mono gq-note">'+esc(i.sku)+'</span></div>').join('');
+
+function riskHtml(){
+  const r=S.data.transferRisk;if(!r||S.asOf)return '';
+  const n=r.overdue+r.today+r.tomorrow;
+  if(!n)return '<div class="gq-section"><h3>Передать курьеру</h3><div class="gq-note">Просроченных и срочных передач на сегодня и завтра нет.</div></div>';
+  const W={overdue:['bad','просрочен'],today:['normal','сегодня'],tomorrow:['nodata','завтра']};
+  return '<details class="gq-fold" data-fold="risk"'+(S.folds.risk?' open':'')+'><summary>Передать курьеру: <span class="gq-chip bad">просрочено '+cnt(r.overdue)+'</span><span class="gq-chip normal">сегодня '+cnt(r.today)+'</span><span class="gq-chip nodata">завтра '+cnt(r.tomorrow)+'</span></summary><div class="gq-section"><div class="gq-note" style="margin-bottom:8px">Kaspi не показывает по этим заказам дату передачи. Если их не отдать вовремя, вырастут задержки и отмены по нашей вине.'+(n>r.orders.length?' Показаны первые '+cnt(r.orders.length)+' из '+cnt(n)+'.':'')+'</div><div class="gq-tablebox" style="max-height:420px"><table class="gq-table gq-ctab"><thead><tr><th>Заказ</th><th>Передать до</th><th>Товары</th></tr></thead><tbody>'+r.orders.map(o=>'<tr><td><a href="'+esc(o.url)+'" target="_blank" rel="noopener" class="gq-mono">'+esc(o.code)+'</a></td><td>'+almaty(o.planTransfer)+' <span class="gq-chip '+W[o.when][0]+'">'+W[o.when][1]+'</span></td><td>'+(itemsHtml(o.items)||'—')+'</td></tr>').join('')+'</tbody></table></div></div></details>';
+}
+
+// ---------- «Заказы конкурентов» ----------
+const OUTCOMES={active:['normal','в работе'],done:['good','выдан'],cancelled:['bad','отменён'],returned:['bad','возврат']};
+
+function setView(v){
+  S.view=v;const c=v==='competitors';
+  root.querySelectorAll('[data-view]').forEach(b=>{b.classList.toggle('on',b.dataset.view===v);b.setAttribute('aria-selected',b.dataset.view===v)});
+  $('#gqMain').hidden=c;$('#gqComp').hidden=!c;$('#gqFilters').classList.toggle('comp',c);
+  if(c)loadComp();
+}
+
+async function loadComp(){
+  const seq=++S.compSeq,box=$('#gqComp');
+  if(!S.comp)box.innerHTML='<div class="gq-empty">Загрузка заказов…</div>';
+  try{
+    const d=await api('competitors',{params:{days:S.days}});
+    if(seq!==S.compSeq)return;
+    S.comp=d;if(S.compName&&S.compName!=='*qty'&&!d.names.some(n=>n.name===S.compName))S.compName='';
+    renderComp();
+    if(d.refreshing)scheduleReload(60000);
+  }catch(e){if(seq===S.compSeq){toast('Не удалось загрузить заказы конкурентов: '+e.message,'err',0);if(!S.comp)box.innerHTML='<div class="gq-empty">Ошибка загрузки. '+esc(e.message)+'</div>'}}
+}
+
+function compRows(){return S.comp.orders.filter(o=>(!S.compName||(S.compName==='*qty'?o.many:o.competitor===S.compName))&&(!S.compOutcome||o.outcome===S.compOutcome))}
+
+function renderComp(){
+  const d=S.comp,t=d.totals,c=d.coverage,s=d.settings,rows=compRows(),what=s.booksOnly?'книг':'товаров';
+  const warns=[];
+  if(!d.updatedAt)warns.push('Заказы из Kaspi ещё не загружены. Нажмите «Обновить из Kaspi».');
+  else if(!d.buyersReady&&c.withoutBuyer)warns.push('Имена покупателей ещё загружаются: нет у '+cnt(c.withoutBuyer)+' из '+cnt(c.orders)+' заказов. Список по именам пока неполный.');
+  else if(c.withoutBuyer)warns.push('Kaspi не передал имя покупателя у '+cnt(c.withoutBuyer)+' из '+cnt(c.orders)+' заказов.');
+  if(!s.names.length)warns.push('Имена конкурентов ещё не добавлены. Нажмите «Имена и правило» и вставьте список.');
+  if(c.withoutInitial)warns.push('У '+cnt(c.withoutInitial)+' заказов нет первой буквы фамилии, по имени они не сверяются.');
+  if(c.withoutItems)warns.push('Состав ещё не загружен у '+cnt(c.withoutItems)+' заказов, количество в них неизвестно.');
+  const chip=(k,l,n)=>'<button type="button" data-cname="'+esc(k)+'" class="'+(S.compName===k?'on':'')+'">'+esc(l)+' · '+cnt(n)+'</button>';
+  const box=$('#gqComp');
+  box.innerHTML=(warns.length?'<div class="gq-msg show warn">'+warns.map(esc).join('<br>')+'</div>':'')+
+  '<div class="gq-section"><div class="gq-dhead"><h3>Заказы конкурентов</h3><button class="gq-btn small" type="button" id="gqCompSet">Имена и правило</button><button class="gq-btn small" type="button" id="gqCompCsv">⬇ CSV</button></div>'+
+  '<div class="gq-kv" style="margin-bottom:12px">'+kv('Всего в списке',cnt(t.orders),'по имени '+cnt(t.byName)+', больше '+cnt(s.minQty)+' '+what+' — '+cnt(t.byQty))+kv('Сейчас в работе',cnt(t.active),'проверьте до сборки')+kv('Отменено',cnt(t.cancelled),'из них по нашей вине '+cnt(t.sellerFault))+kv('Сумма',cnt(t.sum)+' ₸','все заказы списка')+'</div>'+
+  '<div class="gq-names">'+chip('','Все',t.orders)+d.names.map(n=>chip(n.name,n.name,n.orders)).join('')+chip('*qty','Больше '+s.minQty+' '+what,t.byQty)+'</div>'+
+  '<div class="gq-filters" style="padding:0;border:0"><label>Состояние <select class="gq-select" id="gqCompOut"><option value="">Все</option>'+Object.entries(OUTCOMES).map(([k,v])=>'<option value="'+k+'"'+(S.compOutcome===k?' selected':'')+'>'+v[1]+' ('+cnt(t[k])+')</option>').join('')+'</select></label><span class="gq-note">Созданы '+esc(dmy(d.window.fromDay))+' — '+esc(dmy(d.window.toDay))+(d.updatedAt?' · данные Kaspi на '+almaty(d.updatedAt):'')+(d.refreshing?' · обновляется…':'')+'</span></div>'+
+  (rows.length?'<div class="gq-tablebox"><table class="gq-table gq-ctab"><thead><tr><th>Заказ</th><th>Покупатель</th><th>Почему в списке</th><th>Товары</th><th class="r">Сумма</th><th>Состояние</th></tr></thead><tbody>'+rows.slice(0,500).map(o=>'<tr><td><a href="'+esc(o.url)+'" target="_blank" rel="noopener" class="gq-mono">'+esc(o.code)+'</a><div class="gq-note">'+almaty(o.createdAt)+'</div></td><td><b>'+esc(o.buyer||'имя не загружено')+'</b></td><td>'+(o.competitor?'<span class="gq-chip bad">имя из списка</span>':'')+(o.many?'<span class="gq-chip normal">'+cnt(o.qty)+' шт.</span>':'')+'</td><td>'+(o.itemsLoaded?itemsHtml(o.items):'<span class="gq-note">состав загружается</span>')+'</td><td class="r">'+cnt(o.total)+' ₸</td><td><span class="gq-chip '+OUTCOMES[o.outcome][0]+'">'+OUTCOMES[o.outcome][1]+'</span>'+(o.sellerFault?'<div class="gq-note">по нашей вине</div>':'')+(o.outcome==='active'&&o.planTransfer?'<div class="gq-note">передать до '+almaty(o.planTransfer)+'</div>':'')+'</td></tr>').join('')+'</tbody></table></div>'+(rows.length>500?'<div class="gq-note">Показаны последние 500 из '+cnt(rows.length)+', остальные — в CSV.</div>':''):'<div class="gq-empty">За этот период таких заказов нет.</div>')+
+  '<p class="gq-note">Kaspi показывает только имя и первую букву фамилии, поэтому в список может попасть тёзка или обычный покупатель, который берёт несколько книг. Проверьте заказ, прежде чем что-то с ним делать.</p></div>';
+  box.querySelectorAll('[data-cname]').forEach(b=>b.onclick=()=>{S.compName=b.dataset.cname;renderComp()});
+  $('#gqCompOut').onchange=e=>{S.compOutcome=e.target.value;renderComp()};
+  $('#gqCompSet').onclick=openCompSettings;
+  $('#gqCompCsv').onclick=()=>csvDownload('zakazy-konkurentov-'+d.window.toDay+'.csv',[['Заказ','Создан','Покупатель','Имя из списка','Количество','Сумма','Состояние','По нашей вине','Товары','Ссылка']].concat(compRows().map(o=>[o.code,almaty(o.createdAt),o.buyer,o.competitor?'да':'',o.itemsLoaded?o.qty:'',o.total,OUTCOMES[o.outcome][1],o.sellerFault?'да':'',o.items.map(i=>i.name+' × '+i.qty).join(', '),o.url])));
+}
+
+function openCompSettings(){
+  const s=S.comp.settings;
+  const m=modal('<div class="gq-dhead"><h3>Имена и правило</h3><button class="gq-btn small" type="button" data-close>✕</button></div>'+
+  '<div class="gq-form"><label style="grid-column:1/-1">Конкуренты, по одному в строке: имя и первая буква фамилии<textarea class="gq-input" id="cNames" rows="8">'+esc(s.names.join('\n'))+'</textarea></label><label>Показывать заказы, где штук больше<input class="gq-input" id="cQty" type="number" min="1" max="100" value="'+esc(s.minQty)+'"></label><label>Что считать<select class="gq-select" id="cBooks"><option value="1"'+(s.booksOnly?' selected':'')+'>Только книги</option><option value="0"'+(s.booksOnly?'':' selected')+'>Все товары</option></select></label></div>'+
+  '<div style="margin-top:12px"><button class="gq-btn dark" type="button" id="cSave">Сохранить</button></div>',true);
+  $('#cSave',m).onclick=async()=>{
+    const names=$('#cNames',m).value.split('\n').map(x=>x.trim()).filter(Boolean);
+    const bad=names.filter(n=>n.split(/\s+/).length<2);
+    if(bad.length){alertInline(m,'Добавьте первую букву фамилии: '+bad.join(', '));return}
+    try{const r=await api('competitors-settings',{method:'POST',body:{names,minQty:$('#cQty',m).value,booksOnly:$('#cBooks',m).value==='1'}});toast('Сохранено'+(r.warning?' (⚠ '+r.warning+')':''),r.warning?'warn':'ok');m.remove();loadComp()}catch(e){alertInline(m,'Не сохранено: '+e.message)}
+  };
+}
+function alertInline(m,text){let e=m.querySelector('.gq-msg');if(!e){e=document.createElement('div');$('.gq-dialog',m).appendChild(e)}e.className='gq-msg show err';e.style.margin='12px 0 0';e.textContent=text}
 
 function manualOnly(){return '<div class="gq-cards">'+cardRating()+cardChats('chats')+cardChats('chatTime')+'</div><div id="gqDetail"></div>'}
 
