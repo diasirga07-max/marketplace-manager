@@ -65,9 +65,9 @@ test('service: OpenAI only when asked by name; default and automatic cover stay 
     getCards: list, loadCards: list, saveCards: async (v) => { data.cards = clone(v); },
     update: async (k, d, fn) => { const cur = k in data ? clone(data[k]) : d; const out = await fn(cur); data[k] = clone(out === undefined ? cur : out); return data[k]; },
   };
-  let agnes = 0; let paid = 0; let on = true;
+  let agnes = 0; let paid = 0; let on = true; let sentPrompt = '';
   const design = { ...require('../lib/cards/design'), planBackground: async () => ({ background: 'x' }), generateImage: async () => { agnes += 1; return image; } };
-  const openaiImage = { configured: () => on, config: () => ({ model: 'm', quality: 'medium' }), kztRate: async () => 500, generate: async () => { paid += 1; return { buffer: image, cost: { usd: 0.05, model: 'm', quality: 'medium' } }; } };
+  const openaiImage = { cardPrompt: openai.cardPrompt, configured: () => on, config: () => ({ model: 'm', quality: 'medium' }), kztRate: async () => 500, generate: async ({ prompt }) => { paid += 1; sentPrompt = prompt; return { buffer: image, cost: { usd: 0.05, model: 'm', quality: 'medium' } }; } };
   const svc = createService({ store, design, openaiImage, ai: {}, kaspi: {}, price: {}, wb: { isWbImage: () => true, image: async () => image }, images: { putJpeg: async (p) => `https://blob/${p}` } });
   const a = await svc.designPhoto({}, { id: 'c1', imageUrl: src, action: 'white' });
   assert.deepEqual([agnes, paid, a.design.cost], [1, 0, undefined]);
@@ -75,6 +75,18 @@ test('service: OpenAI only when asked by name; default and automatic cover stay 
   assert.deepEqual([agnes, paid], [1, 1]);
   assert.equal(b.design.cost.usd, 0.05);
   assert.equal(b.design.cost.kzt, 25);
+  await svc.designPhoto({}, { id: 'c1', imageUrl: src, action: 'template', engine: 'openai' });
+  assert.match(sentPrompt, /^Ты — профессиональный дизайнер продающих карточек/);
+  assert.match(sentPrompt, /Балаларға арналған ертегі/);
+  assert.match(sentPrompt, /Название: Книга/);
+  await svc.saveSettings({ openaiTemplate: 'Мой промт', origin: 'https://s' });
+  const kept = (await svc.saveSettings({ autoCover: true, origin: 'https://s' })).settings;
+  assert.equal(kept.openaiTemplate, 'Мой промт', 'another setting does not reset the prompt');
+  assert.doesNotMatch(kept.designTemplate, /Мой промт/, 'Agnes template is separate');
+  await svc.designPhoto({}, { id: 'c1', imageUrl: src, action: 'template', engine: 'openai' });
+  assert.match(sentPrompt, /^Мой промт/);
+  assert.equal((await svc.saveSettings({ openaiTemplate: '', origin: 'https://s' })).settings.openaiTemplate, kept.defaultOpenaiTemplate);
+  paid = 1;
   data.cards[0].designs = [];
   const cron = await svc.coversCron({});
   assert.equal(cron.done, 'c1', JSON.stringify(cron));

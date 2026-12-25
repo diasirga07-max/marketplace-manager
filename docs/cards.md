@@ -39,6 +39,7 @@
 
 - `OPENAI_API_KEY` (только Production) → в меню ✨ и в «Обработать выбранные» появляется второй вариант «ChatGPT API — платно». Код — `lib/cards/openai-image.js`, `POST /v1/images/edits`, 1024×1024.
 - Модель `gpt-image-2.6-flare` (`OPENAI_IMAGE_MODEL`), качество `medium` (`OPENAI_IMAGE_QUALITY`: low / medium / high).
+- «💵 Дизайн по шаблону» — отдельный промт с надписями kz/ru (`lib/cards/openai-template.js`, правится в «⚙ Настройки», `settings.openaiTemplate`); надписи рисует сама модель. На Agnes AI и автообложку не влияет.
 - Только по кнопке (`engine: 'openai'`). Автоматическая обложка всегда рисует через Agnes AI. Автоповтора и перехода на другой ИИ при ошибке нет.
 - Цена под фото — по токенам из ответа OpenAI (`RATES`), ₸ — по курсу Нацбанка РК (запасной — open.er-api.com). Хранится в `card.designs[].cost`, пишется в лог «ChatGPT API расход».
 

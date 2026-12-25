@@ -275,6 +275,7 @@ function kaspiRequest(code, cityId) {
       'Accept-Language': 'ru-RU,ru;q=0.9',
       Referer: `https://kaspi.kz/shop/p/-${code}/?c=${cityId}`,
       'X-KS-City': cityId,
+      Cookie: 'ks.tg=15', // без неё Kaspi сортирует только по цене, а не как видит покупатель
       'User-Agent': USER_AGENT,
     },
     payload: JSON.stringify({

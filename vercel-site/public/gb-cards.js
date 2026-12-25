@@ -1361,6 +1361,8 @@ async function settingsModal(){
     <div class="gc-f"><div class="gc-row"><label style="margin-right:auto;font-size:12px;font-weight:700;color:var(--muted)">Шаблон дизайна карточек (для «✨ Дизайн по шаблону»)</label><button class="gc-btn sm" id="gsTplReset">Сбросить к стандартному</button></div>
       <textarea class="gc-ta" id="gsTpl" style="min-height:260px;font-size:13px">${esc(st.designTemplate||'')}</textarea>
       <div class="hint">ИИ для картинок: ${st.imageAi?esc(st.imageAi):'не подключён — добавьте CLOUDFLARE_ACCOUNT_ID и CLOUDFLARE_API_TOKEN в Vercel'}.<br>ChatGPT API (платно, только по кнопке): ${st.openaiImage?`подключён — ${esc(st.openaiImage.model)}, качество ${esc(st.openaiImage.quality)}`:'не подключён — добавьте OPENAI_API_KEY в Vercel'}.</div></div>
+    <div class="gc-f"><div class="gc-row"><label style="margin-right:auto;font-size:12px;font-weight:700;color:var(--muted)">Промт для ChatGPT API (для «💵 Дизайн по шаблону», с надписями на казахском и русском)</label><button class="gc-btn sm" id="gsOaReset">Сбросить к стандартному</button></div>
+      <textarea class="gc-ta" id="gsOa" style="min-height:200px;font-size:13px">${esc(st.openaiTemplate||'')}</textarea></div>
     <label class="gc-row" style="justify-content:flex-start"><input type="checkbox" id="gsCover" ${st.autoCover===false?'':'checked'}> ИИ сам делает обложку для каждого черновика</label>
     <div id="gsMsg"></div>
     <div class="gc-row" style="justify-content:flex-end"><button class="gc-btn" data-close>Отмена</button><button class="gc-btn green" id="gsSave">Сохранить</button></div></div>`;
@@ -1370,7 +1372,8 @@ async function settingsModal(){
     try{const data=await resizeToJpeg(f);const r=await api('settings-image',{body:{data},label:'Загрузка листа'});S.settings=r.settings;$('#gsImg',m).src=r.settings.copyrightImage;msg('Картинка заменена — она будет последним фото во всех карточках','ok')}catch(err){msg(err.message,'err')}};
   const rs=$('#gsReset',m);if(rs)rs.onclick=async()=>{try{const r=await api('save-settings',{body:{resetImage:true}});S.settings=r.settings;$('#gsImg',m).src=r.settings.copyrightImage;msg('Возвращён лист по умолчанию','ok')}catch(err){msg(err.message,'err')}};
   $('#gsTplReset',m).onclick=()=>{if(confirm('Вернуть стандартный текст шаблона?')){$('#gsTpl',m).value=(S.settings&&S.settings.defaultTemplate)||''}};
-  $('#gsSave',m).onclick=async()=>{try{const r=await api('save-settings',{body:{autoCover:$('#gsCover',m).checked,copyrightText:$('#gsText',m).value,designTemplate:$('#gsTpl',m).value}});S.settings=r.settings;m.remove();notice('Настройки сохранены','ok')}catch(err){msg(err.message,'err')}};
+  $('#gsOaReset',m).onclick=()=>{if(confirm('Вернуть стандартный промт?')){$('#gsOa',m).value=(S.settings&&S.settings.defaultOpenaiTemplate)||''}};
+  $('#gsSave',m).onclick=async()=>{try{const r=await api('save-settings',{body:{autoCover:$('#gsCover',m).checked,copyrightText:$('#gsText',m).value,designTemplate:$('#gsTpl',m).value,...(st.openaiTemplate?{openaiTemplate:$('#gsOa',m).value}:{})}});S.settings=r.settings;m.remove();notice('Настройки сохранены','ok')}catch(err){msg(err.message,'err')}};
   m.addEventListener('click',e=>{if(e.target===m||e.target.closest('[data-close]'))m.remove()});
 }
 
