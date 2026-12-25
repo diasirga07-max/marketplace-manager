@@ -177,7 +177,10 @@ async function appendItems(list) {
     if (!fresh.length) return [];
     const start = Math.max(1, table.rows.length) + 1;
     const values = fresh.map((item) => buildRow(table.cols, table.header, item));
-    await sheets.putValues(TAB, `A${start}:${colLetter(table.header.length - 1)}${start + values.length - 1}`, values);
+    const last = start + values.length - 1;
+    // The sheet holds a fixed number of rows (1052 on 23 Dec); grow it before writing past the end.
+    await sheets.ensureRows(TAB, last, sheets.PATIENT);
+    await sheets.putValues(TAB, `A${start}:${colLetter(table.header.length - 1)}${last}`, values);
     return fresh.map((item) => item.sku);
   });
 }
