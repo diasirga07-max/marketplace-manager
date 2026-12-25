@@ -98,6 +98,9 @@ function buildRequest(code, cityId, page = 0) {
       Accept: 'application/json',
       Referer: `${BASE}/shop/p/-${code}/?c=${cityId}`,
       'X-KS-City': cityId,
+      // Группа посетителя: без этой cookie Kaspi отдаёт офферы просто по цене, с ней (любое значение) —
+      // в порядке, который видит покупатель (с учётом бонусов). Проверено 25.12.2026 на 154037693.
+      Cookie: 'ks.tg=15',
       'User-Agent': USER_AGENT,
       'Accept-Language': 'ru-RU,ru;q=0.9',
     },
