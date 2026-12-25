@@ -6,6 +6,9 @@ window.GB_ORDERS_FINANCE_LOADED=true;
 /*
  * GRANTS BOOK · Заказы: СУММА / ОПТ. ЦЕНА / ПРИБЫЛЬ / ЗАКАЗАНО + итоги над таблицей.
  *
+ * Прибыль чистая: сумма − опт − комиссия Kaspi − доставка − налог − расходники.
+ * Ставки берутся из настроек «Динамики продаж». «≈» — доставка посчитана по тарифу.
+ *
  * Все названия колонок собраны здесь. Сравнение идёт без учёта регистра, лишних пробелов и «ё».
  * Сначала ищется точное совпадение, затем — заголовок, который содержит один из вариантов.
  */
@@ -232,17 +235,55 @@ async function saveSupplier(sku,qty){
   finally{supplier.saving.delete(key);schedule(0)}
 }
 
+/* ---------- Расходы: комиссия, доставка, налог, расходники ---------- */
+const DEFAULT_FEES={commissionPct:12.5,taxPct:3,taxBase:'revenue',deliveryFallback:'tariff',deliveryPct:0};
+let loadedFees=null;
+async function loadFees(){
+  try{
+    const r=await fetch('/api/data?module=analytics&op=settings&_='+Date.now(),{cache:'no-store'});
+    const j=await r.json();if(!r.ok||!j.ok)throw new Error(j.error||('HTTP '+r.status));
+    loadedFees=j.settings;
+  }catch(e){console.warn('Finance: fee settings load failed',e)}
+  schedule(10);
+}
+function liveOrders(){try{return S.orders||null}catch{return null}}
+function fees(){return{...DEFAULT_FEES,...(loadedFees||{}),...((liveOrders()||{}).finance||{})}}
+// Запасной расчёт, когда сервер не прислал расходы строки (Excel, восстановленные заказы):
+// тариф Kaspi Доставки по Казахстану до 5 кг + НДС 16%.
+function tariffDelivery(total){return(total<=1000?49:total<=3000?149:total<=5000?199:total<10000?799:1299)*1.16}
+function addCosts(x,c,sale,orderTotal,f){
+  if(c&&Number.isFinite(Number(c.delivery))){
+    x.delivery+=Number(c.delivery);x.other+=(Number(c.extra)||0)+(Number(c.consumables)||0);
+    if(c.deliverySource!=='api')x.approx=true;
+    return;
+  }
+  x.approx=true;
+  x.delivery+=f.deliveryFallback==='percent'?sale*f.deliveryPct/100:orderTotal>0?tariffDelivery(orderTotal)*sale/orderTotal:0;
+}
+function finishProfit(x,f){
+  x.commission=x.sale*f.commissionPct/100;
+  const before=x.sale-x.wTotal-x.commission-x.delivery-x.other;
+  x.tax=(f.taxBase==='profit'?Math.max(0,before):x.sale)*f.taxPct/100;
+  x.costs=x.commission+x.delivery+x.tax+x.other;
+  return before-x.tax;
+}
+
 /* ---------- Модель: суммы по артикулу для текущей вкладки ---------- */
 function buildModel(){
   const g=currentGroup(),items=new Map();
-  const item=sku=>{const k=normSku(sku);let x=items.get(k);if(!x){x={sku:k,qty:0,sale:0,saleUnits:0,saleSources:new Set(),wUnit:null,wSource:''};items.set(k,x)}return x};
+  const item=sku=>{const k=normSku(sku);let x=items.get(k);if(!x){x={sku:k,qty:0,sale:0,saleUnits:0,saleSources:new Set(),wUnit:null,wSource:'',delivery:0,other:0,approx:false};items.set(k,x)}return x};
   const cat=sku=>catalog.bySku.get(normSku(sku))||null;
   const extra=excelActive()&&excelExtraFresh()?excelExtra:null;
+  const f=fees(),pending=[],orderTotals=new Map();
+  const track=(x,code,sale,costs)=>{orderTotals.set(code,(orderTotals.get(code)||0)+sale);pending.push([x,code,sale,costs])};
 
   if(excelActive()){
+    const live=new Map();
+    for(const r of (liveOrders()||{}).rows||[])if(r&&r.costs)live.set(normCode(r.orderCode)+'|'+normSku(r.sku),r);
     for(const r of excelRecords()){
-      const sku=normSku(r&&r.s);if(!sku||skuGroup(sku)!==g)continue;
-      const q=Math.max(1,Math.round(Number(r.q)||1)),code=normCode(r.c),x=item(sku);x.qty+=q;
+      const sku=normSku(r&&r.s);if(!sku)continue;
+      const inTab=skuGroup(sku)===g;
+      const q=Math.max(1,Math.round(Number(r.q)||1)),code=normCode(r.c),x=inTab?item(sku):{sale:0,saleUnits:0,qty:0,saleSources:new Set(),wUnit:null,delivery:0,other:0};x.qty+=q;
       const line=extra&&extra.lines[code+'|'+sku];
       let sale=null,src='';
       if(line){
@@ -254,27 +295,33 @@ function buildModel(){
         if(line.w!=null&&x.wUnit==null){x.wUnit=line.w;x.wSource='Excel'}
       }
       if(sale==null){const c=cat(sku);if(c&&c.price!=null){sale=c.price*q;src='Прайс KASPI'}}
-      if(sale!=null){x.sale+=sale;x.saleUnits+=q;x.saleSources.add(src)}
+      if(sale!=null){
+        x.sale+=sale;x.saleUnits+=q;x.saleSources.add(src);
+        const l=live.get(code+'|'+sku);
+        track(x,code,sale,l&&Number(l.quantity)===q?l.costs:null);
+      }
     }
   }else if(typeof S!=='undefined'&&S.orders&&Array.isArray(S.orders.rows)){
     for(const r of S.orders.rows){
       const sku=normSku(r&&r.sku);if(!sku)continue;
-      if((r.group||skuGroup(sku))!==g)continue;
       const q=Math.max(0,Number(r.quantity)||0);if(!q)continue;
+      const code=normCode(r.orderCode);
+      if((r.group||skuGroup(sku))!==g){orderTotals.set(code,(orderTotals.get(code)||0)+(Number(r.totalPrice)||0));continue}
       const x=item(sku);x.qty+=q;
       let sale=null,src='';
       if(Number(r.totalPrice)>0){sale=Number(r.totalPrice);src='Kaspi'}
       else{const c=cat(sku);if(c&&c.price!=null){sale=c.price*q;src='Прайс KASPI'}}
-      if(sale!=null){x.sale+=sale;x.saleUnits+=q;x.saleSources.add(src)}
+      if(sale!=null){x.sale+=sale;x.saleUnits+=q;x.saleSources.add(src);track(x,code,sale,r.costs)}
       if(x.wUnit==null&&r.wholesale!=null&&Number(r.wholesale)>0){x.wUnit=Number(r.wholesale);x.wSource='Прайс KASPI'}
     }
   }
+  for(const [x,code,sale,costs] of pending)addCosts(x,costs,sale,orderTotals.get(code),f);
   for(const x of items.values()){
     if(x.wUnit==null){const c=cat(x.sku);if(c&&c.wholesale!=null){x.wUnit=c.wholesale;x.wSource='Прайс KASPI'}}
     x.saleComplete=x.saleUnits>=x.qty&&x.qty>0;
     x.saleTotal=x.saleUnits?x.sale:null;
     x.wTotal=x.wUnit!=null?x.wUnit*x.qty:null;
-    x.profit=x.wUnit!=null&&x.saleComplete?x.sale-x.wTotal:null;
+    x.profit=x.wUnit!=null&&x.saleComplete?finishProfit(x,f):null;
   }
   return items;
 }
@@ -287,6 +334,7 @@ function ensureStyle(){
 #orderHead .gb-fin-head{white-space:nowrap}
 #ot .gb-fin-cell{white-space:nowrap;vertical-align:middle}
 #ot .gb-fin-sub{display:block;margin-top:3px;font-size:11px;font-weight:700;color:#667085}
+#ot .gb-fin-costs{margin-top:3px;font-size:11px;font-weight:700;color:#667085}#ot .gb-fin-costs summary{cursor:pointer}#ot .gb-fin-costs span{display:block;margin-top:2px}
 #ot .gb-fin-pos{color:#027a48}#ot .gb-fin-neg{color:#b42318}
 #ot .gb-fin-dash{color:#98a2b3;font-weight:800}
 #ot .gb-fin-badge{display:inline-block;padding:5px 9px;border-radius:999px;font-size:11px;font-weight:850;line-height:1.2;white-space:nowrap}
@@ -322,6 +370,12 @@ function skuFromCell(td){
   return normSku(String(c.textContent||'').replace(/WB:\s*.*$/i,'').replace(/\s*WB\s*[↗↑]?\s*$/i,''));
 }
 function sourceNote(x){return [...x.saleSources].filter(Boolean).join(' + ')}
+function costsHtml(x){
+  const f=fees(),pct=n=>String(n).replace('.',','),row=(t,n)=>'<span>'+t+': −'+money(n)+'</span>';
+  return '<details class="gb-fin-costs"><summary>'+(x.sale>0?'маржа '+Math.round(x.profit/x.sale*100)+'% · ':'')+'расходы '+money(x.costs)+'</summary>'
+    +row('Комиссия '+pct(f.commissionPct)+'%',x.commission)+row('Доставка'+(x.approx?' ≈':''),x.delivery)+row('Налог '+pct(f.taxPct)+'%',x.tax)
+    +(x.other>0?row('Расходники и прочее',x.other):'')+'</details>';
+}
 function cellsHtml(x){
   if(!x)return['<span class="gb-fin-dash">—</span>','<span class="gb-fin-dash">—</span>','<span class="gb-fin-dash">—</span>',''];
   const sale=x.saleTotal==null?'<span class="gb-fin-dash">—</span><span class="gb-fin-sub">нет цены</span>'
@@ -329,7 +383,7 @@ function cellsHtml(x){
   const w=x.wUnit==null?'<span class="gb-fin-dash">—</span>'
     :'<b>'+money(x.wUnit)+'</b><span class="gb-fin-sub">× '+x.qty+' = '+money(x.wTotal)+'</span>';
   const p=x.profit==null?'<span class="gb-fin-dash">—</span>'
-    :'<b class="'+(x.profit>=0?'gb-fin-pos':'gb-fin-neg')+'">'+(x.profit>0?'+':'')+money(x.profit)+'</b>';
+    :'<b class="'+(x.profit>=0?'gb-fin-pos':'gb-fin-neg')+'">'+(x.approx?'≈ ':'')+(x.profit>0?'+':'')+money(x.profit)+'</b>'+costsHtml(x);
   return[sale,w,p,null];
 }
 // Заказано всё нужное количество — такую строку красим в зелёный целиком.
@@ -465,7 +519,7 @@ function ensure(){
   const totalsHtml=
     '<div class="gb-fin-card"><small>Сумма продаж</small><b>'+money(sale)+'</b><span class="gb-fin-note">'+scope+(saleMissing?' · без цены: '+saleMissing:'')+'</span></div>'+
     '<div class="gb-fin-card"><small>Опт всего</small><b>'+money(wsum)+'</b><span class="gb-fin-note">'+(missingW?'без опта: '+missingW+' поз.':'по всем позициям')+'</span></div>'+
-    '<div class="gb-fin-card"><small>Прибыль</small><b class="'+(profit>=0?'gb-fin-pos':'gb-fin-neg')+'">'+(profitRows?(profit>0?'+':'')+money(profit):'—')+'</b><span class="gb-fin-note">'+(profitRows<visible.length?'посчитано для '+profitRows+' из '+visible.length+' поз.':'по всем позициям')+'</span></div>'+
+    '<div class="gb-fin-card"><small>Чистая прибыль</small><b class="'+(profit>=0?'gb-fin-pos':'gb-fin-neg')+'">'+(profitRows?(profit>0?'+':'')+money(profit):'—')+'</b><span class="gb-fin-note">'+(profitRows<visible.length?'посчитано для '+profitRows+' из '+visible.length+' поз.':'после комиссии, доставки и налога')+'</span></div>'+
     '<div class="gb-fin-card"><small>Не заказано</small><b>'+positions(notOrdered)+'</b><span class="gb-fin-note">'+(supplier.ready?'из '+visible.length:'загрузка…')+'</span></div>';
   if(totals.dataset.gbFinHtml!==totalsHtml){totals.dataset.gbFinHtml=totalsHtml;totals.innerHTML=totalsHtml}
   const w=warnings();const wHtml=w.join('<br>');
@@ -515,7 +569,7 @@ function boot(){
     mo.observe(head,{childList:true,subtree:true});
     mo.observe(body,{childList:true,subtree:true});
   }
-  loadCatalog();loadSupplier();schedule(0);
+  loadCatalog();loadSupplier();loadFees();schedule(0);
   setInterval(()=>{if(document.visibilityState==='visible'&&(supplier.error||Date.now()-supplier.loadedAt>=SUPPLIER_REFRESH_MS))loadSupplier()},120000);
 }
 if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',boot,{once:true});else boot();

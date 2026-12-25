@@ -14,6 +14,7 @@ const {
 } = require('./sales-core');
 const consumablesCalc = require('./consumables/calc');
 const consumablesStore = require('./consumables/store');
+const ordersProfit = require('./orders-profit');
 
 const KASPI_BASE = String(
   process.env.KASPI_API_BASE_URL || 'https://kaspi.kz/shop/api/v2',
@@ -498,6 +499,14 @@ async function freshOrders(kaspiToken) {
     catalog = { bySku: new Map() };
   }
 
+  const [settings, consumables] = await Promise.all([
+    require('./analytics/store').getSettings().catch((error) => {
+      console.warn('Analytics settings unavailable for active orders', { error: error.message });
+      return {};
+    }),
+    consumablesState(),
+  ]);
+
   const orderRows = await mapLimit([...unique.values()], 8, async (order) => {
     const attributes = order.attributes || {};
     let payload = { data: [] };
@@ -508,7 +517,18 @@ async function freshOrders(kaspiToken) {
     }
     const entries = Array.isArray(payload.data) ? payload.data : [];
     const items = await mapLimit(entries, 4, (entry) => enrichEntry(entry, kaspiToken, catalog));
-    return items.map((item) => ({
+    const total = Math.max(0, Number(attributes.totalPrice) || 0) ||
+      items.reduce((sum, item) => sum + item.totalPrice, 0);
+    const costs = ordersProfit.rowCosts({
+      total,
+      items,
+      delivery: orderDeliveryCost(attributes, total, items),
+      extra: orderAdditionalExpenses(attributes),
+      settings,
+      consumables,
+    });
+    return items.map((item, index) => ({
+      costs: costs[index],
       orderCode: String(attributes.code || ''),
       sku: item.sku,
       name: item.name,
@@ -548,7 +568,7 @@ async function freshOrders(kaspiToken) {
     else counts.almaty += row.quantity;
   }
 
-  return { ok: true, generatedAt: new Date().toISOString(), counts, rows, orders: rows };
+  return { ok: true, generatedAt: new Date().toISOString(), counts, rows, orders: rows, finance: ordersProfit.publicSettings(settings) };
 }
 
 async function getOrders(kaspiToken, force = false) {
