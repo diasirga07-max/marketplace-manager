@@ -111,6 +111,8 @@ test('Code.gs: тот же запрос к Kaspi, по одному с пауз�
   assert.equal(req.muteHttpExceptions, true);
   assert.equal(req.headers['X-KS-City'], '750000000');
   assert.equal(req.headers.Referer, 'https://kaspi.kz/shop/p/-111/?c=750000000');
+  assert.equal(req.headers.Cookie, 'ks.tg=15'); // порядок продавцов как у покупателя
+  assert.equal(offers.buildRequest('111', '750000000', 0).headers.Cookie, req.headers.Cookie);
   assert.deepEqual(JSON.parse(req.payload), JSON.parse(offers.buildRequest('111', '750000000', 0).body));
   assert.equal(relay.post({ secret: SECRET, codes: Array.from({ length: 51 }, (_, i) => String(1000 + i)) }).error, 'too many codes (max 50)');
   assert.equal(relay.post({ secret: SECRET, codes: [] }).error, 'no codes');
