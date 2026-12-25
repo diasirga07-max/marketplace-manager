@@ -11,6 +11,7 @@ const DEFAULT_TEMPLATE = require('./design-template');
 const LEGACY_TEMPLATE = /^\s*Ты\s*—\s*профессиональный дизайнер карточек товаров/;
 const isbnDefault = require('./isbn');
 const openaiImageDefault = require('./openai-image');
+const OPENAI_TEMPLATE = require('./openai-template');
 
 const STATUSES = ['draft', 'review', 'published', 'error'];
 const { updateList, updateValue } = require('./update');
@@ -247,6 +248,7 @@ function createService({ store, wb, kaspi, ai, images, price, design, openaiImag
       previousTexts: Array.isArray(v && v.previousTexts) ? v.previousTexts : [],
       designTemplate: (v && v.designTemplate && !LEGACY_TEMPLATE.test(v.designTemplate)) ? String(v.designTemplate) : DEFAULT_TEMPLATE,
       autoCover: !(v && v.autoCover === false), // AI cover for every draft without a click
+      openaiTemplate: String((v && v.openaiTemplate) || '') || OPENAI_TEMPLATE, // paid «Дизайн по шаблону»
       chatgptTemplate: String((v && v.chatgptTemplate) || ''), // '' → the text of designTemplate
     };
   }
@@ -256,6 +258,7 @@ function createService({ store, wb, kaspi, ai, images, price, design, openaiImag
       copyrightText: settings.copyrightText, copyrightImage: cr.sheetUrl(settings, origin), customImage: Boolean(settings.copyrightImage), defaultText: cr.DEFAULT_TEXT,
       designTemplate: settings.designTemplate, defaultTemplate: DEFAULT_TEMPLATE, chatgptTemplate: settings.chatgptTemplate, autoCover: settings.autoCover,
       imageAi: design ? (design.imageAiName ? design.imageAiName() : (design.cfConfigured() ? 'Cloudflare Workers AI' : '')) : '',
+      openaiTemplate: settings.openaiTemplate, defaultOpenaiTemplate: OPENAI_TEMPLATE,
       openaiImage: openaiImage.configured() ? { model: openaiImage.config().model, quality: openaiImage.config().quality } : null,
     };
   }
@@ -264,7 +267,7 @@ function createService({ store, wb, kaspi, ai, images, price, design, openaiImag
     return { settings: settingsView(await getSettings(), origin) };
   }
 
-  async function saveSettings({ autoCover, copyrightText, resetImage, designTemplate, resetTemplate, origin }) {
+  async function saveSettings({ autoCover, copyrightText, resetImage, designTemplate, resetTemplate, openaiTemplate, origin }) {
     const next = await updateSettings((cur) => {
       const text = String(copyrightText == null ? cur.copyrightText : copyrightText).replace(/\r/g, '').trim() || cr.DEFAULT_TEXT;
       return {
@@ -272,6 +275,7 @@ function createService({ store, wb, kaspi, ai, images, price, design, openaiImag
         copyrightImage: resetImage ? '' : cur.copyrightImage,
         previousTexts: text !== cur.copyrightText ? [cur.copyrightText, ...cur.previousTexts].filter((t, i, a) => t && a.indexOf(t) === i).slice(0, 10) : cur.previousTexts,
         designTemplate: resetTemplate ? DEFAULT_TEMPLATE : (String(designTemplate == null ? cur.designTemplate : designTemplate).replace(/\r/g, '').trim() || DEFAULT_TEMPLATE),
+        openaiTemplate: String(openaiTemplate == null ? cur.openaiTemplate : openaiTemplate).replace(/\r/g, '').trim().slice(0, 20000) || OPENAI_TEMPLATE,
         chatgptTemplate: cur.chatgptTemplate,
         autoCover: autoCover == null ? cur.autoCover : Boolean(autoCover),
       };
@@ -794,7 +798,9 @@ function createService({ store, wb, kaspi, ai, images, price, design, openaiImag
     const src = await timed('Дизайн: исходное фото', () => sourceImage(imageUrl, st), { budget: 15000 });
     let plan = null;
     let imagePrompt;
-    if (kind === 'template') {
+    if (kind === 'template' && paid) {
+      imagePrompt = openaiImage.cardPrompt(st.openaiTemplate, card); // captions are drawn by the model
+    } else if (kind === 'template') {
       // Book photo without captions: the AI only writes the background idea for this book.
       const bgPlan = await timed('Дизайн: фон под книгу (Agnes AI)', () => design.planBackground(ai, req, { template: st.designTemplate, card }), { budget: 28000 });
       imagePrompt = design.bookPrompt(bgPlan);
