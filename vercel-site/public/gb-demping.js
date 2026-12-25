@@ -382,6 +382,7 @@ function rowHtml(i){
   det.push(`<span class="gdm-pill ${STATUS_CLS[st.code]||'muted'}">${esc(st.text)}</span>`);
   if(i.error&&i.error!==st.text)det.push(`<span class="gdm-err">${esc(i.error)}</span>`);
   else if(i.reason)det.push(`<span title="${esc(i.reason)}">${esc(i.reason.length>110?i.reason.slice(0,108)+'…':i.reason)}</span>`);
+  if(i.outrankedBy)det.push(`<span class="gdm-pill warn" title="Kaspi ставит этого продавца выше, хотя он дороже. Размер бонуса Kaspi не сообщает — проверьте в приложении Kaspi.kz">Вероятно, бонус у конкурента: ${esc(i.outrankedBy.name)} ${money(i.outrankedBy.price)}</span>`);
   if(errs.enabled)det.push(`<span class="gdm-err">${esc(errs.enabled)}</span>`);
   if(saving)det.push(saving);
   return `<div class="gdm-tr ${enabled?'':'off'} ${state.selected.has(i.sku)?'sel':''}" data-sku="${esc(i.sku)}">
