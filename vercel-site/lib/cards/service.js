@@ -10,6 +10,7 @@ const DEFAULT_TEMPLATE = require('./design-template');
 // The earlier template with kz/ru captions — replaced by the book photo prompt (2026-12-11).
 const LEGACY_TEMPLATE = /^\s*Ты\s*—\s*профессиональный дизайнер карточек товаров/;
 const isbnDefault = require('./isbn');
+const openaiImageDefault = require('./openai-image');
 
 const STATUSES = ['draft', 'review', 'published', 'error'];
 const { updateList, updateValue } = require('./update');
@@ -25,7 +26,7 @@ function bad(message) {
   return err;
 }
 
-function createService({ store, wb, kaspi, ai, images, price, design, isbn: isbnLib = isbnDefault, now = () => Date.now() }) {
+function createService({ store, wb, kaspi, ai, images, price, design, openaiImage = openaiImageDefault, isbn: isbnLib = isbnDefault, now = () => Date.now() }) {
   // ---------- storage ----------
   async function all(fresh = false) {
     const list = await store.getValue('cards', [], { fresh });
@@ -255,6 +256,7 @@ function createService({ store, wb, kaspi, ai, images, price, design, isbn: isbn
       copyrightText: settings.copyrightText, copyrightImage: cr.sheetUrl(settings, origin), customImage: Boolean(settings.copyrightImage), defaultText: cr.DEFAULT_TEXT,
       designTemplate: settings.designTemplate, defaultTemplate: DEFAULT_TEMPLATE, chatgptTemplate: settings.chatgptTemplate, autoCover: settings.autoCover,
       imageAi: design ? (design.imageAiName ? design.imageAiName() : (design.cfConfigured() ? 'Cloudflare Workers AI' : '')) : '',
+      openaiImage: openaiImage.configured() ? { model: openaiImage.config().model, quality: openaiImage.config().quality } : null,
     };
   }
 
@@ -779,8 +781,11 @@ function createService({ store, wb, kaspi, ai, images, price, design, isbn: isbn
 
   // One photo per request (the browser queues several). Nothing on the card changes until
   // the user presses «Принять» — the result is stored separately in card.designs.
-  async function designPhoto(req, { id, imageUrl, index = 1, total = 1, action = 'template', prompt = '', style = null }) {
-    const started = Date.now(); // the function has 60 s: the picture gets what is left
+  async function designPhoto(req, { id, imageUrl, index = 1, total = 1, action = 'template', prompt = '', style = null, engine = '' }) {
+    const started = Date.now(); // the picture gets what is left of the time
+    // Paid ChatGPT API: only when the browser asks for it by name. coversCron never passes an engine.
+    const paid = engine === 'openai';
+    if (paid && !openaiImage.configured()) throw Object.assign(bad('ChatGPT API не подключён: добавьте OPENAI_API_KEY в Vercel'), { code: 'not_configured' });
     const card = await find(id);
     const st = await getSettings();
     const folder = card.sourceId || card.id;
@@ -796,9 +801,18 @@ function createService({ store, wb, kaspi, ai, images, price, design, isbn: isbn
     } else {
       imagePrompt = kind === 'white' ? design.whitePrompt() : design.customPrompt(prompt);
     }
-    const left = 54000 - (Date.now() - started);
+    const left = (paid ? 108000 : 54000) - (Date.now() - started); // maxDuration of api/cards.js is 120 s
     if (left < 12000) throw bad('Подготовка заняла слишком долго (медленно ответила Google Таблица) — нажмите «Повторить»');
-    const generated = await timed('Дизайн: картинка (ИИ)', () => design.generateImage({ prompt: imagePrompt, image: src, timeout: left - 4000 }), { budget: left });
+    let generated;
+    let cost = null;
+    if (paid) {
+      const out = await timed('Дизайн: картинка (ChatGPT API)', () => openaiImage.generate({ prompt: imagePrompt, image: src, timeout: left - 4000 }), { budget: left });
+      generated = out.buffer;
+      const rate = out.cost.usd == null ? 0 : await openaiImage.kztRate().catch(() => 0);
+      cost = { ...out.cost, kzt: rate ? Math.round(out.cost.usd * rate * 10) / 10 : null };
+    } else {
+      generated = await timed('Дизайн: картинка (ИИ)', () => design.generateImage({ prompt: imagePrompt, image: src, timeout: left - 4000 }), { budget: left });
+    }
     const rid = crypto.randomUUID();
     const bgJpeg = await design.toSquareJpeg(generated);
     const bgUrl = await images.putJpeg(`cards/${folder}/design-${rid}-bg.jpg`, bgJpeg);
@@ -810,6 +824,7 @@ function createService({ store, wb, kaspi, ai, images, price, design, isbn: isbn
     const record = {
       id: rid, action: kind, sourceUrl: String(imageUrl), bgUrl, finalUrl, prompt: kind === 'custom' ? String(prompt).slice(0, 1000) : '',
       texts: plan ? plan.texts : null, style: plan ? plan.style : null, rev: 1, createdAt: now(),
+      ...(paid ? { engine: 'openai', cost } : {}),
     };
     await saveDesign(id, record, { setStyle: Boolean(plan) });
     return { design: record };
