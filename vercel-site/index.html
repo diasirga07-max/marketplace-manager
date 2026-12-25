@@ -340,7 +340,7 @@
     const marker='  gbLoadKaspiAmounts();';
     if(!h.includes(marker))throw new Error('addon injection point not found');
     h=h.replace(marker,salesUiAddon+exportAddon+excelSyncAddon+priceEditorAddon+dynamicsAddon+warehouseAddon+acceptanceAddon+preorderAddon+qualityAddon+consumablesAddon+calendarAddon+copyButtonsAddon+wbLinkColumnAddon+ordersFinanceAddon+flipAddon+reviewsAddon+dempingAddon+ntinAddon+cardsAddon+kaspiLoginAddon+priemkaAddon+sostavAddon+marker);
-    h=h.replaceAll('v13.4.17','v13.4.39');
+    h=h.replaceAll('v13.4.17','v13.4.40');
     document.open();document.write(h);document.close();
   }catch(e){document.body.innerHTML='<pre style="padding:20px">Ошибка загрузки GRANTS BOOK: '+String(e)+'</pre>'}
 })();
