@@ -35,6 +35,13 @@
 - `AGNES_API_KEY` задан → «Дизайн по шаблону / Белый фон / Свой запрос» рисует Agnes AI (`agnes-image-2.5-flash`, меняется `AGNES_IMAGE_MODEL`), `POST https://apihub.agnes-ai.com/v1/images/generations`, фото товара — `extra_body.image` (data URI).
 - Ошибка Agnes быстрее 15 с (квота, 429, фильтр) → рисует Cloudflare Workers AI (если подключён).
 
+## ChatGPT API для картинок (платно)
+
+- `OPENAI_API_KEY` (только Production) → в меню ✨ и в «Обработать выбранные» появляется второй вариант «ChatGPT API — платно». Код — `lib/cards/openai-image.js`, `POST /v1/images/edits`, 1024×1024.
+- Модель `gpt-image-2.6-flare` (`OPENAI_IMAGE_MODEL`), качество `medium` (`OPENAI_IMAGE_QUALITY`: low / medium / high).
+- Только по кнопке (`engine: 'openai'`). Автоматическая обложка всегда рисует через Agnes AI. Автоповтора и перехода на другой ИИ при ошибке нет.
+- Цена под фото — по токенам из ответа OpenAI (`RATES`), ₸ — по курсу Нацбанка РК (запасной — open.er-api.com). Хранится в `card.designs[].cost`, пишется в лог «ChatGPT API расход».
+
 ## Автоматическая обложка
 
 - Cron `op=cover-cron` каждые 2 минуты берёт один черновик «WB → Kaspi» (новые первыми), делает «Дизайн по шаблону» из первого фото WB и ставит результат первым; исходное фото становится вторым. Состояние — `card.auto.cover`.

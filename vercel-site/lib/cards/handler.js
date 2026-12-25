@@ -188,6 +188,7 @@ async function handler(req, res) {
         ai: ai.aiStatus(),
         aiReserve: require('./dahl').configured() ? 'DAHL_API_KEY задан' : 'нет DAHL_API_KEY',
         imageAi: design.cfConfigured() ? 'Cloudflare Workers AI подключён' : 'нет CLOUDFLARE_ACCOUNT_ID / CLOUDFLARE_API_TOKEN',
+        openaiImage: require('./openai-image').configured() ? 'OPENAI_API_KEY задан' : 'нет OPENAI_API_KEY',
         cron: process.env.CRON_SECRET ? 'CRON_SECRET задан' : 'нет CRON_SECRET',
         flip: flipClient.configured() ? 'FLIP_API_KEY задан' : 'нет FLIP_API_KEY',
         wbSeller: wbContent.configured() ? 'WB_CONTENT_TOKEN задан' : 'нет WB_CONTENT_TOKEN',
