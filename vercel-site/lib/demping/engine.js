@@ -58,15 +58,15 @@ function market(offers, options = {}) {
     if (!mine && isMine(offer, options)) mine = offer;
     else if (!isMine(offer, options)) competitors.push(offer);
   }
+  // Kaspi returns offers in the order the buyer sees them. It is not a pure price order: a seller
+  // bonus can put a more expensive offer first, and the bonus size is not in the answer.
+  const mineIndex = mine ? list.indexOf(mine) : -1;
+  const above = list.slice(0, Math.max(0, mineIndex)).filter((offer) => !isMine(offer, options));
+  const outrankedBy = above.find((offer) => offer.price > mine.price) || null;
   competitors.sort((a, b) => a.price - b.price);
   const leader = competitors[0] || null;
-  // Place among all offers by price; equal prices share a place (dense ranking).
-  let place = null;
-  if (mine) {
-    const cheaper = new Set(list.filter((offer) => offer.price < mine.price).map((offer) => offer.price));
-    place = cheaper.size + 1;
-  }
-  const first = list.length ? list.reduce((best, offer) => (offer.price < best.price ? offer : best)) : null;
+  const place = mine ? above.length + 1 : null;
+  const first = list[0] || null;
   return {
     mine,
     myKaspiPrice: mine ? mine.price : null,
@@ -77,7 +77,8 @@ function market(offers, options = {}) {
     first,
     firstPrice: first ? first.price : null,
     firstName: first ? cleanText(first.merchantName) : '',
-    firstIsMine: Boolean(mine && (!leader || mine.price <= leader.price)),
+    firstIsMine: place === 1,
+    outrankedBy: outrankedBy ? { name: cleanText(outrankedBy.merchantName), price: outrankedBy.price } : null,
     place,
     total: list.length,
   };

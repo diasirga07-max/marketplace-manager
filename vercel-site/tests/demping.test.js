@@ -65,7 +65,7 @@ test('нет конкурентов: Поднятие ВКЛ → макс. це�
 });
 
 test('свой оффер исключается из конкурентов: по merchantId и запасной вариант по имени', () => {
-  const list = [rival(1, 2700), mine(2600), rival(2, 2800)];
+  const list = [mine(2600), rival(1, 2700), rival(2, 2800)];
   const byId = engine.market(list, { merchantId: ME });
   assert.equal(byId.myKaspiPrice, 2600);
   assert.equal(byId.leaderPrice, 2700);
@@ -85,16 +85,32 @@ test('свой оффер исключается из конкурентов: п
   assert.equal(engine.statusOf({ market: absent, decision: null }).code, 'noOffer');
 });
 
-test('одинаковые цены — одно место; позиция «N из M»', () => {
+test('позиция «N из M» — порядок продавцов в ответе Kaspi', () => {
   const tie = engine.market([mine(2650), rival(1, 2650), rival(2, 2700)], { merchantId: ME });
   assert.equal(tie.place, 1);
   assert.equal(tie.total, 3);
   const second = engine.market([rival(1, 2600), rival(2, 2600), mine(2650), rival(3, 2700)], { merchantId: ME });
-  assert.equal(second.place, 2);
+  assert.equal(second.place, 3);
   assert.equal(second.total, 4);
   assert.equal(second.leaderPrice, 2600);
   // цены приходят дробными строками/числами — целые ₸
   assert.equal(engine.market([{ merchantId: ME, merchantName: 'x', price: '2650.0' }], { merchantId: ME }).myKaspiPrice, 2650);
+});
+
+test('более дорогой продавец выше нас (бонус): место 2, лидер по цене прежний, цена не меняется', () => {
+  // живой ответ Kaspi по 154037693 от 25.12.2026
+  const list = [rival(1, 3080, 'Mektep books'), mine(2998), rival(2, 2999, 'CHOICE STORE'), rival(3, 4160, 'EVRIKA')];
+  const m = engine.market(list, { merchantId: ME });
+  assert.equal(m.place, 2);
+  assert.equal(m.firstIsMine, false);
+  assert.deepEqual([m.firstName, m.firstPrice], ['Mektep books', 3080]);
+  assert.deepEqual(m.outrankedBy, { name: 'Mektep books', price: 3080 });
+  assert.equal(m.leaderPrice, 2999);
+  const decision = engine.decide({ myPrice: 2998, leaderPrice: m.leaderPrice, min: 2170, max: 3050, step: 1 });
+  assert.equal(decision.price, 2998);
+  assert.equal(engine.statusOf({ market: m, decision }).code, 'notFirst');
+  // выше стоит более дешёвый — это обычная цена, не бонус
+  assert.equal(engine.market([rival(1, 2900), mine(2998)], { merchantId: ME }).outrankedBy, null);
 });
 
 test('проверка ввода: мин > 0, мин ≤ макс, 50–150% базовой, без мин. цены не включить', () => {
@@ -326,7 +342,7 @@ test('проверка: снижение под лидера, история, к
   try {
     await service.addProducts(['WBFIC0015', 'WBKIDS905']);
     await service.updateProducts([{ sku: 'WBFIC0015', enabled: true }, { sku: 'WBKIDS905', enabled: true }]);
-    env.market.set('166628759', [mine(2650), rival(1, 2600, 'Book Store'), rival(2, 2700)]);
+    env.market.set('166628759', [rival(1, 2600, 'Book Store'), mine(2650), rival(2, 2700)]);
     env.market.set('222222222', new offers.KaspiOffersError('Kaspi ограничил запросы (HTTP 429)', { status: 429, kind: 'blocked' }));
     const r = await service.checkProducts(['WBFIC0015', 'WBKIDS905']);
     assert.equal(r.checked, 2);
@@ -435,7 +451,7 @@ test('state: счётчики и позиции для интерфейса', as
     await service.addProducts(['WBFIC0015', 'WBKIDS905']);
     await service.updateProducts([{ sku: 'WBFIC0015', enabled: true, max: 3000 }, { sku: 'WBKIDS905', enabled: true }]);
     env.market.set('166628759', [mine(2650), rival(1, 2700)]);
-    env.market.set('222222222', [mine(2910), rival(1, 1000)]);
+    env.market.set('222222222', [rival(1, 1000), mine(2910)]);
     await service.checkProducts(['WBFIC0015', 'WBKIDS905']);
     const s = await service.state({ force: true });
     const by = Object.fromEntries(s.items.map((i) => [i.sku, i]));
