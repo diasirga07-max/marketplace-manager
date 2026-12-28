@@ -1237,6 +1237,27 @@ test('author: nothing on WB or from AI → «Автор не найден», a l
   assert.equal(r.card.attributes[K], 'Постников В.Ю.');
 });
 
+test('large print is «Да» even if WB says «Нет»; «не найденно» counts as no author', async () => {
+  const large = { code: 'Kids books*Large font', title: 'Крупный шрифт', type: 'enum', mandatory: true, multiValued: false, dictionary: true, values: [{ code: 'n', name: 'Нет' }, { code: 'y', name: 'Да' }] };
+  const author = { code: 'Kids books*Author', title: 'Автор', type: 'string', mandatory: true, multiValued: false, dictionary: false, values: [] };
+  for (const v of ['не найденно', 'Не найдено', 'автор не найден', 'Автор не найденн', ['не найдено']]) assert.ok(mapping.isNoAuthor(v), String(v));
+  for (const v of ['Ненайденов А.', 'Найденов И.', '', null]) assert.ok(!mapping.isNoAuthor(v), String(v));
+  const { service, deps } = fakes();
+  const parse = deps.wb.parse;
+  deps.wb.parse = async (...a) => { const d = await parse(...a); return { ...d, options: [...(d.options || []), { name: 'Крупный шрифт', value: 'Нет' }] }; };
+  deps.kaspi.attributesInfo = async () => ({ attributes: [...ATTRS, large, author], partial: false, stats: {} });
+  deps.ai.fillAttributes = async () => ({ values: {}, by: 'ai' });
+  const { card } = await service.createFromWb({}, { url: '1' });
+  assert.ok(card.wb.options.some((o) => o.name === 'Крупный шрифт' && o.value === 'Нет'));
+  await service.autoCategory({}, { id: card.id });
+  const r = await service.autoAttributes({}, { id: card.id });
+  assert.equal(r.card.attributes[large.code], 'y');
+  assert.equal(r.card.attrSource[large.code], 'default');
+  const saved = await service.save({ id: card.id, patch: { attributes: { ...r.card.attributes, [author.code]: 'не найденно', 'Kids books*Series': 'не найдено' } } });
+  assert.equal(saved.card.attributes[author.code], 'Автор не найден');
+  assert.equal(saved.card.attributes['Kids books*Series'], 'не найдено', 'only the author field is corrected');
+});
+
 test('Dahl reserve: only after Gemini fails, only for cards, key stays in the header', async () => {
   const realFetch = global.fetch;
   const saved = Object.fromEntries(['GEMINI_API_KEY', 'DAHL_API_KEY', 'AGNES_API_KEY', 'DAHL_MODEL'].map((k) => [k, process.env[k]]));

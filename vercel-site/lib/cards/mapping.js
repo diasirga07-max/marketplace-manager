@@ -198,7 +198,7 @@ function isBookCategory(category, attrs) {
   return /book|книг|литератур/i.test(String(category || '')) || (attrs || []).some((a) => /^(kids )?books\*/i.test(a.code));
 }
 
-// «Крупный шрифт» is always «Да» when WB says nothing about it (user rule, 2026-12-23).
+// «Крупный шрифт» is always «Да», whatever WB or the AI say (user rule, 2026-12-28).
 // Returns the value in the attribute's own format, or null for any other attribute.
 function largePrintYes(attr) {
   if (!/large[ _-]?(print|font)|big[ _-]?font/i.test(codeTail(attr)) && !/^крупный шрифт/.test(norm(attr.title))) return null;
@@ -213,13 +213,22 @@ function largePrintYes(attr) {
 }
 
 // No author on WB and the AI does not know it → «Автор не найден» (user rule, 2026-12-23).
-// The stub counts as an empty field: a later WB / AI answer replaces it.
+// The stub counts as an empty field: a later WB / AI answer replaces it. Variants typed by hand
+// («не найденно», «не найдено», «автор не найденн») are the same stub.
 const NO_AUTHOR = 'Автор не найден';
 function isNoAuthor(v) {
-  return norm(Array.isArray(v) ? v[0] : v) === norm(NO_AUTHOR);
+  return /^(автор )?не ?найден+[оаы]?$/.test(norm(Array.isArray(v) ? v[0] : v));
+}
+function isAuthorAttr(attr) {
+  return /\*author$/i.test(String(attr.code || '')) || /^автор$/.test(norm(attr.title));
+}
+// Author fields of a saved card: any variant of the stub → the correct text.
+function fixAuthorStub(attributes) {
+  return Object.fromEntries(Object.entries(attributes || {}).map(([k, v]) => (
+    isAuthorAttr({ code: k }) && isNoAuthor(v) ? [k, Array.isArray(v) ? [NO_AUTHOR] : NO_AUTHOR] : [k, v])));
 }
 function authorStub(attr) {
-  if (!/\*author$/i.test(String(attr.code || '')) && !/^автор$/.test(norm(attr.title))) return null;
+  if (!isAuthorAttr(attr)) return null;
   if (attr.dictionary || isNumeric(attr) || attr.type === 'boolean') return null;
   return attr.multiValued ? [NO_AUTHOR] : NO_AUTHOR;
 }
@@ -274,4 +283,4 @@ function fromWb(attrs, card) {
   return { values, sources, matched };
 }
 
-module.exports = { dictMatch, dictionaryTitle, fit, fromWb, authorStub, isBookCategory, isNoAuthor, largePrintYes, norm, russianTitle, similarity, __test: { firstNumber, parts, wbSize, words, sameWord } };
+module.exports = { dictMatch, dictionaryTitle, fit, fromWb, authorStub, fixAuthorStub, isAuthorAttr, isBookCategory, isNoAuthor, largePrintYes, norm, russianTitle, similarity, __test: { firstNumber, parts, wbSize, words, sameWord } };
