@@ -1156,7 +1156,8 @@ async function autoDesc(){
   autoDesc();
 }
 
-// «Крупный шрифт» empty on a draft → «Да», saved at once (new cards get it on the server).
+// «Крупный шрифт» on a draft: empty or «Нет» from WB / AI → «Да», saved at once (new cards get it on
+// the server). «Нет» chosen by hand stays.
 function largePrintYes(a){
   if(!/large[ _-]?(print|font)|big[ _-]?font/i.test(String(a.code||'').split('*').pop())&&!/^крупный шрифт/i.test(a.title||''))return null;
   let v='Да';
@@ -1167,7 +1168,8 @@ function largePrintYes(a){
 }
 // No author → «Автор не найден»; WB / AI may replace this stub later.
 const NO_AUTHOR='Автор не найден';
-const isNoAuthor=v=>String(Array.isArray(v)?v[0]:v||'').trim().toLowerCase()===NO_AUTHOR.toLowerCase();
+// «не найденно», «не найдено»… typed by hand are the same stub.
+const isNoAuthor=v=>/^(автор\s+)?не\s*найден+[оаы]?[.!]?$/i.test(String((Array.isArray(v)?v[0]:v)||'').trim());
 function authorStub(a){
   if(!/\*author$/i.test(a.code||'')&&!/^автор$/i.test(String(a.title||'').trim()))return null;
   if(a.dictionary||['boolean','number','integer','double','float','long'].includes(a.type))return null;
@@ -1176,7 +1178,12 @@ function authorStub(a){
 async function autoDefaults(){
   const c=S.card;if(!c||!['draft','error'].includes(c.status)||S.attrsFor!==c.categoryCode)return;
   const add={},src={};
-  for(const a of S.attrs||[]){const v=emptyVal((c.attributes||{})[a.code])?largePrintYes(a)??authorStub(a):null;if(v!=null){add[a.code]=v;src[a.code]='default'}}
+  for(const a of S.attrs||[]){
+    const cur=(c.attributes||{})[a.code],auto=['wb','ai'].includes((c.attrSource||{})[a.code]);
+    let v=emptyVal(cur)||auto?largePrintYes(a):null;
+    if(v==null&&(emptyVal(cur)||isNoAuthor(cur)))v=authorStub(a);
+    if(v!=null&&JSON.stringify(v)!==JSON.stringify(cur)){add[a.code]=v;src[a.code]='default'}
+  }
   if(!Object.keys(add).length)return;
   const clean=!dirty();
   c.attributes={...(c.attributes||{}),...add};c.attrSource={...(c.attrSource||{}),...src};

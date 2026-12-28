@@ -154,12 +154,13 @@ function createService({ store, wb, kaspi, ai, images, price, design, openaiImag
 
   // WB first (direct transfer, no AI), then AI only for what is still empty.
   // existing: values already on the card (user input wins and is never overwritten).
-  function withoutStubs(values) {
-    return Object.fromEntries(Object.entries(values || {}).filter(([, v]) => !mapping.isNoAuthor(v)));
+  function withoutStubs(values, attrs) {
+    const authors = new Set(attrs.filter(mapping.isAuthorAttr).map((a) => a.code));
+    return Object.fromEntries(Object.entries(values || {}).filter(([k, v]) => !(authors.has(k) && mapping.isNoAuthor(v))));
   }
 
   async function fillPipeline(req, attrs, card, current = {}) {
-    const existing = withoutStubs(current);
+    const existing = withoutStubs(current, attrs);
     const wbPart = mapping.fromWb(attrs, card);
     const values = {};
     const sources = {};
@@ -169,15 +170,17 @@ function createService({ store, wb, kaspi, ai, images, price, design, openaiImag
       values[isbnAttr.code] = isbnAttr.multiValued ? [card.isbn] : card.isbn;
       sources[isbnAttr.code] = 'isbn';
     }
+    // «Крупный шрифт» → «Да» before WB and AI, so neither can answer «Нет».
+    const defaults = new Set();
+    for (const a of attrs) {
+      const yes = empty(existing[a.code]) ? mapping.largePrintYes(a) : null;
+      if (yes != null) { values[a.code] = yes; sources[a.code] = 'default'; defaults.add(a.code); }
+    }
     for (const [k, v] of Object.entries(wbPart.values)) {
       if (empty(existing[k]) && empty(values[k])) { values[k] = v; sources[k] = 'wb'; }
     }
-    console.log(`[cards] WB → Kaspi напрямую: ${Object.keys(values).length} из ${attrs.length} (${wbPart.matched.map((m) => `${m.code}←${m.from}`).join(', ').slice(0, 600)})`);
-    const fromWbCount = Object.keys(values).length;
-    for (const a of attrs) {
-      const yes = empty(existing[a.code]) && empty(values[a.code]) ? mapping.largePrintYes(a) : null;
-      if (yes != null) { values[a.code] = yes; sources[a.code] = 'default'; }
-    }
+    console.log(`[cards] WB → Kaspi напрямую: ${Object.keys(values).length - defaults.size} из ${attrs.length} (${wbPart.matched.map((m) => `${m.code}←${m.from}`).join(', ').slice(0, 600)})`);
+    const fromWbCount = Object.keys(values).length - defaults.size;
     const remaining = attrs.filter((a) => empty(values[a.code]) && empty(existing[a.code]));
     let aiError = '';
     let aiCount = 0;
@@ -214,7 +217,7 @@ function createService({ store, wb, kaspi, ai, images, price, design, openaiImag
     const info = await attributesRu(req, card.categoryCode);
     const r = await fillPipeline(req, info.attributes, card, card.attributes || {});
     const updated = await patchCard(id, (c) => {
-      const kept = withoutStubs(c.attributes);
+      const kept = withoutStubs(c.attributes, info.attributes);
       c.attributes = { ...r.values, ...kept };
       c.attrSource = { ...(c.attrSource || {}), ...Object.fromEntries(Object.entries(r.sources).filter(([k]) => !(k in kept))) };
       c.auto = c.auto || {};
@@ -528,7 +531,7 @@ function createService({ store, wb, kaspi, ai, images, price, design, openaiImag
     if ('description' in out) out.description = String(out.description || '').slice(0, 20000);
     if ('images' in out) out.images = (Array.isArray(out.images) ? out.images : []).map(String).filter(Boolean).slice(0, MAX_DRAFT_IMAGES);
     if ('isbn' in out) out.isbn = String(out.isbn || '').toUpperCase().replace(/[^\dX]/g, '').slice(0, 13);
-    if ('attributes' in out) out.attributes = out.attributes && typeof out.attributes === 'object' ? out.attributes : {};
+    if ('attributes' in out) out.attributes = out.attributes && typeof out.attributes === 'object' ? mapping.fixAuthorStub(out.attributes) : {};
     if ('attrSource' in out) out.attrSource = out.attrSource && typeof out.attrSource === 'object' ? out.attrSource : {};
     return out;
   }
@@ -626,7 +629,7 @@ function createService({ store, wb, kaspi, ai, images, price, design, openaiImag
     const carried = oldCode === code ? { values: { ...values }, sources: { ...sources } } : carryOver(oldInfo.attributes, newInfo.attributes, values, sources);
     console.log(`[cards] смена категории ${oldCode || '—'} → ${code}: перенесено ${Object.keys(carried.values).length}`);
     const r = await fillPipeline(req, newInfo.attributes, { ...card, categoryCode: code }, carried.values);
-    const kept = withoutStubs(carried.values);
+    const kept = withoutStubs(carried.values, newInfo.attributes);
     const finalValues = { ...r.values, ...kept };
     const finalSources = { ...r.sources, ...Object.fromEntries(Object.entries(carried.sources).filter(([k]) => k in kept)) };
     // remember the manual choice for similar products
