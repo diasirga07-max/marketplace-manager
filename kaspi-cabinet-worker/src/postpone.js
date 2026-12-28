@@ -9,6 +9,10 @@
 // Запросы выполняются внутри открытой страницы kaspi.kz/mc (page.evaluate) — с её куками и merchantUid.
 // pageScript — копия gbKaspiPostponePage из chrome-extension/kaspi-date/kaspi-postpone.js: меняйте обе.
 
+// Там же — сама «Планируемая дата прибытия» (в Kaspi Shop API её нет):
+//   POST https://mc.shop.kaspi.kz/mc/facade/graphql?opName=getOrderDetails
+//        → orderDetail.delivery.plannedPointDeliveryDate
+
 const MAX_CODES = 400;
 
 // Runs inside the kaspi.kz page (page.evaluate): self-contained.
@@ -88,7 +92,7 @@ async function pageScript([op, payload]) {
 
 function validate(message) {
   const op = message && message.op;
-  if (op === 'dates') {
+  if (op === 'dates' || op === 'arrival') {
     const codes = Array.isArray(message.codes) ? message.codes.map((c) => String(c).trim().replace(/-1$/, '')) : [];
     const clean = [...new Set(codes.filter((c) => /^\d{6,15}$/.test(c)))].slice(0, MAX_CODES);
     return clean.length ? { op, payload: { codes: clean } } : null;
@@ -105,6 +109,8 @@ function validate(message) {
 }
 
 const API = 'https://mc.shop.kaspi.kz/mc/api/order/postpone/';
+const GRAPHQL = 'https://mc.shop.kaspi.kz/mc/facade/graphql?opName=getOrderDetails';
+const ARRIVAL_QUERY = 'query getOrderDetails($merchantUid: String!, $orderCode: String!) { merchant(id: $merchantUid) { orderDetail(code: $orderCode) { code delivery { plannedPointDeliveryDate } } } }';
 const HEADERS = {
   Accept: 'application/json, text/plain, */*',
   'X-Auth-Version': '3',
@@ -162,13 +168,18 @@ function createPostpone({ withCabinetPage, cabinetUrl, getContext = () => null, 
     return merchant;
   }
 
-  async function call(method, path) {
+  async function request(method, urlOf, bodyOf) {
     const ctx = getContext();
     if (!ctx) throw new SessionExpired('нет открытого кабинета');
     try {
       const m = await merchantUid(ctx);
       if (!m) throw new SessionExpired('нет merchantUid');
-      const res = await ctx.request.fetch(`${API}${path}${path.includes('?') ? '&' : '?'}_m=${encodeURIComponent(m)}`, { method, headers: HEADERS, timeout: 20_000, failOnStatusCode: false });
+      const options = { method, headers: HEADERS, timeout: 20_000, failOnStatusCode: false };
+      if (bodyOf) {
+        options.headers = { ...HEADERS, 'Content-Type': 'application/json' };
+        options.data = JSON.stringify(bodyOf(m));
+      }
+      const res = await ctx.request.fetch(urlOf(m), options);
       const status = res.status();
       if (status === 401 || status === 403) throw new SessionExpired(`HTTP ${status}`);
       return { status, text: await res.text() };
@@ -177,6 +188,18 @@ function createPostpone({ withCabinetPage, cabinetUrl, getContext = () => null, 
       if (!(error instanceof SessionExpired) && isDeadTarget(error)) throw new SessionExpired(firstLine(error));
       throw error;
     }
+  }
+
+  const call = (method, path) => request(method, (m) => `${API}${path}${path.includes('?') ? '&' : '?'}_m=${encodeURIComponent(m)}`);
+
+  // «Планируемая дата прибытия» заказа — та же, что в карточке заказа в кабинете.
+  async function arrival(code) {
+    const r = await request('POST', () => GRAPHQL, (m) => ({ operationName: 'getOrderDetails', variables: { merchantUid: m, orderCode: code }, query: ARRIVAL_QUERY }));
+    if (r.status !== 200) return { ok: false, code: 'KASPI_HTTP', error: `Kaspi HTTP ${r.status}` };
+    let data;
+    try { data = JSON.parse(r.text); } catch { return { ok: false, code: 'KASPI_BAD_JSON', error: 'Kaspi вернул не JSON' }; }
+    const date = almatyDay(data?.data?.merchant?.orderDetail?.delivery?.plannedPointDeliveryDate);
+    return date ? { ok: true, date } : { ok: false, code: 'NO_DATE', error: 'Kaspi не вернул дату прибытия' };
   }
 
   async function dates(code) {
@@ -190,11 +213,12 @@ function createPostpone({ withCabinetPage, cabinetUrl, getContext = () => null, 
   }
 
   async function fast(op, payload) {
-    if (op === 'dates') {
+    if (op === 'dates' || op === 'arrival') {
+      const read = op === 'dates' ? dates : arrival;
       // Сбой по одному заказу (таймаут Kaspi и т. п.) не роняет весь список: ошибка только у этого заказа.
       const list = await mapLimit(payload.codes, FAST_CONCURRENCY, async (code) => {
         try {
-          return await dates(code);
+          return await read(code);
         } catch (error) {
           if (error instanceof SessionExpired) throw error;
           return { ok: false, code: 'KASPI_ERROR', error: `Kaspi не ответил: ${firstLine(error)}` };
@@ -241,12 +265,15 @@ function createPostpone({ withCabinetPage, cabinetUrl, getContext = () => null, 
         }
       }
     }
+    // Даты прибытия — только чтение для списка: без входа сайт покажет расчётные даты с предупреждением.
+    if (job.op === 'arrival') throw Object.assign(new Error('Воркер не вошёл в кабинет Kaspi'), { status: 503 });
     if (log) log.warn('Перенос дат: быстрый путь не принят, запрос через страницу кабинета');
     return slow(job.op, job.payload);
   }
 
   return {
     dates: (body) => run('dates', body),
+    arrival: (body) => run('arrival', body),
     postpone: (body) => run('postpone', body),
   };
 }

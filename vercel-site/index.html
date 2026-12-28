@@ -163,7 +163,7 @@
   const preorderAddon=`
   function gbLoadPreorderDates(){
     if(window.GB_PREORDER_DATES_LOADED||document.getElementById('gbPreorderDatesRuntime'))return;
-    fetch('https://raw.githubusercontent.com/diasirga07-max/marketplace-manager/main/public/gb-preorder-dates-v2.js?v=13432',{cache:'no-store'})
+    fetch('https://raw.githubusercontent.com/diasirga07-max/marketplace-manager/main/public/gb-preorder-dates-v2.js?v=20261228-1',{cache:'no-store'})
       .then(r=>{if(!r.ok)throw new Error('preorder dates '+r.status);return r.text()})
       .then(code=>{
         code=code.replace("const API='/api/preorder-dates';","const API='https://grants-book-kaspi-assistant-5od0r67u1-dias10.vercel.app/api/preorder-dates';");
@@ -276,7 +276,7 @@
   const priemkaAddon=`
   function gbLoadPriemka(){
     if(window.GB_PRIEMKA_LOADED||document.getElementById('gbPriemkaRuntime'))return;
-    fetch('/gb-priemka.js?v=20261213-7',{cache:'no-store'})
+    fetch('/gb-priemka.js?v=20261228-1',{cache:'no-store'})
       .then(r=>{if(!r.ok)throw new Error('priemka '+r.status);return r.text()})
       .then(code=>{const s=document.createElement('script');s.id='gbPriemkaRuntime';s.textContent=code;document.body.appendChild(s)})
       .catch(e=>console.error('Priemka load failed',e));

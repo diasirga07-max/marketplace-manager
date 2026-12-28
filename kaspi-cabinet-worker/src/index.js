@@ -171,6 +171,7 @@ async function main() {
       'POST /nkt': nktProxy,
       'POST /barcodes-upload': barcodesUpload,
       'POST /postpone/dates': async (body) => postpone.dates(body),
+      'POST /orders/arrival': async (body) => postpone.arrival(body),
       'POST /postpone': async (body) => postpone.postpone(body),
       'POST /release': async (body) => {
         const released = state.release(String(body.name || ''));

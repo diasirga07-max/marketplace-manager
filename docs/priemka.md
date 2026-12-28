@@ -11,9 +11,14 @@
 - `op=day&day=YYYY-MM-DD|overdue|undated` — заказы дня с товарами и сводка «что должно прийти».
 
 Ждёт товар = `preOrder`, `state=KASPI_DELIVERY`, `status=ACCEPTED_BY_MERCHANT`, без накладной и без
-передачи курьеру. Kaspi Shop API не отдаёт «Планируемую дату прибытия» отдельным полем: это день перед
-`kaspiDelivery.courierTransmissionPlanningDate` (Алматы). Проверено на заказе 1167905152 (передача
-14 дек 20:00 → прибытие 13 дек, как в кабинете).
+передачи курьеру. Kaspi Shop API не отдаёт «Планируемую дату прибытия», поэтому она читается из кабинета
+через воркер: `POST /orders/arrival {codes}` → `orderDetail.delivery.plannedPointDeliveryDate` (GraphQL
+кабинета `getOrderDetails`). Кэш — 5 минут, «Обновить» читает заново. `op=arrivals` отдаёт те же даты
+разделу «Даты принятия».
+
+Если воркер не ответил, дата расчётная — день перед `kaspiDelivery.courierTransmissionPlanningDate`, раздел
+показывает предупреждение и «≈». Перед праздниками расчёт неверен: заказ 1197911260 — прибытие 28 дек,
+передача 12 янв.
 
 ## Перенос даты прибытия
 

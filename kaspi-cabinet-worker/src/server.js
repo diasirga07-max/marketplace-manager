@@ -11,6 +11,7 @@
 //   GET  /probe             разметка виджета «Сообщения» для правки селекторов (без текстов)
 //   POST /release {name}    снова отвечать покупателю, чей чат был остановлен из-за возврата
 //   POST /postpone/dates {codes}           «Приёмка заказов»: на какие даты Kaspi даёт перенести прибытие
+//   POST /orders/arrival {codes}           «Планируемая дата прибытия» заказов из кабинета
 //   POST /postpone {code, days, date}      перенести «Планируемую дату прибытия» предзаказа
 //   POST /kaspi-product {code}             данные товара со страницы витрины (для «Копирования карточек»)
 
@@ -66,7 +67,7 @@ function createServer({ secret, gate, onRelogin, onSession, routes = {}, now = (
       if (route === 'GET /health') {
         // Версия без секретов: коммит Railway и список возможностей — по ним сайт видит, обновлён ли воркер.
         const commit = String(process.env.RAILWAY_GIT_COMMIT_SHA || '').slice(0, 7);
-        return send(res, 200, { ok: true, commit, features: ['products-barcodes-file', 'barcodes-upload'] });
+        return send(res, 200, { ok: true, commit, features: ['products-barcodes-file', 'barcodes-upload', 'orders-arrival'] });
       }
 
       if (!secret) return send(res, 503, { ok: false, error: 'На воркере не задан GB_ACCESS_CODE (или KASPI_WORKER_SECRET)' });

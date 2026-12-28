@@ -33,9 +33,9 @@ function plannedTransmission(attributes) {
   return Number(kd.courierTransmissionPlanningDate || attributes?.courierTransmissionPlanningDate) || 0;
 }
 
-// «Планируемая дата прибытия» из кабинета Kaspi. Отдельного поля в Kaspi API нет:
-// это день перед планируемой передачей курьеру (передача 14 дек 20:00 → прибытие 13 дек),
-// так же считает раздел «Даты принятия».
+// Расчётная дата прибытия: день перед планируемой передачей курьеру. Только запасной вариант:
+// перед праздниками Kaspi сдвигает передачу (прибытие 28 дек → передача 12 янв), и расчёт врёт.
+// Настоящую «Планируемую дату прибытия» даёт кабинет через воркер (service.js → applyArrivals).
 function arrivalDate(attributes) {
   const tx = plannedTransmission(attributes);
   if (tx) return almatyDay(tx - DAY_MS);
@@ -61,6 +61,7 @@ function snapshot(order) {
     id: String(order?.id || ''),
     code: String(a.code || '').trim().replace(/-1$/, ''),
     arrivalDate: arrivalDate(a),
+    arrivalExact: false, // true — дата из кабинета Kaspi
     transmissionPlanned: plannedTransmission(a),
     creationDate: Number(a.creationDate) || 0,
     plannedDeliveryDate: Number(a.plannedDeliveryDate) || 0,
@@ -68,6 +69,14 @@ function snapshot(order) {
     deliveryMode: String(a.deliveryMode || ''),
     city: String(a.deliveryAddress?.town || ''),
   };
+}
+
+// Настоящие даты прибытия поверх расчётных. dates: Map(код → 'YYYY-MM-DD').
+function applyArrivals(orders, dates) {
+  return orders.map((o) => {
+    const date = dates.get(o.code);
+    return isIsoDay(date) ? { ...o, arrivalDate: date, arrivalExact: true } : o;
+  });
 }
 
 function byArrival(a, b) {
@@ -145,6 +154,7 @@ module.exports = {
   DAY_MS,
   aggregateProducts,
   almatyDay,
+  applyArrivals,
   arrivalDate,
   byArrival,
   isAwaiting,

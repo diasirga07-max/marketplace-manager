@@ -368,7 +368,7 @@ function orderRow(o,today){
   return `<div class="gpk-row gpk-order${kind?' '+kind:''}${S.sel.has(o.code)?' sel':''}">
     <div class="gpk-oc"><a href="${KASPI_ORDER+encodeURIComponent(o.code)}" target="_blank" rel="noopener" title="Открыть заказ в кабинете Kaspi">${esc(o.code)} ↗</a><small>${esc(place||'—')}</small></div>
     <div class="gpk-items">${list}</div>
-    <div class="gpk-when${late?' late':''}"><small>Прибытие</small>${o.arrivalDate?esc(shortDate(o.arrivalDate)):'—'}<small>Передача курьеру</small>${esc(fmtTime(o.transmissionPlanned))}</div>
+    <div class="gpk-when${late?' late':''}"><small>Прибытие</small>${o.arrivalDate?(o.arrivalExact===false?'<span title="Расчётная дата: кабинет Kaspi её не отдал">≈ </span>':'')+esc(shortDate(o.arrivalDate)):'—'}<small>Передача курьеру</small>${esc(fmtTime(o.transmissionPlanned))}</div>
     <div class="gpk-sum">${money(o.totalPrice)}</div>${ppLine(o)}</div>`;
 }
 function ppLine(o){
