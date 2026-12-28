@@ -220,3 +220,27 @@ test('сервер воркера: непредвиденная ошибка п�
     delete process.env.KASPI_PASSWORD;
   }
 });
+
+test('arrival: «Планируемая дата прибытия» из карточки заказа кабинета, день — по Алматы', async () => {
+  const ctx = fakeContext(() => null);
+  const bodies = [];
+  ctx.request.fetch = async (url, opts) => {
+    bodies.push({ url, opts, body: JSON.parse(opts.data) });
+    const code = JSON.parse(opts.data).variables.orderCode;
+    const plannedPointDeliveryDate = code === '1197911260' ? '2026-12-28T18:59:50.000Z' : null;
+    return { status: () => 200, text: async () => JSON.stringify({ data: { merchant: { orderDetail: { code, delivery: { plannedPointDeliveryDate } } } } }) };
+  };
+  const postpone = createPostpone({ withCabinetPage: async () => assert.fail('страница не нужна'), cabinetUrl: 'https://kaspi.kz/mc/', getContext: () => ctx });
+  const r = await postpone.arrival({ codes: ['1197911260', '1179771194'] });
+  assert.deepEqual(r.results['1197911260'], { ok: true, date: '2026-12-28' });
+  assert.equal(r.results['1179771194'].ok, false);
+  assert.equal(bodies[0].opts.method, 'POST');
+  assert.equal(bodies[0].opts.headers['Content-Type'], 'application/json');
+  assert.equal(bodies[0].body.variables.merchantUid, '30418106');
+});
+
+test('arrival: нет входа в кабинет → 503, без очереди страницы', async () => {
+  const ctx = fakeContext(() => ({ status: 403, body: '' }));
+  const postpone = createPostpone({ withCabinetPage: async () => assert.fail('страница не нужна'), cabinetUrl: 'https://kaspi.kz/mc/', getContext: () => ctx });
+  await assert.rejects(postpone.arrival({ codes: ['1197911260'] }), (e) => e.status === 503);
+});

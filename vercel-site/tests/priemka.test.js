@@ -230,3 +230,36 @@ test('перенос даты: сайт передаёт запрос ворке
   assert.equal(blocked.status, 502);
   assert.match(blocked.json.error, /не вошёл/);
 });
+
+test('праздники: день берётся из кабинета Kaspi, а не «передача минус день»', async (t) => {
+  const service = require('../lib/priemka/service');
+  const worker = require('../lib/priemka/worker');
+  service.__state.list = null; service.__state.at = 0; service.__state.arrivals.clear();
+  // Заказ 1197911260: прибытие 28 дек, передача курьеру 12 янв 20:00.
+  const tx = Date.UTC(2027, 0, 12, 15, 0);
+  t.mock.method(internal, 'listOrders', async () => [
+    kaspiOrder('1197911260', {}, { courierTransmissionPlanningDate: tx }),
+    kaspiOrder('1200000000', {}, { courierTransmissionPlanningDate: tx }),
+  ]);
+  const calls = [];
+  let answer = { status: 200, data: { ok: true, results: { 1197911260: { ok: true, date: '2026-12-28' }, 1200000000: { ok: false } } } };
+  t.mock.method(worker, 'callWorker', async (op, payload) => { calls.push({ op, codes: payload.codes }); return answer; });
+
+  const list = await service.fetchAwaiting('t');
+  assert.deepEqual(list.orders.map((o) => [o.code, o.arrivalDate, o.arrivalExact]), [
+    ['1197911260', '2026-12-28', true], ['1200000000', '2027-01-11', false],
+  ]);
+  assert.equal(list.partial, false);
+  assert.match(list.warnings[0], /приблизительная у 1 из 2/);
+
+  await service.fetchAwaiting('t');
+  assert.deepEqual(calls[1], { op: 'arrival', codes: ['1200000000'] }, 'известная дата — из кэша');
+  await service.fetchAwaiting('t', Date.now(), true);
+  assert.equal(calls[2].codes.length, 2, '«Обновить» перечитывает всё');
+
+  service.forgetArrival('1197911260');
+  answer = { status: 503, data: { ok: false, error: 'нет входа' } };
+  const off = await service.fetchAwaiting('t');
+  assert.equal(off.orders.every((o) => o.arrivalDate === '2027-01-11' && !o.arrivalExact), true);
+  assert.match(off.warnings[0], /нет входа/);
+});

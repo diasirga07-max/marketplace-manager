@@ -3,6 +3,7 @@
 // «Приёмка заказов» API. Served by api/data.js with module=priemka, behind GB_ACCESS_CODE.
 //   GET op=health
 //   GET op=list[&force=1]                 дни с количеством заказов (без товаров)
+//   GET op=arrivals[&force=1]             код → «Планируемая дата прибытия» из кабинета (для «Дат принятия»)
 //   GET op=day&day=YYYY-MM-DD|overdue|undated[&force=1]
 //                                         заказы дня с товарами + сводка по товарам
 // Перенос «Планируемой даты прибытия» — через воркер входа в кабинет Kaspi (kaspi-cabinet-worker,
@@ -13,15 +14,7 @@
 const { internal } = require('../grants-data-service');
 const core = require('./core');
 const service = require('./service');
-const { kaspiWorkerSecret } = require('../kaspi-worker-secret');
-
-const WORKER_TIMEOUT = { dates: 170_000, postpone: 90_000 };
-
-function workerConfig() {
-  const url = String(process.env.KASPI_WORKER_URL || '').trim().replace(/\/+$/, '');
-  const secret = kaspiWorkerSecret();
-  return { url, secret, configured: Boolean(url && secret) };
-}
+const { callWorker, workerConfig } = require('./worker');
 
 function readBody(req) {
   let value = req.body || {};
@@ -29,35 +22,6 @@ function readBody(req) {
     try { value = JSON.parse(value); } catch { value = {}; }
   }
   return value && typeof value === 'object' ? value : {};
-}
-
-// Сайт ничего не хранит: запрос сразу уходит воркеру, ответ — обратно в раздел.
-async function callWorker(op, payload, fetchImpl = globalThis.fetch) {
-  const cfg = workerConfig();
-  if (!cfg.configured) {
-    return { status: 503, data: { ok: false, code: 'WORKER_OFF', error: 'Сервер входа в кабинет Kaspi не подключён к сайту (нет KASPI_WORKER_URL на Vercel)' } };
-  }
-  const ctrl = new AbortController();
-  const timer = setTimeout(() => ctrl.abort(), WORKER_TIMEOUT[op]);
-  try {
-    const response = await fetchImpl(`${cfg.url}${op === 'dates' ? '/postpone/dates' : '/postpone'}`, {
-      method: 'POST',
-      headers: { Authorization: `Bearer ${cfg.secret}`, 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload),
-      signal: ctrl.signal,
-      cache: 'no-store',
-    });
-    let data = {};
-    try { data = await response.json(); } catch { data = {}; }
-    if (response.status === 401) return { status: 502, data: { ok: false, code: 'WORKER_AUTH', error: 'Воркер не принял секрет сайта: проверьте GB_ACCESS_CODE на воркере и на Vercel' } };
-    if (!response.ok) return { status: 502, data: { ok: false, code: data.code || 'WORKER_ERROR', error: data.error || `Воркер ответил HTTP ${response.status}` } };
-    return { status: 200, data };
-  } catch (error) {
-    const aborted = error && error.name === 'AbortError';
-    return { status: 504, data: { ok: false, code: 'WORKER_TIMEOUT', error: aborted ? 'Воркер не ответил вовремя — попробуйте ещё раз' : `Воркер недоступен: ${(error && error.message) || error}` } };
-  } finally {
-    clearTimeout(timer);
-  }
 }
 
 function send(res, status, data) {
@@ -84,6 +48,7 @@ async function handler(req, res) {
         ? { codes: Array.isArray(body.codes) ? body.codes.slice(0, 400).map(String) : [] }
         : { code: String(body.code || ''), days: Number(body.days), date: String(body.date || '') };
       const result = await callWorker(op, payload, handler.fetchImpl);
+      if (op === 'postpone' && result.data && result.data.ok) service.forgetArrival(payload.code);
       return send(res, result.status, result.data);
     }
     if (req.method !== 'GET') return send(res, 405, { ok: false, error: 'Только GET' });
@@ -100,6 +65,16 @@ async function handler(req, res) {
         partial: list.partial,
         generatedAt: list.generatedAt,
         postpone: { server: workerConfig().configured },
+      });
+    }
+    if (op === 'arrivals') {
+      const list = await service.getList(token, force);
+      return send(res, 200, {
+        ok: true,
+        dates: Object.fromEntries(list.orders.filter((o) => o.arrivalExact).map((o) => [o.code, o.arrivalDate])),
+        count: list.orders.length,
+        warnings: list.warnings,
+        generatedAt: list.generatedAt,
       });
     }
     if (op === 'day') {
