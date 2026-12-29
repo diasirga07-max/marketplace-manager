@@ -262,7 +262,7 @@ function listHtml(){
   if(!L.items.length)return sections+tabs+`<div class="gc-card gc-empty">${S.tab==='all'&&!S.q?'Карточек пока нет. Нажмите «Добавить карточку» и вставьте ссылку на товар Wildberries.':'Нет карточек в этом фильтре.'}</div>`;
   const rows=L.items.map(c=>`<tr>
     <td class="gc-c-thumb">${c.preview?`<img class="gc-thumb" src="${esc(c.preview)}" loading="lazy" alt="">`:'<div class="gc-thumb"></div>'}</td>
-    <td class="gc-c-name"><a class="gc-link" href="/cards/${esc(c.id)}?step=2" data-act="open" data-id="${esc(c.id)}"><b>${esc(c.title||'Без названия')}</b></a><div style="font-size:12px;color:var(--muted)">${esc(c.sku||'')}${c.priceRowAddedAt?' · в прайсе':''}</div>${c.status==='error'&&c.kaspiError?`<div style="font-size:12px;color:var(--red)">${esc(c.kaspiError.slice(0,140))}</div>`:''}</td>
+    <td class="gc-c-name"><a class="gc-link" href="/cards/${esc(c.id)}?step=2" data-act="open" data-id="${esc(c.id)}"><b>${esc(c.title||'Без названия')}</b></a><div style="font-size:12px;color:var(--muted)">${esc(c.sku||'')}${c.priceRowAddedAt?' · в прайсе':''}${c.nkt?` · ${nktShort(c.nkt)}`:''}</div>${c.status==='error'&&c.kaspiError?`<div style="font-size:12px;color:var(--red)">${esc(c.kaspiError.slice(0,140))}</div>`:''}</td>
     <td class="gc-c-src"><span class="gc-pill wb">WB</span> ${c.sourceUrl?`<a class="gc-link" href="${esc(c.sourceUrl)}" target="_blank" rel="noopener" title="Открыть на Wildberries">${esc(c.sourceId)} ↗</a>`:esc(c.sourceId||'—')}</td>
     <td class="gc-c-st">${pill(c.status)}</td>
     <td class="gc-c-upd" style="white-space:nowrap">${esc(fmt(c.updatedAt))}</td>
@@ -1018,7 +1018,7 @@ function addModal(prefill=''){
     if(links.length>MAX_LINKS){notice(`За один раз можно до ${MAX_LINKS} ссылок`,'warn');return}
     running=true;inp.disabled=true;btn.disabled=true;btn.innerHTML='<span class="gc-spin"></span> Копируем…';$('#gcStop',m).style.display='';
     const rows=links.map(url=>({url,st:{},card:null,failed:false,done:false}));
-    const STEPS=[['wb','WB'],['cat','Категория'],['attr','Характеристики'],['desc','Описание KZ/RU']];
+    const STEPS=[['wb','WB'],['cat','Категория'],['attr','Характеристики'],['ntin','Штрихкод НКТ'],['desc','Описание KZ/RU']];
     const icon=x=>x&&x.state==='ok'?'✅':x&&x.state==='err'?'❌':x&&x.state==='run'?'<span class="gc-spin"></span>':'⏳';
     const draw=()=>{$('#gcAddMsg',m).innerHTML='<div class="gc-card" style="padding:10px 12px;display:grid;gap:8px;max-height:46vh;overflow:auto">'+rows.map((r,i)=>{
       const c=r.card,errs=STEPS.map(([k])=>r.st[k]).filter(x=>x&&x.state==='err');
@@ -1027,6 +1027,7 @@ function addModal(prefill=''){
         ${STEPS.map(([k,t])=>`<span title="${esc(t)}" style="white-space:nowrap">${icon(r.st[k])} ${t}</span>`).join(' ')}
         ${c&&r.done?`<button class="gc-btn sm" data-open="${esc(c.id)}">Открыть</button>`:''}</div>
         ${errs.map(x=>`<div style="color:var(--red);margin-left:22px">${esc(x.msg)}</div>`).join('')}
+        ${c&&c.nkt?`<div style="margin-left:22px">${nktShort(c.nkt)}</div>`:''}
         ${r.manual?`<div style="margin-left:22px"><button class="gc-btn sm" data-manual="${i}">Ввести данные вручную</button></div>`:''}</div>`}).join('')+'</div>'};
     draw();
     for(const r of rows){
@@ -1060,11 +1061,13 @@ function addModal(prefill=''){
 // The description is written by AI in two languages: Kazakh translation first, then Russian.
 // Returns true when a step failed — the draft exists anyway and opens for manual input.
 async function autoSteps(card,run){
-  let failed=false;
+  let failed=false;const own=card;
   try{const r=await run('cat',()=>api('auto-category',{body:{id:card.id},timeout:55000,label:'Категория Kaspi'}));card=r.card}
   catch(e){failed=true}
   if(!failed&&card.categoryCode){try{await run('attr',()=>api('auto-attributes',{body:{id:card.id},timeout:55000,label:'Характеристики Kaspi'}))}catch{failed=true}}
   else failed=true;
+  // НКТ не ответил — черновик всё равно готов: поиск повторится при открытии карточки и после публикации
+  try{const r=await run('ntin',()=>api('ntin-find',{body:{id:card.id},timeout:70000,label:'Штрихкод НКТ'}));if(own)own.nkt=r.nkt}catch{}
   try{await run('desc',()=>api('ai-description-save',{body:{id:card.id},timeout:58000,label:'Описание KZ/RU'}))}catch{failed=true}
   return failed;
 }
@@ -1131,6 +1134,7 @@ async function openCard(id,step=2,card=null){
     if(S.card.categoryCode)loadAttrs(S.card.categoryCode);
     loadNav();
     autoDesc();
+    if(!S.card.nkt)ntinFind();
     if(S.step===3)goStep3Refresh();
   }catch(e){S.error=e.message;renderBody()}
 }
@@ -1257,6 +1261,44 @@ function isbnBadge(src){return src==='wb'?'<span class="gc-src wb" title="Из �
 function isbnHint(src){return src==='wb'?'Взят из характеристик WB.':src==='search'?'На WB не было — найден поиском по названию и автору.':src==='generated'?'Не найден — сгенерирован (978-601-…, контрольная цифра посчитана). Проверьте.':'13 цифр, контрольная цифра проверяется перед публикацией.'}
 function isbnOk(v){const d=String(v||'').replace(/[^\dX]/gi,'');if(!d)return true;if(!/^97[89]\d{10}$/.test(d))return false;let s=0;for(let i=0;i<12;i++)s+=Number(d[i])*(i%2?3:1);const r=10-s%10;return (r===10?0:r)===Number(d[12])}
 
+// ---------- штрихкод НКТ (NTIN) ----------
+// Ищется сам после копирования с WB; в Kaspi записывается сервером, когда товар появится в кабинете.
+function nktShort(n){
+  if(!n)return '';
+  if(n.status==='found')return `<span style="color:var(--green,#067647)">🏷 НКТ: ${esc(n.ntin)}</span>`;
+  if(n.status==='need_choice')return '<span style="color:#b54708">🏷 НКТ: выберите товар</span>';
+  if(n.status==='not_in_nkt')return '<span style="color:var(--muted)">🏷 нет в НКТ</span>';
+  return '<span style="color:var(--muted)">🏷 НКТ не ответил</span>';
+}
+const NKT_SRC={isbn:'Найден по штрихкоду / ISBN',name:'Найден по названию',ai:'Выбрал ИИ',manual:'Выбран вручную'};
+function nktInner(){
+  const n=S.card&&S.card.nkt;
+  if(S.nktBusy===S.id)return '<span class="gc-spin"></span> Ищем товар в Национальном каталоге…';
+  const cands=n?(n.candidates||[]).filter(x=>x.ntin!==n.ntin):[];
+  let h='';
+  if(!n)h='<div class="gc-note">Поиска в НКТ ещё не было.</div>';
+  else if(n.status==='found')h=`<div class="gc-note ok">✅ NTIN <b>${esc(n.ntin)}</b>${n.name?` — ${esc(n.name)}`:''}<div style="font-size:12px;margin-top:4px">${NKT_SRC[n.source]||'Найден'}${n.score!=null?`, схожесть ${Math.round(n.score*100)}%`:''}. ${n.adoptedAt?'Передан в раздел «NTIN / Штрихкоды», статус записи в Kaspi — там.':'В Kaspi запишется сам, когда карточка пройдёт проверку и товар появится в кабинете.'}</div></div>`;
+  else if(n.status==='need_choice')h='<div class="gc-note warn">Есть похожие товары — выберите свой.</div>';
+  else if(n.status==='not_in_nkt')h='<div class="gc-note warn">В НКТ такого товара нет. После публикации в Kaspi создайте NTIN в разделе «NTIN / Штрихкоды».</div>';
+  else h=`<div class="gc-note err">НКТ не ответил${n.error?`: ${esc(n.error)}`:''}</div>`;
+  const rows=cands.map(x=>`<div class="gc-row" style="flex-wrap:nowrap;font-size:13px;margin-top:6px"><span style="flex:1;min-width:0">${esc(x.name||'—')} <span style="color:var(--muted)">${esc(x.ntin)}${x.score!=null?` · ${Math.round(x.score*100)}%`:''}</span></span><button class="gc-btn sm" data-act="ntin-pick" data-ntin="${esc(x.ntin)}">Это мой товар</button></div>`).join('');
+  const other=rows?(n.status==='found'?`<details style="margin-top:8px"><summary style="cursor:pointer;font-size:13px">Это другой товар? Показать похожие</summary>${rows}</details>`:rows):'';
+  return `${h}${other}<div class="gc-row" style="margin-top:10px"><input class="gc-in" id="gcNktCode" inputmode="numeric" placeholder="Штрихкод с упаковки или NTIN" style="flex:1;min-width:180px"><button class="gc-btn sm" data-act="ntin-search">🔎 Искать</button><button class="gc-btn sm" data-act="ntin-manual">Указать как NTIN</button></div>`;
+}
+function nktDraw(){const b=$('#gcNkt');if(b)b.innerHTML=nktInner()}
+async function ntinFind(code=''){
+  const id=S.id;if(S.nktBusy===id)return;
+  S.nktBusy=id;nktDraw();
+  try{const r=await api('ntin-find',{body:{id,code},timeout:70000,label:'Штрихкод НКТ'});if(S.card&&S.card.id===id)S.card.nkt=r.nkt}
+  catch(e){if(S.card&&S.card.id===id){if(code)notice(e.message,'err');else if(!S.card.nkt)S.card.nkt={status:'error',error:e.message}}}
+  finally{if(S.nktBusy===id)S.nktBusy='';nktDraw()}
+}
+async function ntinChoose(ntin){
+  const id=S.id;
+  try{const r=await api('ntin-choose',{body:{id,ntin},label:'NTIN'});if(S.card&&S.card.id===id)S.card.nkt=r.nkt;notice('NTIN сохранён','ok')}catch(e){notice(e.message,'err')}
+  nktDraw();
+}
+
 function errBox(){
   const c=S.card;let h='';
   if(c.status==='error'&&c.kaspiError)h+=`<div class="gc-note err"><b>Kaspi вернул ошибку:</b> ${esc(c.kaspiError)}</div>`;
@@ -1277,6 +1319,7 @@ function step2Html(){
     <div class="gc-f"><label>Бренд</label><input class="gc-in" data-f="brand" value="${esc(c.brand)}"><div class="hint">Если не указан — будет передан как NoName.</div></div>
     <div class="gc-f" style="grid-column:1/-1"><div class="gc-row"><label style="margin-right:auto;font-size:12px;font-weight:700;color:var(--muted)">Описание <span id="gcDescWords" style="font-weight:600">${descWords(c.description)}</span> <span id="gcDescAuto" style="font-weight:600">${S.descRun===c.id||!S.descRun?S.descNote||'':''}</span></label><button class="gc-btn violet sm" data-act="ai-desc" ${S.busy?'disabled':''}>${S.busy==='ai-desc'?'<span class="gc-spin"></span>':'✨'} AI: KZ + RU</button></div><textarea class="gc-ta" data-f="description">${esc(c.description)}</textarea></div>
   </div></div>
+  <div class="gc-card"><div class="gc-h">🏷 Штрихкод НКТ (NTIN)</div><div id="gcNkt">${nktInner()}</div></div>
 ${photosHtml(c,cls)}
   <div class="gc-card"><div class="gc-row" style="margin-bottom:10px"><div class="gc-h" style="margin:0;margin-right:auto">Категория Kaspi и атрибуты</div>${c.categoryCode?`<button class="gc-btn violet sm" data-act="autofill" ${S.busy?'disabled':''} title="Сначала перенос с WB, затем AI заполняет только пустые поля">${S.busy==='autofill'?'<span class="gc-spin"></span>':'✨'} Заполнить пустые (WB → AI)</button>`:''}</div>
     <div class="gc-note info" style="margin-bottom:10px">Категория и атрибуты подобраны автоматически — проверьте перед публикацией.${a.categoryBy==='learned'?' Категория взята из вашего прошлого выбора для похожего товара.':''}</div>
@@ -1828,7 +1871,7 @@ function bindDnD(){
 // ---------- actions ----------
 async function save(quiet=false){
   const c=S.card;S.busy='save';renderBar();
-  try{const r=await api('save',{body:{id:c.id,patch:editable(c),coverSeen:coverOf(c).url||''}});setCard(r.card);if(!quiet)notice('Черновик сохранён','ok');return true}
+  try{const r=await api('save',{body:{id:c.id,patch:editable(c),coverSeen:coverOf(c).url||''}});setCard(r.card);if(!S.card.nkt)ntinFind();if(!quiet)notice('Черновик сохранён','ok');return true}
   catch(e){notice(e.message,'err');return false}
   finally{S.busy='';renderHead();renderBody();renderBar()}
 }
@@ -1909,6 +1952,9 @@ async function onClick(e){
     case 'chip-rm':{const a=S.card.attributes||{};const code=t.dataset.code;markManual(code);a[code]=(Array.isArray(a[code])?a[code]:[a[code]]).filter(x=>String(x)!==t.dataset.val);if(!a[code].length)delete a[code];S.card.attributes=a;renderBody();return renderBar()}
     case 'ai-title':S.busy='ai-title';renderBody();try{const r=await api('ai-title',{body:{id:S.card.id,title:S.card.title,brand:S.card.brand}});S.card.title=r.title;notice('Название обновлено — проверьте','ok')}catch(err){notice(err.message,'err')}S.busy='';renderBody();return renderBar();
     case 'ai-desc':S.busy='ai-desc';renderBody();try{const r=await api('ai-description',{body:{id:S.card.id,title:S.card.title,description:S.card.description}});S.card.description=r.description;notice('Описание переписано — проверьте','ok')}catch(err){notice(err.message,'err')}S.busy='';renderBody();return renderBar();
+    case 'ntin-search':return ntinFind((($('#gcNktCode')||{}).value||'').trim());
+    case 'ntin-pick':return ntinChoose(t.dataset.ntin);
+    case 'ntin-manual':return ntinChoose((($('#gcNktCode')||{}).value||'').trim());
     case 'price':return priceModal();
     case 'settings':return settingsModal();
     case 'xml':try{const r=await api('xml-check',{body:{id:S.card.id}});notice(r.xml.found?'SKU найден в XML /api/kaspi':'SKU пока нет в XML /api/kaspi',r.xml.found?'ok':'warn');setCard((await api('get',{params:{id:S.card.id}})).card);render()}catch(err){notice(err.message,'err')}return;
