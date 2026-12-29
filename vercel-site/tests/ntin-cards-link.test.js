@@ -125,3 +125,19 @@ test('быстрый путь: API Kaspi OK → «Готово»; другой �
     assert.equal(called, false);
   } finally { kaspi.sendBatch = was.send; kaspi.configured = was.conf; }
 });
+
+test('несколько похожих: сам привязывается самый высокий процент; старые «выберите товар» тоже', async () => {
+  const { pickBest } = require('../lib/ntin/cards-link');
+  const candidates = [{ ntin: NTIN, name: 'A', score: 0.64 }, { ntin: '0200000000000', name: 'неверный код', score: 0.79 }, { ntin: NTIN2, name: 'B', score: 0.75 }];
+  const link = createCardsLink({ store: memStore([card()]), search: async (r) => Object.assign(r, { status: 'need_choice', candidates }) });
+  const r = await link.find({ id: 'a' });
+  assert.equal(r.nkt.status, 'found');
+  assert.equal(r.nkt.ntin, NTIN2);
+  assert.equal(r.nkt.source, 'best');
+  assert.equal(r.nkt.candidates.length, 3);
+  const old = createCardsLink({ store: memStore([card({ status: 'published', nkt: { status: 'need_choice', candidates } })]), search: found });
+  assert.equal((await old.ready())[0].nkt.ntin, NTIN2);
+  const manual = { status: 'found', source: 'manual', ntin: NTIN, candidates };
+  assert.equal(pickBest(manual), manual);
+  assert.equal(pickBest({ status: 'need_choice', candidates: [] }).status, 'need_choice');
+});

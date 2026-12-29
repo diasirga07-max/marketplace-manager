@@ -46,9 +46,20 @@ function toRecord(card, code = '') {
   };
 }
 
+// Несколько похожих → сам привязывается тот, у кого выше схожесть (при равной — совпал автор, затем порядок НКТ).
+// Кандидаты ниже 60 % сюда не попадают (match.MIN_SCORE) — это «Нет в НКТ».
+function pickBest(nkt) {
+  if (!nkt || nkt.status !== 'need_choice') return nkt;
+  const score = (c) => (c.score == null ? -1 : Number(c.score) || 0);
+  const best = (nkt.candidates || []).filter((c) => c && codes.validNtin(c.ntin))
+    .sort((a, b) => score(b) - score(a) || (b.authorOk === true) - (a.authorOk === true))[0];
+  if (!best) return nkt;
+  return { ...nkt, status: 'found', ntin: best.ntin, name: best.name || '', url: best.url || '', source: 'best', score: best.score == null ? null : best.score, error: '' };
+}
+
 // Результат поиска → то, что хранится в карточке.
 function fromRecord(rec, tries = 0) {
-  return {
+  return pickBest({
     status: ['found', 'need_choice', 'not_in_nkt'].includes(rec.status) ? rec.status : 'error',
     ntin: rec.status === 'found' ? rec.ntin : '',
     name: rec.status === 'found' ? rec.ntinName || '' : '',
@@ -59,7 +70,7 @@ function fromRecord(rec, tries = 0) {
     error: rec.lastError || '',
     tries: tries + 1,
     at: Date.now(),
-  };
+  });
 }
 
 function createCardsLink({ store, search }) {
@@ -124,7 +135,13 @@ function createCardsLink({ store, search }) {
 
   // Опубликованные карточки с найденным NTIN, которые раздел NTIN ещё не забрал.
   async function ready() {
-    return (await all()).filter((c) => c.status === 'published' && c.sku && c.nkt && c.nkt.status === 'found' && codes.validNtin(c.nkt.ntin) && !c.nkt.adoptedAt);
+    let cards = await all();
+    // карточки, найденные до автовыбора и ждущие «Это мой товар»
+    if (cards.some((c) => pickBest(c.nkt) !== c.nkt)) {
+      await updateList(store, 'cards', (list) => { for (const c of list) if (c.nkt) c.nkt = pickBest(c.nkt); });
+      cards = await all();
+    }
+    return cards.filter((c) => c.status === 'published' && c.sku && c.nkt && c.nkt.status === 'found' && codes.validNtin(c.nkt.ntin) && !c.nkt.adoptedAt);
   }
 
   async function markAdopted(cards) {
@@ -138,4 +155,4 @@ function createCardsLink({ store, search }) {
   return { choose, find, markAdopted, ready, searchMissing };
 }
 
-module.exports = { createCardsLink, fromRecord, toRecord };
+module.exports = { createCardsLink, fromRecord, pickBest, toRecord };
