@@ -1265,12 +1265,12 @@ function isbnOk(v){const d=String(v||'').replace(/[^\dX]/gi,'');if(!d)return tru
 // Ищется сам после копирования с WB; в Kaspi записывается сервером, когда товар появится в кабинете.
 function nktShort(n){
   if(!n)return '';
-  if(n.status==='found')return `<span style="color:var(--green,#067647)">🏷 НКТ: ${esc(n.ntin)}</span>`;
+  if(n.status==='found')return `<span style="color:var(--green,#067647)">🏷 НКТ: ${esc(n.ntin)}${n.score!=null?` · ${Math.round(n.score*100)}%`:''}</span>`;
   if(n.status==='need_choice')return '<span style="color:#b54708">🏷 НКТ: выберите товар</span>';
   if(n.status==='not_in_nkt')return '<span style="color:var(--muted)">🏷 нет в НКТ</span>';
   return '<span style="color:var(--muted)">🏷 НКТ не ответил</span>';
 }
-const NKT_SRC={isbn:'Найден по штрихкоду / ISBN',name:'Найден по названию',ai:'Выбрал ИИ',manual:'Выбран вручную'};
+const NKT_SRC={isbn:'Найден по штрихкоду / ISBN',name:'Найден по названию',ai:'Выбрал ИИ',best:'Самый похожий в НКТ — привязан автоматически',manual:'Выбран вручную'};
 function nktInner(){
   const n=S.card&&S.card.nkt;
   if(S.nktBusy===S.id)return '<span class="gc-spin"></span> Ищем товар в Национальном каталоге…';
