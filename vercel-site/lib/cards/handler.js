@@ -123,7 +123,7 @@ function origin(req) {
   return `${proto}://${host}`;
 }
 
-const POST_OPS = new Set(['chatgpt-result', 'chatgpt-template', 'upload-url', 'design', 'design-text', 'parse', 'auto-category', 'auto-attributes', 'save-settings', 'settings-image', 'change-category', 'manual', 'save', 'autofill', 'ai-title', 'ai-description', 'ai-description-save', 'auto-description', 'fix-skus', 'upload', 'validate', 'publish', 'check', 'duplicate', 'delete', 'price-add', 'xml-check', 'flip-from-kaspi', 'flip-create-drafts', 'flip-manual', 'flip-save-draft', 'flip-save-settings', 'flip-delete-draft', 'flip-price', 'flip-duplicates', 'flip-photos', 'flip-preview', 'flip-submit',
+const POST_OPS = new Set(['ntin-find', 'ntin-choose', 'chatgpt-result', 'chatgpt-template', 'upload-url', 'design', 'design-text', 'parse', 'auto-category', 'auto-attributes', 'save-settings', 'settings-image', 'change-category', 'manual', 'save', 'autofill', 'ai-title', 'ai-description', 'ai-description-save', 'auto-description', 'fix-skus', 'upload', 'validate', 'publish', 'check', 'duplicate', 'delete', 'price-add', 'xml-check', 'flip-from-kaspi', 'flip-create-drafts', 'flip-manual', 'flip-save-draft', 'flip-save-settings', 'flip-delete-draft', 'flip-price', 'flip-duplicates', 'flip-photos', 'flip-preview', 'flip-submit',
   'kwb-from-kaspi', 'kwb-manual', 'kwb-auto-subject', 'kwb-subject', 'kwb-autofill', 'kwb-ai-title', 'kwb-save', 'kwb-delete', 'kwb-save-settings',
   'kwb-currency', 'kwb-price', 'kwb-photos', 'kwb-preview', 'kwb-submit', 'kwb-check', 'kwb-enqueue', 'kwb-auto-step', 'kwb-queue-retry', 'kwb-queue-clear', 'kwb-ai-dims']);
 
@@ -238,6 +238,8 @@ async function handler(req, res) {
       case 'auto-attributes': return send(res, 200, { ok: true, ...(await service.autoAttributes(req, b)) });
       case 'parse': return send(res, 200, { ok: true, ...(await service.createFromWb(req, b)) });
       case 'manual': return send(res, 200, { ok: true, ...(await service.createManual(req, b)) });
+      case 'ntin-find': return send(res, 200, { ok: true, ...(await require('../ntin/service').cardsLink().find({ id: String(b.id || ''), code: b.code })) });
+      case 'ntin-choose': return send(res, 200, { ok: true, ...(await require('../ntin/service').cardsLink().choose({ id: String(b.id || ''), ntin: b.ntin })) });
       case 'save': return send(res, 200, { ok: true, ...(await service.save(b)) });
       case 'autofill': return send(res, 200, { ok: true, ...(await service.autofill(req, b)) });
       case 'ai-title': return send(res, 200, { ok: true, ...(await service.aiTitle(req, b)) });

@@ -21,6 +21,7 @@ const codes = require('./codes');
 const products = require('./products');
 const aiMatch = require('./ai-match');
 const store = require('./store');
+const { createCardsLink, toRecord } = require('./cards-link');
 
 const DEADLINE = new Date('2027-01-01T00:00:00+05:00');
 const RUN_BUDGET_MS = 235_000; // функция живёт 300 с; запас на сохранение
@@ -46,6 +47,8 @@ const KASPI_RESERVE_MS = 60_000; // время на загрузку файла 
 // Kaspi: HTTP 429 / «Limit exceeded» — ограничение частоты, а не отказ по товарам.
 const limited = (res) => Boolean(res) && (Number(res.status) === 429 || /limit exceeded|too many requests/i.test(`${res.result || ''} ${res.message || ''}`));
 const SAVE_EVERY_MS = 60_000;
+// Новый товар из «Копирования карточек»: столько ждём его в кабинете с проверкой раз в час, дальше — раз в 12 часов.
+const WAIT_PRODUCT_MS = 3 * 86_400_000;
 
 const STATUS = Object.freeze({
   no_barcode: 'Без штрихкода',
@@ -589,6 +592,7 @@ function waitingCabinet(rec) {
 }
 
 function kaspiDue(rec, now = Date.now()) {
+  if (rec.waitProduct) return false; // карточка опубликована, но товара в кабинете ещё нет
   if (!TO_KASPI.has(rec.status) || !codes.kaspiBarcodeOk(rec.ntin)) return false;
   if (rec.kaspiRetryAt && now < rec.kaspiRetryAt) return false; // Kaspi ответил «Limit exceeded» — ждём
   if (waitingCabinet(rec)) return !rec.kaspiSentAt || now - rec.kaspiSentAt > WORKER_RESEND_MS;
@@ -849,6 +853,68 @@ async function run({ skus, limit, all = false } = {}) {
   });
 }
 
+// ---------- «Копирование карточек WB → Kaspi» ----------
+
+// Поиск НКТ для карточки, которой ещё нет в Kaspi: записи раздела не меняются, только журнал.
+async function searchCard(rec, { budgetMs = 45_000 } = {}) {
+  const ctx = createContext({ source: 'cards' });
+  await searchOne(rec, ctx, { settings: await store.settings(), budgetMs });
+  ctx.changed = {};
+  await flush(ctx).catch((e) => console.warn('[NTIN] log', e && e.message));
+  return rec;
+}
+
+let link = null;
+function cardsLink() {
+  link = link || createCardsLink({ store: require('../cards/blob-store'), search: searchCard });
+  return link;
+}
+
+// Карточка опубликована, NTIN найден → запись раздела. Уже найденное или заявку НКТ не трогаем,
+// кроме NTIN, который пользователь выбрал в карточке вручную.
+function adoptCard(card, records, ctx) {
+  const old = records[card.sku];
+  const manual = card.nkt.source === 'manual';
+  if (old) {
+    if (old.nktRequestId && IN_NKT_WORK.has(old.status)) return false;
+    if (old.ntin === card.nkt.ntin) return false;
+    if ((old.ntin || old.status === 'done') && !manual) return false;
+  }
+  const rec = { ...toRecord(card), ...newRecord({ sku: card.sku, name: card.title, photo: (card.images || [])[0] }), ...(old || {}) };
+  const prev = (old && old.ntin) || '';
+  setFound(rec, { ntin: card.nkt.ntin, url: card.nkt.url, nameRu: card.nkt.name }, card.nkt.source || 'name', ctx, 'Из «Копирования карточек WB → Kaspi»');
+  Object.assign(rec, { matchScore: card.nkt.score, autoCandidates: card.nkt.candidates || [], prevNtin: prev, kaspiTries: 0, kaspiRetryAt: 0, waitProduct: true, waitSince: Date.now() });
+  records[card.sku] = rec;
+  ctx.log({ sku: card.sku, action: 'Карточка WB опубликована: NTIN взят в работу', target: 'kaspi', response: card.nkt.ntin, ok: true });
+  return true;
+}
+
+// Товар появился в кабинете (или полного списка кабинета нет — тогда верим публикации) → можно писать штрихкод.
+function releaseWaiting(list, records, ctx, { complete }) {
+  const known = new Set(list.map((p) => p.sku));
+  let n = 0;
+  for (const r of Object.values(records)) {
+    if (!r.waitProduct || (complete && !known.has(r.sku))) continue;
+    r.waitProduct = false;
+    ctx.touch(r);
+    n += 1;
+  }
+  return n;
+}
+
+async function adoptCards(list, records, ctx, { complete, cards = cardsLink() }) {
+  const has = new Map(list.map((p) => [p.sku, p.barcode]));
+  const busy = (sku) => Boolean(has.get(sku) || (records[sku] && (records[sku].ntin || records[sku].nktRequestId || records[sku].status === 'done')));
+  const searched = await cards.searchMissing({ hasTime: () => ctx.left() > 150_000, skip: busy });
+  const ready = await cards.ready();
+  const adopted = ready.filter((c) => adoptCard(c, records, ctx)).length;
+  const released = releaseWaiting(list, records, ctx, { complete });
+  // шаг Kaspi перечитывает записи из хранилища; карточка отмечается только после сохранения записи
+  await flush(ctx);
+  await cards.markAdopted(ready);
+  return { searched, adopted, released };
+}
+
 // Vercel Cron каждые 30 минут.
 async function cron() {
   const ctx = createContext({ source: 'cron' });
@@ -856,12 +922,14 @@ async function cron() {
     const summary = { dryRun: ctx.dry, polled: 0, kaspi: 0, searched: 0, cabinet: '' };
     const cab = await store.cabinet().catch(() => null);
     const before = await store.records({ fresh: true });
-    const maxAge = Object.values(before).some(waitingCabinet) ? CABINET_PENDING_AGE_MS : CABINET_MAX_AGE_MS;
+    const maxAge = Object.values(before).some((r) => waitingCabinet(r) || (r.waitProduct && Date.now() - (r.waitSince || 0) < WAIT_PRODUCT_MS)) ? CABINET_PENDING_AGE_MS : CABINET_MAX_AGE_MS;
     if (products.workerConfig() && (!cab || Date.now() - (cab.at || 0) > maxAge)) {
       const r = await refreshCabinet({ timeoutMs: 120_000 }).catch((e) => ({ ok: false, error: errText(e) }));
       summary.cabinet = r.ok ? `обновлён: ${r.total}` : r.error;
     }
     const [{ list, cabinet }, records, settings] = await Promise.all([loadProducts(), store.records({ fresh: true }), store.settings()]);
+    // 00) опубликованные карточки «WB → Kaspi» с найденным NTIN
+    summary.cards = await adoptCards(list, records, ctx, { complete: Boolean(cabinet && cabinet.complete) }).catch((e) => { console.warn('[NTIN] cards', e && e.message); return { error: errText(e) }; });
     // 0) загрузки через кабинет: штрихкод появился у товара → «Готово»
     if (cabinet && cabinet.complete) summary.confirmed = confirmFromCabinet(list, records, ctx);
     // 1) заявки НКТ в работе (самые давно проверенные — первыми)
@@ -906,7 +974,7 @@ async function cron() {
 // и он не ждёт подтверждения после недавней загрузки.
 function kaspiAllQueue(list, records) {
   const has = new Map(list.map((p) => [p.sku, p.barcode]));
-  return Object.values(records).filter((r) => (r.status === 'found' || r.status === 'kaspi_error' || (r.status === 'kaspi_pending' && !waitingCabinet(r)))
+  return Object.values(records).filter((r) => !r.waitProduct && (r.status === 'found' || r.status === 'kaspi_error' || (r.status === 'kaspi_pending' && !waitingCabinet(r)))
     && codes.kaspiBarcodeOk(r.ntin) && (!has.get(r.sku) || staleBarcode(r, has.get(r.sku))));
 }
 
@@ -1081,6 +1149,7 @@ async function action(op, b = {}) {
       return withRecord(sku, async (rec, ctx) => {
         if (!codes.kaspiBarcodeOk(rec.ntin)) throw bad('У товара ещё нет NTIN');
         rec.status = 'found';
+        rec.waitProduct = false;
         await sendKaspi([rec], ctx);
       });
     case 'nkt-status':
@@ -1298,6 +1367,8 @@ module.exports = {
   aiChoice,
   chooseBest,
   sendAllKaspi,
+  cardsLink,
+  searchCard,
   confirmFromCabinet,
   kaspiVia,
   DEADLINE,
@@ -1315,5 +1386,5 @@ module.exports = {
   saveSettings,
   state,
   tab,
-  __test: { applyBest, bestCandidate, aiDecide, aiResolve, kaspiAllQueue, createContext, handleDuplicates, kaspiDue, pendingSearch, pollOne, processBatch, searchOne, sendKaspi, createOne, cleanOverrides },
+  __test: { adoptCard, adoptCards, releaseWaiting, applyBest, bestCandidate, aiDecide, aiResolve, kaspiAllQueue, createContext, handleDuplicates, kaspiDue, pendingSearch, pollOne, processBatch, searchOne, sendKaspi, createOne, cleanOverrides },
 };

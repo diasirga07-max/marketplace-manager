@@ -57,6 +57,7 @@ function createService({ store, wb, kaspi, ai, images, price, design, openaiImag
       kaspiError: c.kaspiError || '',
       updatedAt: c.updatedAt,
       priceRowAddedAt: (c.priceRow && c.priceRow.addedAt) || 0,
+      nkt: c.nkt ? { status: c.nkt.status, ntin: c.nkt.ntin || '' } : null,
     };
   }
 
@@ -556,7 +557,10 @@ function createService({ store, wb, kaspi, ai, images, price, design, openaiImag
       const c = list.find((x) => x.id === id);
       if (!c) throw bad('Карточка не найдена');
       if (fields.sku && list.some((x) => x.id !== id && x.sku === fields.sku)) throw bad(`Артикул ${fields.sku} уже используется в другой карточке`);
-      if ('isbn' in fields && fields.isbn !== (c.isbn || '')) c.isbnSource = fields.isbn ? 'manual' : '';
+      if ('isbn' in fields && fields.isbn !== (c.isbn || '')) {
+        c.isbnSource = fields.isbn ? 'manual' : '';
+        if (c.nkt && c.nkt.source !== 'manual' && !c.nkt.adoptedAt) delete c.nkt; // другой ISBN — искать в НКТ заново
+      }
       // a Russian text typed by hand is never replaced automatically (only by the «AI: KZ + RU» button)
       if ('description' in fields && fields.description !== cr.applyBlock(c.description, st) && !cr.splitLangs(plainDescription(fields.description, st)).kk) {
         c.auto = { ...(c.auto || {}), descManual: true };
@@ -585,6 +589,7 @@ function createService({ store, wb, kaspi, ai, images, price, design, openaiImag
       kaspiStatus: '',
       kaspiResult: null,
       priceRow: null,
+      ...(src.nkt ? { nkt: { ...src.nkt, adoptedAt: 0 } } : {}),
       createdAt: now(),
       updatedAt: now(),
     });
