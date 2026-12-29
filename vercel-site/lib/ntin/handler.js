@@ -77,6 +77,10 @@ async function handler(req, res) {
       if (!cronAuthorized(req)) return send(res, 401, { ok: false, error: 'Unauthorized' });
       return send(res, 200, await service.cron());
     }
+    if (op === 'cards-cron') {
+      if (!cronAuthorized(req)) return send(res, 401, { ok: false, error: 'Unauthorized' });
+      return send(res, 200, await service.cardsCron({ checkCards: () => (async () => require('../cards/handler').checkPending())().catch((e) => console.warn('[NTIN] статусы карточек', e.message)) }));
+    }
     if (op === 'health') {
       return send(res, 200, {
         ok: true,
@@ -121,7 +125,7 @@ async function handler(req, res) {
 }
 
 function isPublic(req) {
-  return Boolean(req.query && req.query.op === 'cron'); // cron checks CRON_SECRET itself
+  return Boolean(req.query && (req.query.op === 'cron' || req.query.op === 'cards-cron')); // cron checks CRON_SECRET itself
 }
 
 module.exports = { handler, isPublic, __test: { cronAuthorized, safeMessage } };

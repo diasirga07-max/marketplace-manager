@@ -322,4 +322,4 @@ function isPublic(req) {
   return op === 'health' || op === 'cron' || op === 'img' || op === 'kwb-auto-cron' || op === 'desc-cron' || op === 'cover-cron';
 }
 
-module.exports = { handler, isPublic, service, flip, kwb };
+module.exports = { checkPending: () => service.cron(), handler, isPublic, service, flip, kwb };
