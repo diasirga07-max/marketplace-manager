@@ -49,6 +49,8 @@ const limited = (res) => Boolean(res) && (Number(res.status) === 429 || /limit e
 const SAVE_EVERY_MS = 60_000;
 // Новый товар из «Копирования карточек»: столько ждём его в кабинете с проверкой раз в час, дальше — раз в 12 часов.
 const WAIT_PRODUCT_MS = 3 * 86_400_000;
+const FAST_WAIT_MS = 2 * 3600_000; // первые 2 часа — быстрый cron, раз в 3 минуты
+const FAST_CABINET_MS = 5 * 60_000;
 
 const STATUS = Object.freeze({
   no_barcode: 'Без штрихкода',
@@ -915,6 +917,75 @@ async function adoptCards(list, records, ctx, { complete, cards = cardsLink() })
   return { searched, adopted, released };
 }
 
+// Только что опубликованные товары: сначала API Kaspi — он сразу отвечает по каждому артикулу (OK / MASTER_SKU_NOT_FOUND).
+// OK → «Готово». Любой другой ответ ничего не портит: товар ждёт обычную запись через кабинет.
+async function sendNewViaApi(recs, ctx) {
+  const list = recs.filter((r) => r.waitProduct && codes.kaspiBarcodeOk(r.ntin)).slice(0, kaspi.BATCH);
+  if (!list.length || ctx.dry || !kaspi.configured()) return 0;
+  const items = list.map((r) => ({ masterSku: r.sku, barcode: r.ntin }));
+  let done = 0;
+  try {
+    const res = await kaspi.sendBatch(items);
+    const bySku = new Map(res.items.map((x) => [x.masterSku, x.status]));
+    for (const r of list) {
+      const status = bySku.get(r.sku) || '';
+      r.kaspiStatus = status || 'нет ответа';
+      if (kaspi.interpret(status).state === 'done') {
+        Object.assign(r, { status: 'done', doneAt: Date.now(), waitProduct: false, lastError: '', note: 'Записан сразу после публикации карточки' });
+        done += 1;
+      }
+      ctx.touch(r);
+    }
+    const text = res.items.map((x) => `${x.masterSku}:${x.status}`).join(', ');
+    console.log('[NTIN] новые карточки, API Kaspi:', text);
+    ctx.log({ action: `Новые карточки: штрихкод через API Kaspi (${list.length})`, target: 'kaspi', request: short(JSON.stringify(items), 900), response: short(text, 900), ok: done > 0 });
+  } catch (error) {
+    console.warn('[NTIN] новые карточки, API Kaspi:', errText(error));
+    ctx.log({ action: `Новые карточки: штрихкод через API Kaspi (${list.length})`, target: 'kaspi', response: errText(error), ok: false });
+  }
+  return done;
+}
+
+// Быстрый cron (раз в 3 минуты): карточка опубликована → штрихкод в Kaspi за минуты, а не за час.
+// Нечего ждать — одно чтение хранилища и выход.
+async function cardsCron({ checkCards = async () => {}, cards = cardsLink() } = {}) {
+  await checkCards(); // статусы «На проверке Kaspi»
+  const fast = (r) => r.waitProduct && Date.now() - (r.waitSince || 0) < FAST_WAIT_MS;
+  const [ready, known] = await Promise.all([cards.ready(), store.records()]);
+  if (!ready.length && !Object.values(known).some(fast)) return { ok: true, idle: true };
+  const ctx = createContext({ source: 'cards' });
+  const res = await tryLock('work', async () => {
+    const records = await store.records({ fresh: true });
+    const adopted = ready.filter((c) => adoptCard(c, records, ctx)).length;
+    await flush(ctx);
+    await cards.markAdopted(ready);
+    const waiting = () => Object.values(records).filter(fast);
+    const viaApi = await sendNewViaApi(waiting(), ctx);
+    let released = 0;
+    let sent = 0;
+    if (waiting().length && products.workerConfig()) {
+      const cab = await store.cabinet().catch(() => null);
+      if (!cab || Date.now() - (cab.at || 0) > FAST_CABINET_MS) {
+        const r = await refreshCabinet({ timeoutMs: 120_000 }).catch((e) => ({ ok: false, error: errText(e) }));
+        if (!r.ok) console.warn('[NTIN] кабинет:', r.error);
+      }
+      const { list, cabinet } = await loadProducts();
+      const names = waiting().map((r) => r.sku);
+      if (cabinet && cabinet.complete) released = releaseWaiting(list, records, ctx, { complete: true });
+      const due = names.map((s) => records[s]).filter((r) => kaspiDue(r));
+      if (due.length && ctx.left() > 40_000) {
+        const k = await tryLock('kaspi', () => sendKaspi(due, ctx), 200_000);
+        sent = k ? k.sent || 0 : 0;
+      }
+    }
+    await flush(ctx);
+    return { adopted, viaApi, released, sent, waiting: waiting().length };
+  });
+  const out = { ok: true, dryRun: ctx.dry, ...(res || { busy: true }), ms: Date.now() - ctx.started };
+  console.log('[NTIN] новые карточки', JSON.stringify(out));
+  return out;
+}
+
 // Vercel Cron каждые 30 минут.
 async function cron() {
   const ctx = createContext({ source: 'cron' });
@@ -1367,6 +1438,7 @@ module.exports = {
   aiChoice,
   chooseBest,
   sendAllKaspi,
+  cardsCron,
   cardsLink,
   searchCard,
   confirmFromCabinet,
@@ -1386,5 +1458,5 @@ module.exports = {
   saveSettings,
   state,
   tab,
-  __test: { adoptCard, adoptCards, releaseWaiting, applyBest, bestCandidate, aiDecide, aiResolve, kaspiAllQueue, createContext, handleDuplicates, kaspiDue, pendingSearch, pollOne, processBatch, searchOne, sendKaspi, createOne, cleanOverrides },
+  __test: { sendNewViaApi, adoptCard, adoptCards, releaseWaiting, applyBest, bestCandidate, aiDecide, aiResolve, kaspiAllQueue, createContext, handleDuplicates, kaspiDue, pendingSearch, pollOne, processBatch, searchOne, sendKaspi, createOne, cleanOverrides },
 };

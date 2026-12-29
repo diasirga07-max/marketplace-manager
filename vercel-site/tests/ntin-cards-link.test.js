@@ -102,3 +102,26 @@ test('cron ищет недавно опубликованные без резу�
   await createCardsLink({ store, search: async (r) => { seen.push(r.sku); return found(r); } }).searchMissing({ skip: (s) => s === 'S5' });
   assert.deepEqual(seen, ['S1']);
 });
+
+test('быстрый путь: API Kaspi OK → «Готово»; другой ответ или отказ → товар ждёт кабинет', async () => {
+  const kaspi = require('../lib/ntin/kaspi-nct');
+  const was = { send: kaspi.sendBatch, conf: kaspi.configured };
+  const rec = (sku) => ({ sku, ntin: NTIN, status: 'found', waitProduct: true });
+  const ctx = service.__test.createContext({ dry: false });
+  kaspi.configured = () => true;
+  try {
+    const a = rec('A'); const b = rec('B');
+    kaspi.sendBatch = async () => ({ items: [{ masterSku: 'A', status: 'OK' }, { masterSku: 'B', status: 'MASTER_SKU_NOT_FOUND' }] });
+    assert.equal(await service.__test.sendNewViaApi([a, b], ctx), 1);
+    assert.equal(a.status, 'done');
+    assert.equal(b.status, 'found');
+    assert.equal(b.waitProduct, true);
+    kaspi.sendBatch = async () => { throw new Error('403'); };
+    assert.equal(await service.__test.sendNewViaApi([b], ctx), 0);
+    assert.equal(b.status, 'found');
+    let called = false;
+    kaspi.sendBatch = async () => { called = true; return { items: [] }; };
+    await service.__test.sendNewViaApi([b], service.__test.createContext({ dry: true }));
+    assert.equal(called, false);
+  } finally { kaspi.sendBatch = was.send; kaspi.configured = was.conf; }
+});

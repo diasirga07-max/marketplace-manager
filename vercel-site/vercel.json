@@ -103,6 +103,10 @@
       "schedule": "11,41 * * * *"
     },
     {
+      "path": "/api/data?module=ntin&op=cards-cron",
+      "schedule": "*/3 * * * *"
+    },
+    {
       "path": "/api/cards?op=kwb-auto-cron",
       "schedule": "*/5 * * * *"
     },
