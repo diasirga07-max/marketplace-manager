@@ -24,6 +24,8 @@ async function api(op,{body,timeout=120000}={}){
   try{
     const r=await fetch(API+'?module=ntin&op='+encodeURIComponent(op),{method:body?'POST':'GET',headers:body?{'Content-Type':'application/json'}:{},body:body?JSON.stringify(body):undefined,cache:'no-store',signal:ctrl.signal});
     let j={};try{j=await r.json()}catch{throw new Error(`Сервер вернул HTTP ${r.status} без данных`)}
+    // «Проверить связь»: ok=false значит «часть проверок не прошла» — это результат с таблицей, а не ошибка запроса
+    if(r.ok&&Array.isArray(j.checks))return j;
     if(!r.ok||j.ok===false){if(r.status===401&&j.code==='access_required')throw new Error('Нужен код доступа GRANTS BOOK');const e=new Error(j.error||`HTTP ${r.status}`);e.status=r.status;throw e}
     return j;
   }catch(e){if(e.name==='AbortError')throw new Error('Сервер не ответил вовремя');throw e}
