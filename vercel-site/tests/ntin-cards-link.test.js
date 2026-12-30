@@ -141,3 +141,13 @@ test('несколько похожих: сам привязывается са�
   assert.equal(pickBest(manual), manual);
   assert.equal(pickBest({ status: 'need_choice', candidates: [] }).status, 'need_choice');
 });
+
+test('новая карточка: кандидат 50–59 % сам не привязывается, остаётся на выбор', () => {
+  const { pickBest } = require('../lib/ntin/cards-link');
+  const low = pickBest({ status: 'need_choice', candidates: [{ ntin: NTIN, name: 'A', score: 0.55 }] });
+  assert.equal(low.status, 'need_choice');
+  assert.equal(low.ntin, undefined);
+  const mixed = pickBest({ status: 'need_choice', candidates: [{ ntin: NTIN, name: 'A', score: 0.58 }, { ntin: NTIN2, name: 'B', score: 0.6 }] });
+  assert.equal(mixed.status, 'found');
+  assert.equal(mixed.ntin, NTIN2);
+});
