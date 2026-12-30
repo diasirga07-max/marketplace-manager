@@ -52,7 +52,7 @@ test('нормализация названий: регистр, ё, кавыч�
   assert.ok(match.similarity('Мастер и Маргарита', 'Собачье сердце') < 0.6);
 });
 
-test('решение по названию: выше порога (80 %) — авто; 60–80 % — выбор; ниже 60 % — нет в НКТ', () => {
+test('решение по названию: выше порога (80 %) — авто; 50–80 % — выбор; ниже 50 % — нет в НКТ', () => {
   const items = [
     { ntin: '0200256359062', nameRu: 'Книга: Мастер и Маргарита, Булгаков М.' },
     { ntin: '0200000000001', nameRu: 'Собачье сердце' },
@@ -71,6 +71,14 @@ test('решение по названию: выше порога (80 %) — а�
   const mid = match.decide({ name: 'Мастер и Маргарита' }, [{ ntin: '0200256359062', nameRu: 'Мастер и Маргарита. Булгаков М.А.' }]);
   assert.equal(mid.decision, 'choice');
   assert.ok(mid.candidates[0].score >= 0.6 && mid.candidates[0].score <= 0.8);
+  // 50–60 % → тоже выбор, ниже 50 % → нет в НКТ
+  const low = match.decide({ name: 'Мастер и Маргарита' }, [{ ntin: '0200256359062', nameRu: 'Мастер Маргарита роман классика проза СССР' }]);
+  assert.equal(low.decision, 'choice');
+  assert.ok(low.candidates[0].score >= 0.5 && low.candidates[0].score < 0.6, String(low.candidates[0].score));
+  // в «Нужен выбор» первым — лучший по тем же признакам
+  const same = { nameRu: 'Мастер и Маргарита. Булгаков М.А.' };
+  const order = match.decide({ name: 'Мастер и Маргарита', publisher: 'Эксмо' }, [{ ...same, ntin: 'C1' }, { ...same, ntin: 'C2', gtin: '9785699815272' }, { ...same, ntin: 'C3', brand: 'ЭКСМО' }]);
+  assert.deepEqual(order.candidates.map((c) => c.ntin), ['C3', 'C2', 'C1']);
   // выключенная автопривязка → выбор
   assert.equal(match.decide({ name: 'Мастер и Маргарита' }, items.slice(0, 1), { autoName: false }).decision, 'choice');
   // ничего похожего → none
@@ -675,16 +683,23 @@ test('дубли НКТ: лучший дубль выше 80 → USE_EXISTING с
     await service.__test.handleDuplicates(rec2, ctx);
     assert.equal(calls.length, 1);
     assert.equal(rec2.status, 'nkt_duplicates');
+    // граница 80 не зависит от порога автопривязки
+    undo.push(stub(store, 'settings', async () => ({ autoThreshold: 50 })));
+    dups = [{ ntin: '0200256359062', name: 'Мастер и Маргарита', similarity: 70 }];
+    await service.__test.handleDuplicates({ sku: 'D3', nktRequestId: '79', name: 'Мастер и Маргарита' }, ctx);
+    assert.equal(calls.length, 1);
   } finally { undo.reverse().forEach((u) => u()); }
 });
 
-test('порог автопривязки в настройках: 60–99, по умолчанию 80', async () => {
+test('порог автопривязки в настройках: 50–99, по умолчанию 80', async () => {
   let saved = null;
   const undo = [stub(store, 'saveSettings', async (p) => { saved = p; return { settings: { autoThreshold: 80, ...p } }; })];
   try {
     await service.saveSettings({ autoThreshold: '85' });
     assert.deepEqual(saved, { autoThreshold: 85 });
-    await assert.rejects(service.saveSettings({ autoThreshold: 40 }), /от 60 до 99/);
+    await assert.rejects(service.saveSettings({ autoThreshold: 40 }), /от 50 до 99/);
+    await service.saveSettings({ autoThreshold: 50 });
+    assert.deepEqual(saved, { autoThreshold: 50 });
   } finally { undo.forEach((u) => u()); }
 });
 
@@ -722,6 +737,34 @@ test('«Исправить» автопривязку: новый NTIN уход�
   } finally {
     undo.reverse().forEach((u) => u());
     for (const [k, v] of [['KASPI_WORKER_URL', env.url], ['GB_ACCESS_CODE', env.code], ['NTIN_DRY_RUN', env.dry]]) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
+  }
+});
+
+test('«Искать» по строке: привязалось выше порога — NTIN сразу уходит в Kaspi', async () => {
+  const sent = [];
+  const keys = ['KASPI_WORKER_URL', 'GB_ACCESS_CODE', 'NTIN_DRY_RUN'];
+  const env = keys.map((k) => process.env[k]);
+  Object.assign(process.env, { KASPI_WORKER_URL: 'https://worker.example', GB_ACCESS_CODE: 'test-secret', NTIN_DRY_RUN: 'false' });
+  const undo = [
+    stub(store, 'records', async () => ({ Q1: { sku: 'Q1', name: 'Мастер и Маргарита', status: 'no_barcode', enrichedAt: 1 } })),
+    stub(store, 'settings', async () => ({ autoName: true, ai: false, autoThreshold: 80 })),
+    stub(store, 'saveRecords', async () => ({ persisted: true })),
+    stub(store, 'appendLog', async () => {}),
+    stub(store, 'hasLock', async () => false),
+    stub(store, 'setLock', async () => {}),
+    stub(store, 'releaseLock', async () => {}),
+    stub(products, 'generatedIsbns', async () => new Set()),
+    stub(products, 'uploadViaWorker', async (items) => { sent.push(items); return { accepted: true, status: 200 }; }),
+    stub(nkt, 'searchPublic', async () => ({ total: 1, items: [{ ntin: '0200256359062', nameRu: 'Мастер и Маргарита' }] })),
+  ];
+  try {
+    const r = await service.action('search', { sku: 'Q1' });
+    assert.deepEqual(sent, [[{ sku: 'Q1', barcode: '0200256359062' }]]);
+    assert.equal(r.record.status, 'kaspi_pending');
+    assert.equal(r.record.matchScore, 1);
+  } finally {
+    undo.reverse().forEach((u) => u());
+    keys.forEach((k, i) => { if (env[i] === undefined) delete process.env[k]; else process.env[k] = env[i]; });
   }
 });
 

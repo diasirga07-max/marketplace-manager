@@ -5,7 +5,7 @@
 
 const AUTO_SCORE = 0.92; // «уверенное» совпадение названий (решение по дублю на ручной проверке и т.п.)
 const AUTO_THRESHOLD = 80; // порог автопривязки по умолчанию, %: лучший кандидат ВЫШЕ порога → привязать
-const MIN_SCORE = 0.6; // ниже — «Нет в НКТ»
+const MIN_SCORE = 0.5; // ниже — «Нет в НКТ»
 const MAX_CANDIDATES = 5;
 
 const PREFIX_RE = /^(?:книга|кітап|кітабы|книжка|комикс|манга|набор книг|комплект книг)\s*[:.\-–—]?\s*/i;
@@ -150,7 +150,7 @@ function threshold(value) {
   return n > 1 ? n / 100 : n;
 }
 
-// Несколько кандидатов выше порога — порядок: схожесть (целые %) → автор → издательство/бренд → язык →
+// Порядок кандидатов (и для автопривязки, и в «Нужен выбор»): схожесть (целые %) → автор → издательство/бренд → язык →
 // у карточки есть GTIN → самая свежая карточка.
 function rankStrong(product, list) {
   const lang = langOf(product.language, product.title || product.name);
@@ -171,8 +171,8 @@ const WHY = [['author', 'автор'], ['publisher', 'издательство']
 
 // Кандидаты поиска НКТ → решение по названию.
 //   { decision: 'auto', pick, reason } — лучший кандидат выше порога (по умолчанию 80 %) и автопривязка включена;
-//   { decision: 'choice', candidates } — есть ≥ 60 %;
-//   { decision: 'none' } — нет ни одного ≥ 60 %.
+//   { decision: 'choice', candidates } — есть ≥ 50 %, лучший — первым (порядок rankStrong);
+//   { decision: 'none' } — нет ни одного ≥ 50 %.
 function decide(product, items, { autoName = true, threshold: limit } = {}) {
   const scored = (Array.isArray(items) ? items : [])
     .filter((c) => c && c.ntin)
@@ -190,7 +190,7 @@ function decide(product, items, { autoName = true, threshold: limit } = {}) {
     }
     return { decision: 'auto', pick: first.c, reason, strong: strong.length, scored };
   }
-  const good = scored.filter((c) => c.score >= MIN_SCORE).slice(0, MAX_CANDIDATES);
+  const good = rankStrong(product, scored.filter((c) => c.score >= MIN_SCORE)).slice(0, MAX_CANDIDATES).map((k) => k.c);
   if (good.length) return { decision: 'choice', candidates: good, scored };
   return { decision: 'none', scored };
 }

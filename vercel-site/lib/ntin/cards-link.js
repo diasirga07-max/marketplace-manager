@@ -47,11 +47,13 @@ function toRecord(card, code = '') {
 }
 
 // Несколько похожих → сам привязывается тот, у кого выше схожесть (при равной — совпал автор, затем порядок НКТ).
-// Кандидаты ниже 60 % сюда не попадают (match.MIN_SCORE) — это «Нет в НКТ».
+// Сам — только от 60 %: «Нужен выбор» в разделе NTIN начинается с 50 % (match.MIN_SCORE), но кандидат 50–59 %
+// у новой карточки остаётся на выбор, а не уходит в Kaspi автоматически.
+const AUTO_PICK_MIN = 0.6;
 function pickBest(nkt) {
   if (!nkt || nkt.status !== 'need_choice') return nkt;
   const score = (c) => (c.score == null ? -1 : Number(c.score) || 0);
-  const best = (nkt.candidates || []).filter((c) => c && codes.validNtin(c.ntin))
+  const best = (nkt.candidates || []).filter((c) => c && codes.validNtin(c.ntin) && score(c) >= AUTO_PICK_MIN)
     .sort((a, b) => score(b) - score(a) || (b.authorOk === true) - (a.authorOk === true))[0];
   if (!best) return nkt;
   return { ...nkt, status: 'found', ntin: best.ntin, name: best.name || '', url: best.url || '', source: 'best', score: best.score == null ? null : best.score, error: '' };
