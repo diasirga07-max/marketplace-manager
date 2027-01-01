@@ -20,6 +20,11 @@ function apiKey() {
 // wait for the same refusal again.
 const DOWN = globalThis.__GB_CARDS_AI_DOWN || (globalThis.__GB_CARDS_AI_DOWN = { until: 0, reason: '', model: '' });
 
+// Paid key of another tariff (GEMINI_API_KEY_PAID): card texts only, and only when the free limit is over. The cheapest model first.
+const PAID = { until: 0, reason: '', model: '' };
+const PAID_MODELS = ['gemini-3.1-flash-lite', 'gemini-3.5-flash-lite'];
+const paidKey = () => String(process.env.GEMINI_API_KEY_PAID || '').trim();
+
 function friendly(status, message) {
   if (status === 429 || /quota|RESOURCE_EXHAUSTED/i.test(message)) return 'AI недоступен: исчерпан лимит Gemini';
   if (status === 400 && /API key/i.test(message)) return 'AI недоступен: неверный GEMINI_API_KEY';
@@ -27,10 +32,10 @@ function friendly(status, message) {
   return `AI недоступен: ошибка Gemini ${status}`;
 }
 
-async function callModel(model, system, user, { maxTokens, timeout, signal, json }) {
+async function callModel(key, model, system, user, { maxTokens, timeout, signal, json }) {
   const r = await fetch(`${GEMINI}/${encodeURIComponent(model)}:generateContent`, {
     method: 'POST',
-    headers: { 'x-goog-api-key': apiKey(), 'Content-Type': 'application/json' },
+    headers: { 'x-goog-api-key': key, 'Content-Type': 'application/json' },
     body: JSON.stringify({
       systemInstruction: { parts: [{ text: system }] },
       contents: [{ role: 'user', parts: [{ text: user }] }],
@@ -47,15 +52,15 @@ async function callModel(model, system, user, { maxTokens, timeout, signal, json
 // day: the daily quota is over; checked again every 10 minutes, so paid billing starts working without a redeploy.
 const COOL_MS = { missing: 60 * 60_000, day: 10 * 60_000, quota: 60_000, busy: 30_000 };
 
-function cooling() {
-  return DOWN.cool || (DOWN.cool = {});
+function cooling(state) {
+  return state.cool || (state.cool = {});
 }
 
-function modelOrder() {
-  const cool = cooling();
+function modelOrder(state, models) {
+  const cool = cooling(state);
   const t = Date.now();
   const rest = (m) => (cool[m] && cool[m].until > t ? cool[m] : null);
-  const list = [...new Set(MODELS)].filter((m) => !(rest(m) && rest(m).why === 'missing'));
+  const list = [...new Set(models)].filter((m) => !(rest(m) && rest(m).why === 'missing'));
   return [...list.filter((m) => !rest(m)), ...list.filter((m) => rest(m))];
 }
 
@@ -64,18 +69,21 @@ const sleep = (ms) => new Promise((resolve) => { setTimeout(resolve, ms); });
 // req is unused (kept for the call sites); json: ask Gemini for a JSON answer.
 // timeout is the limit for the WHOLE call, retries included; attemptTimeout — for one request.
 // Overload (503) is frequent and short: the next model is asked at once, then a second round after a pause.
-async function geminiChat(req, system, user, { maxTokens = 2000, timeout = 20000, attemptTimeout = Math.max(12_000, timeout / 2), signal, json = false } = {}) {
-  if (!apiKey()) throw new Error('AI недоступен: нет ключа GEMINI_API_KEY');
-  if (DOWN.until > Date.now()) throw new Error(DOWN.reason);
+async function geminiChat(req, system, user, { maxTokens = 2000, timeout = 20000, attemptTimeout = Math.max(12_000, timeout / 2), signal, json = false, paid = false } = {}) {
+  const key = paid ? paidKey() : apiKey();
+  const state = paid ? PAID : DOWN;
+  const list = paid ? PAID_MODELS : MODELS;
+  if (!key) throw new Error('AI недоступен: нет ключа GEMINI_API_KEY');
+  if (state.until > Date.now()) throw new Error(state.reason);
   const deadline = Date.now() + timeout;
-  const cool = (model, why) => { cooling()[model] = { why, until: Date.now() + COOL_MS[why] }; };
+  const cool = (model, why) => { cooling(state)[model] = { why, until: Date.now() + COOL_MS[why] }; };
   let lastReason = '';
   for (let round = 0; round < 2; round += 1) {
     if (round) {
       if (deadline - Date.now() < 3000) break;
       await sleep(800);
     }
-    const models = modelOrder();
+    const models = modelOrder(state, list);
     let quota = 0;
     let daily = 0;
     let quotaReason = '';
@@ -85,7 +93,7 @@ async function geminiChat(req, system, user, { maxTokens = 2000, timeout = 20000
       if (left < 1000) break;
       let res;
       try {
-        res = await callModel(model, system, user, { maxTokens, timeout: Math.round(Math.min(left, attemptTimeout)), signal, json });
+        res = await callModel(key, model, system, user, { maxTokens, timeout: Math.round(Math.min(left, attemptTimeout)), signal, json });
       } catch (error) {
         if (signal && signal.aborted) throw new Error(`AI недоступен: Gemini не ответил за ${Math.round(timeout / 1000)} с`);
         const slow = error && (error.name === 'TimeoutError' || error.name === 'AbortError');
@@ -103,34 +111,38 @@ async function geminiChat(req, system, user, { maxTokens = 2000, timeout = 20000
         console.warn(`[cards] Gemini ${model} ${r.status}: ${limits.length ? limits.join(', ') : message.slice(0, 200)}`);
         if (r.status === 429) { quota += 1; quotaReason = reason; lastReason = reason; const day = limits.some((q) => /PerDay/i.test(q)); if (day) daily += 1; cool(model, day ? 'day' : 'quota'); continue; }
         if (r.status >= 500) { lastReason = 'AI недоступен: Gemini перегружен, попробуйте через минуту'; cool(model, 'busy'); continue; }
-        if ([400, 401, 403].includes(r.status)) Object.assign(DOWN, { until: Date.now() + 10 * 60_000, reason });
+        if ([400, 401, 403].includes(r.status)) Object.assign(state, { until: Date.now() + 10 * 60_000, reason });
         throw new Error(reason);
       }
       const parts = (body.candidates && body.candidates[0] && body.candidates[0].content && body.candidates[0].content.parts) || [];
       const text = parts.map((p) => p.text || '').join('').trim();
       if (!text) { lastReason = 'AI недоступен: пустой ответ Gemini'; continue; }
-      DOWN.model = model;
-      delete cooling()[model];
+      state.model = model;
+      delete cooling(state)[model];
+      if (paid) {
+        const u = body.usageMetadata || {};
+        console.log(`[cards] ответил платный Gemini ${model}: вход ${u.promptTokenCount || 0}, выход ${(u.candidatesTokenCount || 0) + (u.thoughtsTokenCount || 0)} токенов`);
+      }
       return text;
     }
-    const available = modelOrder().length;
+    const available = modelOrder(state, list).length;
     if (!available) break;
     if (quota >= available) { // every model is out of quota: no point in asking again right away
-      Object.assign(DOWN, { until: Date.now() + (daily >= available ? COOL_MS.day : COOL_MS.quota), reason: quotaReason });
+      Object.assign(state, { until: Date.now() + (daily >= available ? COOL_MS.day : COOL_MS.quota), reason: quotaReason });
       throw new Error(quotaReason);
     }
   }
   throw new Error(lastReason || 'AI недоступен: модель Gemini Flash-Lite не найдена');
 }
 
-// Gemini, then (only with dahl: true) the reserve AIs within the same total time: Groq, Agnes AI, then Dahl.
+// Gemini, then (only with dahl: true) the reserve AIs within the same total time: the paid Gemini key, Groq, Agnes AI, then Dahl.
 // Agnes goes first: it answers in seconds, while the free Dahl is often full or silent until the time is over.
 // dahl: true is for product cards only: buyers' reviews and messages must never go to the reserve AIs.
 const AGNES_MS = 14_000;
 
 async function chat(req, system, user, { dahl: allowReserve = false, agnesTimeout = AGNES_MS, ...opts } = {}) {
   const deadline = Date.now() + (opts.timeout || 20000);
-  const reserve = allowReserve && (Boolean(String(process.env.AGNES_API_KEY || '').trim()) || groq.configured() || dahl.configured());
+  const reserve = allowReserve && (Boolean(String(process.env.AGNES_API_KEY || '').trim()) || Boolean(paidKey()) || groq.configured() || dahl.configured());
   const left = () => deadline - Date.now();
   const stop = () => left() < 3000 || Boolean(opts.signal && opts.signal.aborted);
   const reasons = [];
@@ -142,7 +154,14 @@ async function chat(req, system, user, { dahl: allowReserve = false, agnesTimeou
     if (!reserve || stop()) throw error;
     reasons.push(error.message);
   }
-  if (groq.configured()) {
+  if (paidKey()) {
+    try {
+      return await geminiChat(req, system, user, { ...opts, timeout: Math.max(5000, left() - agnesTimeout), paid: true });
+    } catch (error) {
+      reasons.push(error.message.replace(/^AI недоступен: /, 'платный ключ: '));
+    }
+  }
+  if (groq.configured() && !stop()) {
     try {
       return await groq.chat(system, user, { maxTokens: opts.maxTokens, timeout: left(), signal: opts.signal });
     } catch (error) {
@@ -174,7 +193,7 @@ async function chat(req, system, user, { dahl: allowReserve = false, agnesTimeou
 // How long until some text AI can take a card text, 0 — now. Dahl is not counted: its free places open at random.
 function busyFor() {
   const until = (t) => Math.max(0, t - Date.now());
-  const waits = [apiKey() ? until(DOWN.until) : Infinity, groq.waitMs()];
+  const waits = [apiKey() ? until(DOWN.until) : Infinity, paidKey() ? until(PAID.until) : Infinity, groq.waitMs()];
   if (String(process.env.AGNES_API_KEY || '').trim()) waits.push(require('./design').agnesTextWait());
   const ms = Math.min(...waits);
   return Number.isFinite(ms) ? ms : 0;

@@ -6,7 +6,7 @@ const groq = require('../lib/cards/groq');
 const dahl = require('../lib/cards/dahl');
 const design = require('../lib/cards/design');
 
-const KEYS = ['GEMINI_API_KEY', 'GROQ_API_KEY', 'GROQ_MODEL', 'AGNES_API_KEY', 'DAHL_API_KEY', 'DAHL_MODEL'];
+const KEYS = ['GEMINI_API_KEY', 'GEMINI_API_KEY_PAID', 'GROQ_API_KEY', 'GROQ_MODEL', 'AGNES_API_KEY', 'DAHL_API_KEY', 'DAHL_MODEL'];
 const ok = (content, finish = 'stop', total = 900) => ({ ok: true, status: 200, json: async () => ({ usage: { total_tokens: total, completion_tokens: 200 }, choices: [{ finish_reason: finish, message: { content } }] }) });
 const no = (status, message = '', retry) => ({ ok: false, status, headers: new Headers(retry ? { 'retry-after': String(retry) } : {}), json: async () => ({ error: { message } }), text: async () => JSON.stringify({ error: { message } }) });
 const geminiDay = { ok: false, status: 429, json: async () => ({ error: { message: 'quota', details: [{ violations: [{ quotaId: 'GenerateRequestsPerDayPerProjectPerModel-FreeTier' }] }] } }) };
@@ -107,4 +107,29 @@ test('Dahl full on every model → not asked again until Retry-After', () => san
   const n = calls;
   await assert.rejects(dahl.chat('s', 'u'), /слишком много запросов/);
   assert.equal(calls, n);
+}));
+
+test('paid Gemini key: only after the free limit, only for cards; refused → Groq', () => sandbox({ GEMINI_API_KEY: 'free', GEMINI_API_KEY_PAID: 'paid', GROQ_API_KEY: 'gk' }, async (ai) => {
+  const asked = [];
+  let freeOk = true;
+  let paidOk = true;
+  const text = { ok: true, status: 200, json: async () => ({ candidates: [{ content: { parts: [{ text: 'Книга' }] } }] }) };
+  global.fetch = async (url, init) => {
+    if (/groq/.test(url)) { asked.push('groq'); return ok('Книга'); }
+    const key = init.headers['x-goog-api-key'];
+    asked.push(key);
+    return (key === 'free' ? freeOk : paidOk) ? text : geminiDay;
+  };
+  await ai.rewriteTitle({}, { title: 'x' });
+  assert.deepEqual(asked, ['free']);
+  freeOk = false;
+  await ai.rewriteTitle({}, { title: 'x' });
+  assert.equal(asked.at(-1), 'paid');
+  assert.equal(asked.filter((x) => x === 'paid').length, 1);
+  assert.equal(ai.busyFor(), 0);
+  await assert.rejects(ai.chat(null, 's', 'отзыв покупателя'), /лимит Gemini$/);
+  assert.equal(asked.filter((x) => x === 'paid').length, 1);
+  paidOk = false;
+  await ai.rewriteTitle({}, { title: 'x' });
+  assert.equal(asked.at(-1), 'groq');
 }));
