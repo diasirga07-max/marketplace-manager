@@ -22,7 +22,7 @@ stub('@vercel/blob', {
 });
 stub('../lib/cards/store', { durable: () => true, get: (k) => sheet(k), set: async () => ({ persisted: true }), status: () => ({}) });
 process.env.BLOB_READ_WRITE_TOKEN = 'vercel_blob_rw_test_secret';
-global.fetch = async (url) => { const b = [...blobs.values()].find((x) => x.url === url); return { ok: Boolean(b), status: b ? 200 : 404, json: async () => JSON.parse(b.body) }; };
+global.fetch = async (url) => { const b = [...blobs.values()].find((x) => x.url === url); return { ok: Boolean(b), status: b ? 200 : 404, arrayBuffer: async () => Buffer.from(b.body) }; };
 // Every load is another server instance with its own memory.
 const instance = () => {
   delete globalThis.__GB_CARDS_BLOB_MEM;
@@ -93,4 +93,13 @@ test('an object returned to a caller is not the copy the next save is built on',
   (await s.getValue('mass-own', []))[0].name = 'испорчено';
   await updateList(s, 'mass-own', (list) => { list.push({ id: 2 }); });
   assert.equal((await instance().getValue('mass-own', [], { fresh: true }))[0].name, 'a');
+});
+
+test('a gzipped version is read like a plain one', async () => {
+  const s = instance();
+  const name = `${s.__test.prefix('mass-gz')}${'1'.padStart(15, '0')}-next.json`;
+  blobs.set(name, { pathname: name, url: `https://blob.test/${name}`, body: require('node:zlib').gzipSync(JSON.stringify({ savedAt: 1, value: [{ id: 'қ' }] })), uploadedAt: new Date() });
+  assert.deepEqual(await s.getValue('mass-gz', [], { fresh: true }), [{ id: 'қ' }]);
+  await updateList(s, 'mass-gz', (list) => { list.push({ id: 2 }); });
+  assert.equal((await instance().getValue('mass-gz', [], { fresh: true })).length, 2);
 });

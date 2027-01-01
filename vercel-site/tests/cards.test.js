@@ -471,7 +471,7 @@ test('blob store: versions are immutable, latest wins, sheet copy runs in backgr
   } };
   delete require.cache[require.resolve('../lib/cards/blob-store')];
   const realFetch = global.fetch;
-  global.fetch = async (url) => { const b = [...blobs.values()].find((x) => x.url === url); return { ok: Boolean(b), status: b ? 200 : 404, json: async () => JSON.parse(b.body) }; };
+  global.fetch = async (url) => { const b = [...blobs.values()].find((x) => x.url === url); return { ok: Boolean(b), status: b ? 200 : 404, arrayBuffer: async () => Buffer.from(b.body) }; };
   process.env.BLOB_READ_WRITE_TOKEN = 'vercel_blob_rw_test_secret';
   try {
     const store = require('../lib/cards/blob-store');
