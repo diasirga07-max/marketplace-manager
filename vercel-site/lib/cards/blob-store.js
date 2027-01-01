@@ -11,7 +11,11 @@
 
 const { AsyncLocalStorage } = require('node:async_hooks');
 const crypto = require('node:crypto');
+const { promisify } = require('node:util');
+const zlib = require('node:zlib');
 const sheetStore = require('./store');
+
+const gunzip = promisify(zlib.gunzip);
 
 const KEEP = 5;
 const KEEP_MS = 10 * 60_000; // a version is not deleted while a slow request may still be building on it
@@ -58,10 +62,16 @@ async function versions(key) {
   return out.sort((a, b) => (a.pathname < b.pathname ? -1 : 1));
 }
 
-async function readBlob(url) {
+// A version is plain JSON or the same JSON gzipped (first two bytes 1f 8b): both are understood.
+async function downloadText(url) {
   const r = await fetch(url, { cache: 'no-store', signal: AbortSignal.timeout(10000) });
   if (!r.ok) throw new Error(`Blob ${r.status}`);
-  return r.json();
+  const data = Buffer.from(await r.arrayBuffer());
+  return (data[0] === 0x1f && data[1] === 0x8b ? await gunzip(data) : data).toString('utf8');
+}
+
+async function readBlob(url) {
+  return JSON.parse(await downloadText(url));
 }
 
 // The newest version as text. Versions never change, so the same name means the same content: no second download.
@@ -70,7 +80,7 @@ const RAW = new Map(); // key → { pathname, text }
 async function readText(key, latest) {
   const raw = RAW.get(key);
   if (raw && raw.pathname === latest.pathname) return raw.text;
-  const text = JSON.stringify(await readBlob(latest.url));
+  const text = await downloadText(latest.url);
   RAW.set(key, { pathname: latest.pathname, text });
   return text;
 }
