@@ -926,7 +926,7 @@ function createService({ store, wb, kaspi, ai, images, price, design, openaiImag
     } catch (error) {
       const pause = COVER_PAUSE.has(error.code);
       await setCover((x) => ({ tries: (x.tries || 1) - (pause ? 1 : 0), state: pause ? 'pause' : 'error', at: now(), ...(pause && error.retryMs ? { pauseMs: error.retryMs } : {}), error: String(error.message || error).slice(0, 300) }));
-      return { error: error.message, ...(pause ? { wait: error.retryMs || COVER_PAUSE_MS, rate: Boolean(error.retryMs) } : {}) };
+      return { error: error.message, ...(pause ? { wait: error.retryMs || COVER_PAUSE_MS, rate: Boolean(error.retryMs && !error.textOnly) } : {}) };
     }
   }
 

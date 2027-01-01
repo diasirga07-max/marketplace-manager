@@ -1307,7 +1307,7 @@ test('Dahl reserve: only after Gemini fails, only for cards, key stays in the he
   }
 });
 
-test('reserve order for card fields: Gemini limit → Agnes AI; Agnes limit → Dahl, and Agnes rests', async () => {
+test('reserve order for card fields: Gemini limit → Agnes AI; Agnes limit → Dahl, and Agnes is not asked for a while', async () => {
   const realFetch = global.fetch;
   const keys = ['GEMINI_API_KEY', 'DAHL_API_KEY', 'AGNES_API_KEY'];
   const saved = Object.fromEntries(keys.map((k) => [k, process.env[k]]));
@@ -1331,6 +1331,7 @@ test('reserve order for card fields: Gemini limit → Agnes AI; Agnes limit → 
     assert.deepEqual(await ask(), { pages: { value: ['64'], sure: true } });
     assert.deepEqual(asked, ['agnes']);
     agnesOk = false;
+    design.__test.TURNS.blockMs = 60_000;
     assert.deepEqual(await ask(), { pages: { value: ['64'], sure: true } });
     await ask();
     assert.deepEqual(asked, ['agnes', 'agnes', 'dahl', 'dahl']);
@@ -1340,6 +1341,26 @@ test('reserve order for card fields: Gemini limit → Agnes AI; Agnes limit → 
     global.fetch = realFetch;
     for (const k of keys) { if (saved[k] === undefined) delete process.env[k]; else process.env[k] = saved[k]; }
     reset();
+    Object.assign(design.__test.TURNS, { times: [], blockedUntil: 0, blockMs: 10_000 });
+  }
+});
+
+test('Agnes text requests wait for their turn instead of being refused', async () => {
+  const { TURNS } = design.__test;
+  const env = { k: process.env.AGNES_API_KEY, rpm: process.env.AGNES_TEXT_RPM };
+  Object.assign(process.env, { AGNES_API_KEY: 'a', AGNES_TEXT_RPM: '3' });
+  const now = Date.now();
+  let sent = 0;
+  const fetchImpl = async () => { sent += 1; return { ok: true, status: 200, text: async () => JSON.stringify({ choices: [{ message: { content: 'ok' } }] }) }; };
+  try {
+    Object.assign(TURNS, { times: [now - 59_900, now - 100, now - 50], blockedUntil: 0 });
+    assert.equal(await design.agnesChat('s', 'u', { fetchImpl, timeout: 4000 }), 'ok');
+    assert.ok(Date.now() - now >= 90, 'waited until the oldest request left the minute');
+    await assert.rejects(design.agnesChat('s', 'u', { fetchImpl, timeout: 4000 }), (e) => e.code === 'ai_quota' && e.retryMs > 50_000);
+    assert.equal(sent, 1, 'a request without a turn is not sent');
+  } finally {
+    Object.assign(TURNS, { times: [], blockedUntil: 0 });
+    for (const [k, v] of [['AGNES_API_KEY', env.k], ['AGNES_TEXT_RPM', env.rpm]]) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
   }
 });
 
