@@ -124,8 +124,6 @@ async function geminiChat(req, system, user, { maxTokens = 2000, timeout = 20000
 // Agnes goes first: it answers in seconds, while the free Dahl is often full or silent until the time is over.
 // dahl: true is for product cards only: buyers' reviews and messages must never go to the reserve AIs.
 const AGNES_MS = 14_000;
-const AGNES_REST_MS = 20_000;
-const AGNES = { until: 0 }; // «too many requests»: a short rest, the covers need Agnes too
 
 async function chat(req, system, user, { dahl: allowReserve = false, agnesTimeout = AGNES_MS, ...opts } = {}) {
   const deadline = Date.now() + (opts.timeout || 20000);
@@ -134,22 +132,21 @@ async function chat(req, system, user, { dahl: allowReserve = false, agnesTimeou
   const stop = () => left() < 3000 || Boolean(opts.signal && opts.signal.aborted);
   const reasons = [];
   try {
-    // a silent Gemini must leave time for the reserve
+    // a silent Gemini must leave agnesTimeout for the reserve
     const own = reserve ? { ...opts, timeout: Math.max(8000, (opts.timeout || 20000) - agnesTimeout) } : opts;
     return await geminiChat(req, system, user, own);
   } catch (error) {
     if (!reserve || stop()) throw error;
     reasons.push(error.message);
   }
-  if (String(process.env.AGNES_API_KEY || '').trim() && AGNES.until <= Date.now()) {
+  if (String(process.env.AGNES_API_KEY || '').trim()) {
     const design = require('./design'); // lazy: sharp is heavy
     const t = Date.now();
     try {
-      const out = await design.agnesChat(system, user, { maxTokens: opts.maxTokens, timeout: Math.min(left(), agnesTimeout), temperature: 0.2 });
+      const out = await design.agnesChat(system, user, { maxTokens: opts.maxTokens, timeout: left(), temperature: 0.2 });
       console.log(`[cards] ${reasons[0]} — ответил запасной Agnes AI за ${Date.now() - t}ms`);
       return out;
     } catch (error) {
-      if (error.code === 'ai_quota') AGNES.until = Date.now() + AGNES_REST_MS;
       console.warn(`[cards] запасной Agnes AI: ${error.message}`);
       reasons.push(error.message);
     }

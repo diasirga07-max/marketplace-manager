@@ -143,8 +143,40 @@ function agnesTextModel() {
   return String(process.env.AGNES_TEXT_MODEL || '').trim() || AGNES_TEXT_DEFAULT;
 }
 
-// Agnes chat (OpenAI-compatible /v1/chat/completions) for the design plan.
-async function agnesChat(system, user, { maxTokens = 1500, timeout = 25000, temperature = 0.6, fetchImpl = fetch } = {}) {
+// The free plan of Agnes takes about 20 text requests a minute. Extra ones are not sent to be refused: they wait for
+// their turn here (covers and card texts share one line). Override: AGNES_TEXT_RPM.
+const TURNS = { times: [], blockedUntil: 0, blockMs: 10_000 }; // blockMs: a pause after a refusal (another server spent the limit)
+const WINDOW_MS = 60_000;
+const agnesRpm = () => Math.max(1, Number(process.env.AGNES_TEXT_RPM) || 18);
+const rateError = (ms) => Object.assign(new DesignError('Agnes AI (текст): слишком много запросов — повторите чуть позже', 'ai_quota', 429), { retryMs: Math.max(5000, ms), textOnly: true });
+
+// Takes the next free turn; does not wait when it comes later than maxWait.
+async function agnesTurn(maxWait) {
+  const t = Date.now();
+  TURNS.times = TURNS.times.filter((x) => x > t - WINDOW_MS);
+  const rpm = agnesRpm();
+  const at = Math.max(t, TURNS.blockedUntil, TURNS.times.length >= rpm ? TURNS.times[TURNS.times.length - rpm] + WINDOW_MS : 0);
+  if (at - t > maxWait) throw rateError(at - t);
+  TURNS.times.push(at);
+  if (at > t) await new Promise((r) => { setTimeout(r, at - t); });
+}
+
+// Agnes chat (OpenAI-compatible /v1/chat/completions): the design plan and the reserve for card texts.
+async function agnesChat(system, user, { timeout = 25000, ...opts } = {}) {
+  const deadline = Date.now() + timeout;
+  const work = Math.min(10_000, timeout / 2); // time the answer itself needs
+  for (;;) {
+    await agnesTurn(deadline - Date.now() - work);
+    try {
+      return await agnesAsk(system, user, { ...opts, timeout: Math.max(1000, deadline - Date.now()) });
+    } catch (error) {
+      if (!error.retryMs) throw error;
+      TURNS.blockedUntil = Math.max(TURNS.blockedUntil, Date.now() + TURNS.blockMs);
+    }
+  }
+}
+
+async function agnesAsk(system, user, { maxTokens = 1500, timeout, temperature = 0.6, fetchImpl = fetch } = {}) {
   const c = agnesConfig();
   let r;
   try {
@@ -163,7 +195,11 @@ async function agnesChat(system, user, { maxTokens = 1500, timeout = 25000, temp
   try { json = JSON.parse(text); } catch { json = null; }
   if (!r.ok) {
     const msg = (json && json.error && (json.error.message || json.error.code)) || (json && json.message) || text.slice(0, 200);
-    if (r.status === 402 || r.status === 429) throw Object.assign(new DesignError(`Agnes AI (текст): ${r.status === 402 ? 'закончился баланс или квота' : 'слишком много запросов — повторите чуть позже'}`, 'ai_quota', 429), r.status === 429 ? { retryMs: RATE_WAIT_MS } : {});
+    if (r.status === 402) throw new DesignError('Agnes AI (текст): закончился баланс или квота', 'ai_quota', 429);
+    if (r.status === 429) {
+      console.warn(`[cards] Agnes AI (текст) 429: ${String(msg || '').slice(0, 200)}`);
+      throw rateError(TURNS.blockMs);
+    }
     if (r.status === 401 || r.status === 403) throw new DesignError(`Agnes AI отклонил ключ (${r.status}): проверьте AGNES_API_KEY`, 'agnes_auth', 502);
     throw new DesignError(`Agnes AI (текст) ${r.status}: ${String(msg).slice(0, 200)}`, 'agnes_error', 502);
   }
@@ -459,5 +495,5 @@ module.exports = {
   agnesChat,
   DesignError, QUOTA_MESSAGE, SIZE,
   agnesConfigured, bookPrompt, cfConfigured, compose, planBackground, customPrompt, imageAiName, downloadImage, generateImage, isQuota, planDesign, templatePrompt, toSquareJpeg, whitePrompt,
-  __test: { agnesImage, assertPublicUrl, layout, normalizePlan, overlayPng, privateIp, shrinkForModel },
+  __test: { TURNS, agnesImage, assertPublicUrl, layout, normalizePlan, overlayPng, privateIp, shrinkForModel },
 };
