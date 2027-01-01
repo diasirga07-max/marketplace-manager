@@ -22,17 +22,18 @@ const { updateValue } = require('./update');
 const BATCH = 7;
 const MAX_LINKS = 100;
 const MAX_JOBS = 500;
-const WORKERS = 4;
+const WORKERS = 8;
 const MAX_TRIES = 3;
 const MAX_WAITS = 24; // ожидания лимита ИИ
-const BUDGET_MS = 220_000; // api/cards.js: maxDuration 300 с
+const BUDGET_MS = 270_000; // api/cards.js: maxDuration 300 с
 const LEASE_MS = 300_000;
 const LOCK_MS = 180_000;
+const HANDOVER_MS = 95_000; // под конец запуска новые товары берёт уже следующий запуск, этот доделывает начатые
 const AI_WAIT_MS = 10 * 60_000;
 const SOON_MS = 3 * 60_000;
 const NO_ISBN = 'Без ISBN';
 const ACTIVE = ['fetch', 'barcode', 'attrs', 'text', 'cover', 'check'];
-const STAGE_MAX_MS = { fetch: 45_000, barcode: 60_000, attrs: 95_000, text: 50_000, cover: 62_000, check: 30_000 };
+const STAGE_MAX_MS = { fetch: 75_000, barcode: 60_000, attrs: 95_000, text: 50_000, cover: 62_000, check: 30_000 };
 const SEND_MAX_MS = 75_000;
 const STAGE_RU = {
   fetch: 'Данные и фото с WB', barcode: 'Штрихкод (НКТ)', attrs: 'Поля шаблона', text: 'Описание KZ + RU', cover: 'Дизайн обложки', check: 'Проверка',
@@ -418,7 +419,7 @@ function createMassService({ store, service, wb, images, design, barcodes, ai = 
     if (!(job.opts && job.opts.design)) return { stage: 'check', message: 'Фото WB без дизайна' };
     const r = await service.coverNow(req, { id: job.cardId });
     if (r.done) return { stage: 'check', message: 'Обложка готова' };
-    if (r.wait && job.waits < MAX_WAITS) return { wait: r.wait, message: r.error ? `Дизайн ждёт ИИ: ${r.error}` : 'Обложка уже рисуется' };
+    if (r.wait && job.waits < MAX_WAITS) return { wait: r.wait, rate: r.rate, message: r.error ? `Дизайн ждёт ИИ: ${r.error}` : 'Обложка уже рисуется' };
     if (!r.final && !r.wait) throw new Error(`Дизайн: ${r.error}`);
     return { stage: 'attention', askDesign: true, missing: [], message: `Дизайн не получился: ${r.error || 'ИИ не отвечает'}` };
   }
@@ -517,13 +518,20 @@ function createMassService({ store, service, wb, images, design, barcodes, ai = 
     const started = now();
     const left = () => budgetMs - (now() - started);
     const running = { fetch: 0, cover: 0 };
-    const limit = { fetch: 1, cover: 2 }; // fetch по одному: артикулы WBBOOK… выдаются подряд
+    const limit = { fetch: 3, cover: 4 }; // артикулы при этом не повторяются: freeSku в service.js
     let steps = 0;
     let sending = null;
 
-    const candidate = (s) => (s.paused ? null : s.jobs.find((x) => ACTIVE.includes(x.stage) && !(Number(x.lockUntil) > now())
-      && left() > STAGE_MAX_MS[x.stage] && !(running[x.stage] >= limit[x.stage])));
+    const canStart = (stage) => left() > STAGE_MAX_MS[stage] && !(running[stage] >= limit[stage]);
+    const candidate = (s) => (s.paused ? null : s.jobs.find((x) => ACTIVE.includes(x.stage) && !(Number(x.lockUntil) > now()) && canStart(x.stage)));
+    let released = false;
+    const release = () => {
+      released = true;
+      return updateValue(store, 'mass-runner', null, (v) => (v && v.by === by ? { until: 0, by } : v)).catch(() => {});
+    };
     const take = async () => {
+      if (!released && budgetMs > 2 * HANDOVER_MS && left() < HANDOVER_MS) await release();
+      if (released) return null;
       if (!candidate(await read(true))) return null; // нечего брать — без лишней записи в хранилище
       return mutate((s) => {
         const j = candidate(s);
@@ -533,24 +541,47 @@ function createMassService({ store, service, wb, images, design, barcodes, ai = 
       });
     };
 
-    async function runOne(job) {
-      let next;
-      try {
-        const r = await RUN[job.stage](req, job);
-        if (r.wait) {
-          next = { message: r.message, waits: (job.waits || 0) + 1, lockUntil: now() + r.wait, waiting: true };
-        } else {
-          next = { askForce: false, askDesign: false, ...r, tries: 0, waits: 0, lockUntil: 0, waiting: false };
+    // Один товар идёт по этапам подряд: результат этапа и начало следующего — одна запись в очередь.
+    async function runOne(first) {
+      let job = first;
+      while (job) {
+        const { stage } = job;
+        let next;
+        try {
+          const r = await RUN[stage](req, job);
+          if (r.rate) limit.cover = Math.max(1, Math.floor(limit.cover / 2)); // ИИ просит реже — до конца запуска рисуем меньше сразу
+          if (r.wait) {
+            next = { message: r.message, waits: (job.waits || 0) + 1, lockUntil: now() + r.wait, waiting: true };
+          } else {
+            next = { askForce: false, askDesign: false, ...r, tries: 0, waits: 0, lockUntil: 0, waiting: false };
+          }
+        } catch (error) {
+          const tries = (job.tries || 0) + 1;
+          console.warn(`[cards] массово: ${job.nm} ${stage}`, error.message);
+          next = tries >= MAX_TRIES
+            ? { stage: job.cardId ? 'attention' : 'failed', message: error.message, missing: [], tries, lockUntil: 0 }
+            : { message: `Повтор ${tries}: ${error.message}`, tries, lockUntil: now() + 5_000 * tries };
         }
-      } catch (error) {
-        const tries = (job.tries || 0) + 1;
-        console.warn(`[cards] массово: ${job.nm} ${job.stage}`, error.message);
-        next = tries >= MAX_TRIES
-          ? { stage: job.cardId ? 'attention' : 'failed', message: error.message, missing: [], tries, lockUntil: 0 }
-          : { message: `Повтор ${tries}: ${error.message}`, tries, lockUntil: now() + 5_000 * tries };
+        if (stage in running) running[stage] -= 1;
+        const go = !next.lockUntil && ACTIVE.includes(next.stage) && canStart(next.stage);
+        if (go && next.stage in running) running[next.stage] += 1;
+        let following = null;
+        try {
+          following = await mutate((s) => {
+            const j = s.jobs.find((x) => x.id === job.id);
+            if (!j) return null; // удалён пользователем
+            Object.assign(j, next, { updatedAt: now() });
+            if (!go || s.paused) return null;
+            j.lockUntil = now() + LOCK_MS;
+            return structuredClone(j);
+          });
+        } finally {
+          if (go && !following && next.stage in running) running[next.stage] -= 1;
+        }
+        steps += 1;
+        job = following;
+        if (!job) trySend();
       }
-      await setJobs([job.id], next);
-      steps += 1;
     }
 
     // Отправка идёт одна за раз и не останавливает обработку остальных.
@@ -572,12 +603,11 @@ function createMassService({ store, service, wb, images, design, barcodes, ai = 
         busy += 1;
         const job = await pick().catch((e) => { busy -= 1; throw e; });
         if (job) {
-          try { await runOne(job); } finally { busy -= 1; if (job.stage in running) running[job.stage] -= 1; }
-          trySend();
+          try { await runOne(job); } finally { busy -= 1; }
           continue;
         }
         busy -= 1;
-        if (!busy || left() < Math.min(...Object.values(STAGE_MAX_MS))) return;
+        if (released || !busy || left() < Math.min(...Object.values(STAGE_MAX_MS))) return;
         await new Promise((r) => { setTimeout(r, pollMs); }); // другой исполнитель скоро освободит следующий этап
       }
     }
@@ -589,7 +619,7 @@ function createMassService({ store, service, wb, images, design, barcodes, ai = 
     try {
       await (store.quiet ? store.quiet(work) : work());
     } finally {
-      await updateValue(store, 'mass-runner', null, (v) => (v && v.by === by ? { until: 0, by } : v)).catch(() => {});
+      if (!released) await release();
     }
     return { steps, more: hasWork(await read(true)) };
   }

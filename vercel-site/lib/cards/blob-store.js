@@ -16,6 +16,8 @@ const sheetStore = require('./store');
 const KEEP = 5;
 const KEEP_MS = 10 * 60_000; // a version is not deleted while a slow request may still be building on it
 const UPDATE_TRIES = 10;
+const CLEAN_MS = 30_000;
+const CLEANED = new Map(); // key → time of the last cleanup
 const MEM = globalThis.__GB_CARDS_BLOB_MEM || (globalThis.__GB_CARDS_BLOB_MEM = new Map());
 const STATE = globalThis.__GB_CARDS_BLOB_STATE || (globalThis.__GB_CARDS_BLOB_STATE = { lastError: '', lastReadMs: 0, lastWriteMs: 0 });
 
@@ -60,6 +62,17 @@ async function readBlob(url) {
   const r = await fetch(url, { cache: 'no-store', signal: AbortSignal.timeout(10000) });
   if (!r.ok) throw new Error(`Blob ${r.status}`);
   return r.json();
+}
+
+// The newest version as text. Versions never change, so the same name means the same content: no second download.
+// Text, not an object: a caller cannot spoil the copy the next save is built on.
+const RAW = new Map(); // key → { pathname, text }
+async function readText(key, latest) {
+  const raw = RAW.get(key);
+  if (raw && raw.pathname === latest.pathname) return raw.text;
+  const text = JSON.stringify(await readBlob(latest.url));
+  RAW.set(key, { pathname: latest.pathname, text });
+  return text;
 }
 
 // Keys that were created after the move to Blob and never lived in the Google Sheet («Kaspi → WB»):
@@ -109,14 +122,16 @@ async function migrate(key, deadline) {
 
 async function writeBlob(key, entry, name = `${prefix(key)}${String(entry.savedAt).padStart(15, '0')}-${crypto.randomBytes(4).toString('hex')}.json`) {
   const { put } = sdk();
-  await put(name, JSON.stringify(entry), {
+  await put(name, typeof entry === 'string' ? entry : JSON.stringify(entry), {
     access: 'public',
     contentType: 'application/json',
     addRandomSuffix: false,
     allowOverwrite: false, // update() relies on it: a taken name is refused
     cacheControlMaxAge: 365 * 86400,
   });
-  // Clean up old versions in the background.
+  // Clean up old versions in the background, not after every one of many quick saves.
+  if (Date.now() - (CLEANED.get(key) || 0) < CLEAN_MS) return;
+  CLEANED.set(key, Date.now());
   waitUntil(versions(key).then(async (all) => {
     const old = all.slice(0, Math.max(0, all.length - KEEP)).filter((b) => Date.now() - new Date(b.uploadedAt || 0).getTime() > KEEP_MS);
     if (old.length) await sdk().del(old.map((b) => b.url));
@@ -133,12 +148,12 @@ async function get(key, { fresh = false, deadline = 0 } = {}) {
     const latest = all[all.length - 1];
     let entry = null;
     if (latest) {
-      entry = mem && mem.url === latest.url ? mem.entry : await readBlob(latest.url);
+      entry = mem && mem.pathname === latest.pathname ? mem.entry : JSON.parse(await readText(key, latest));
       if (entry && entry.absent) entry = null;
-      MEM.set(key, { entry, url: latest.url, readAt: Date.now() });
+      MEM.set(key, { entry, pathname: latest.pathname, readAt: Date.now() });
     } else {
       entry = await migrate(key, deadline);
-      if (entry) MEM.set(key, { entry, url: '', readAt: Date.now() });
+      if (entry) MEM.set(key, { entry, pathname: '', readAt: Date.now() });
     }
     STATE.lastReadMs = Date.now() - t;
     return entry;
@@ -157,23 +172,57 @@ async function getValue(key, fallback, options) {
 // Read → change → write without losing somebody else's change. The next version has a fixed name (the
 // number of the version it was built on, plus one), and Blob refuses to create the same name twice: when another
 // request was faster, fn runs again on ITS result. So fn may run several times and must only change its argument.
-const QUEUES = new Map(); // requests of one instance go one after another instead of colliding
+// Changes that arrive while a save is running are collected and go out together in the NEXT save: ten cards in work
+// cost one write of the big JSON instead of ten writes one after another.
+const QUIET = new AsyncLocalStorage(); // see quiet()
+const QUEUES = new Map(); // key → { running, waiting: [{ fallback, fn, later, resolve, reject }] }
 
 function update(key, fallback, fn) {
-  const run = () => updateNow(key, fallback, fn);
-  const work = (QUEUES.get(key) || Promise.resolve()).then(run, run);
-  const tail = work.catch(() => {}).then(() => { if (QUEUES.get(key) === tail) QUEUES.delete(key); });
-  QUEUES.set(key, tail);
-  return work;
+  return new Promise((resolve, reject) => {
+    const q = QUEUES.get(key) || { running: false, waiting: [] };
+    QUEUES.set(key, q);
+    q.waiting.push({ fallback, fn, later: QUIET.getStore(), resolve, reject });
+    if (!q.running) { q.running = true; drain(key, q); }
+  });
 }
 
-async function updateNow(key, fallback, fn) {
+async function drain(key, q) {
+  while (q.waiting.length) {
+    // the sheet store has no cheap way to repeat a change, so there they still go one by one
+    const group = q.waiting.splice(0, configured() ? q.waiting.length : 1);
+    try {
+      await updateNow(key, group);
+    } catch (error) {
+      group.forEach((x) => x.reject(error)); // already answered ones ignore it
+    }
+  }
+  QUEUES.delete(key);
+}
+
+// Applies the changes one after another. A change that throws is left out (only its own caller gets the error) and
+// the others start again from an untouched copy. Returns null when nothing is left to save.
+async function applyAll(group, fresh) {
+  for (;;) {
+    const live = group.filter((x) => !x.failed);
+    if (!live.length) return null;
+    let value = fresh(live[0].fallback);
+    let failed = null;
+    for (const x of live) {
+      try { value = await x.fn(value); } catch (error) { failed = x; x.failed = true; x.reject(error); break; }
+    }
+    if (!failed) return { value, live };
+  }
+}
+
+async function updateNow(key, group) {
   if (!configured()) {
     const entry = await sheetStore.get(key, { fresh: true });
-    const value = await fn(entry ? structuredClone(entry.value) : fallback);
-    const saved = await sheetStore.set(key, value);
+    const done = await applyAll(group, (fallback) => structuredClone(entry ? entry.value : fallback));
+    if (!done) return;
+    const saved = await sheetStore.set(key, done.value);
     if (saved && saved.persisted === false && sheetStore.durable()) throw new Error(`Не удалось сохранить: ${saved.reason}`);
-    return value;
+    done.live.forEach((x) => x.resolve(done.value));
+    return;
   }
   const started = Date.now();
   const writeId = crypto.randomUUID();
@@ -184,14 +233,18 @@ async function updateNow(key, fallback, fn) {
       list = await versions(key);
     }
     const latest = list[list.length - 1];
-    const base = latest ? await readBlob(latest.url) : null;
-    const value = await fn(base && !base.absent ? base.value : structuredClone(fallback));
+    const text = latest ? await readText(key, latest) : '';
+    const done = await applyAll(group, (fallback) => {
+      const base = text ? JSON.parse(text) : null;
+      return base && !base.absent ? base.value : structuredClone(fallback);
+    });
+    if (!done) return;
     const number = latest ? Number(latest.pathname.slice(prefix(key).length).split('-')[0]) + 1 : 1;
     const name = `${prefix(key)}${String(number).padStart(15, '0')}-next.json`;
-    const entry = { savedAt: Date.now(), writeId, value };
+    const body = JSON.stringify({ savedAt: Date.now(), writeId, value: done.value });
     let ok = false;
     try {
-      await writeBlob(key, entry, name);
+      await writeBlob(key, body, name);
       ok = true;
     } catch (error) {
       // The SDK repeats a request after a network failure, so the name may be taken by this very write.
@@ -203,10 +256,16 @@ async function updateNow(key, fallback, fn) {
       ok = (await readBlob(taken.url)).writeId === writeId;
     }
     if (ok) {
-      MEM.set(key, { entry: structuredClone(entry), url: '', readAt: Date.now() });
+      RAW.set(key, { pathname: name, text: body });
+      MEM.set(key, { entry: JSON.parse(body), pathname: name, readAt: Date.now() });
       STATE.lastWriteMs = Date.now() - started;
-      if (!BLOB_ONLY.test(key)) historyCopy(key, value);
-      return value;
+      if (key === 'cards' && STATE.lastWriteMs > 3000) console.log(`[cards] хранилище: ${key} записан за ${STATE.lastWriteMs}ms, правок ${done.live.length}, ${Math.round(body.length / 1024)} КБ`);
+      if (!BLOB_ONLY.test(key)) {
+        if (done.live.some((x) => !x.later)) historyCopy(key, done.value);
+        else new Set(done.live.map((x) => x.later)).forEach((later) => later.set(key, done.value));
+      }
+      done.live.forEach((x) => x.resolve(done.value));
+      return;
     }
     console.log(`[cards] хранилище: ${key} — одновременная запись, повтор ${attempt}`);
     await new Promise((r) => { setTimeout(r, 30 + Math.random() * 120 * attempt); });
@@ -216,7 +275,6 @@ async function updateNow(key, fallback, fn) {
 
 // A long background job saves the cards hundreds of times; a history copy of every save would use up the shared
 // Google Sheets quota (see BLOB_ONLY). Inside quiet(fn) the copies are put off: one per key when fn has finished.
-const QUIET = new AsyncLocalStorage();
 async function quiet(fn) {
   const later = new Map();
   try {
@@ -241,7 +299,7 @@ async function set(key, value) {
   const t = Date.now();
   try {
     await writeBlob(key, entry);
-    MEM.set(key, { entry, url: '', readAt: Date.now() });
+    MEM.set(key, { entry, pathname: '', readAt: Date.now() });
     STATE.lastWriteMs = Date.now() - t;
   } catch (error) {
     STATE.lastError = `write ${key}: ${error.message}`;

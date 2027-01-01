@@ -198,4 +198,4 @@ async function xmlHasSku(sku) {
   return { url: XML_URL, status: r.status, found };
 }
 
-module.exports = { appendRow, compute, nextSku, nextWbSku, nextWbSkus, preview, priceForSku, skuExists, wholesaleFor, xmlHasSku, PREORDER_DAYS, __testNextWbSku: ({ book, extra = [], sheet = [] }) => wbSkuFrom([...sheet, ...extra], book) };
+module.exports = { appendRow, compute, nextSku, nextWbSku, nextWbSkus, wbSkuFrom, preview, priceForSku, skuExists, wholesaleFor, xmlHasSku, PREORDER_DAYS, __testNextWbSku: ({ book, extra = [], sheet = [] }) => wbSkuFrom([...sheet, ...extra], book) };

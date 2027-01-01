@@ -68,12 +68,12 @@
 
 // «Массовое добавление по шаблону» (lib/cards/mass-service.js, страница /mass), all under GB_ACCESS_CODE:
 //   GET  op=mass-queue                 queue + counts          GET op=mass-template   fields of the Excel template
-//   POST op=mass-enqueue {urls, design, autoSend, noIsbn}      POST op=mass-step      run the queue (≤ 220 s)
+//   POST op=mass-enqueue {urls, design, autoSend, noIsbn}      POST op=mass-step      run the queue (≤ 270 s)
 //   POST op=mass-pause {paused} · mass-clear · mass-remove {id} · mass-retry {id, mode} · mass-fix {id, values}
 //   POST op=mass-ai-fill               fill the missing fields once more   POST op=mass-accept {id}  accept the AI suggestions
 //   POST op=mass-send                  send everything that is ready, 7 per import
 //   POST op=mass-file {kind: xlsm|zip, batch}  filled template / archive for the cabinet
-//   GET  op=mass-cron                  Vercel Cron every 2 min (CRON_SECRET)
+//   GET  op=mass-cron                  Vercel Cron every minute (CRON_SECRET)
 
 const crypto = require('node:crypto');
 const store = require('./blob-store');
