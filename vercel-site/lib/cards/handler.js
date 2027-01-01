@@ -197,7 +197,7 @@ async function handler(req, res) {
         kaspi: kaspi.configured() ? 'KASPI_API_TOKEN задан' : 'нет KASPI_API_TOKEN',
         blob: images.blobConfigured() ? 'Vercel Blob подключён' : 'нет BLOB_READ_WRITE_TOKEN — фото отдаются через op=img',
         ai: ai.aiStatus(),
-        aiReserve: require('./dahl').configured() ? 'DAHL_API_KEY задан' : 'нет DAHL_API_KEY',
+        aiReserve: [['GROQ_API_KEY', require('./groq')], ['DAHL_API_KEY', require('./dahl')]].map(([k, m]) => (m.configured() ? `${k} задан` : `нет ${k}`)).join(', '),
         imageAi: design.cfConfigured() ? 'Cloudflare Workers AI подключён' : 'нет CLOUDFLARE_ACCOUNT_ID / CLOUDFLARE_API_TOKEN',
         openaiImage: require('./openai-image').configured() ? 'OPENAI_API_KEY задан' : 'нет OPENAI_API_KEY',
         cron: process.env.CRON_SECRET ? 'CRON_SECRET задан' : 'нет CRON_SECRET',

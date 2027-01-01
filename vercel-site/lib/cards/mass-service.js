@@ -4,7 +4,7 @@
 // Очередь живёт на сервере (ключ mass-queue): cron ведёт её и при закрытой странице. Этапы одной ссылки:
 //   fetch    WB → карточка (данные, фото, артикул WBBOOK…), категория шаблона
 //   barcode  поиск штрихкода в НКТ (lib/ntin): после публикации раздел NTIN сам пишет его в Kaspi
-//   attrs    характеристики шаблона: WB → ИИ → Google Books по ISBN → ИИ ещё раз, уже по своим знаниям о книге.
+//   attrs    характеристики шаблона: WB → Google Books по ISBN → ИИ, один запрос на все пустые поля.
 //            Жанр, тип, возраст, язык ИИ ставит сам; неуверенные год, страницы, переплет — только предложение (job.suggest)
 //   text     описание KZ + RU
 //   cover    дизайн обложки (Agnes AI, «Дизайн по шаблону»)
@@ -24,7 +24,8 @@ const MAX_LINKS = 100;
 const MAX_JOBS = 500;
 const WORKERS = 8;
 const MAX_TRIES = 3;
-const MAX_WAITS = 40; // ожидания лимита ИИ
+const MAX_WAITS = 40; // ожидания обложки
+const MAX_AI_WAITS = 200; // ожидания текстового ИИ: около 16 часов, дневной лимит успевает сброситься
 const BUDGET_MS = 270_000; // api/cards.js: maxDuration 300 с
 const LEASE_MS = 300_000;
 const LOCK_MS = 180_000;
@@ -42,7 +43,7 @@ const STAGE_RU = {
 const BOOK = /книг|учебн|тетрад|пособ|словар|атлас|букварь|азбук|пропис|хрестомат|справочник|сборник|самоучител|тренаж|карт(?:а|ы)\b|оқулық|кітап|дәптер|жинақ/i;
 
 // Смысловые поля: ошибка ИИ здесь не обманывает покупателя, поэтому ставятся сразу.
-const SOFT = /\*(type|genrenew|age|language)$/i;
+const SOFT = /\*(type|genrenew|age|language|subject)$/i;
 
 const empty = (v) => v == null || v === '' || (Array.isArray(v) && !v.length);
 const isQuota = (e) => Boolean(e) && (['ai_quota', 'ai_unavailable'].includes(e.code) || /^AI недоступен/.test(e.message || ''));
@@ -307,14 +308,14 @@ function createMassService({ store, service, wb, images, design, barcodes, ai = 
   }
 
   async function attrsStage(req, job) {
-    const { card: filled, partial } = await service.autoAttributes(req, { id: job.cardId });
+    const { partial } = await service.autoAttributes(req, { id: job.cardId }, { useAi: false });
     if (partial && job.tries + 1 < MAX_TRIES) throw new Error('Справочники Kaspi загрузились не полностью');
     const { attributes: attrs } = await service.attributesRu(req, tpl.load().category);
     const card = await service.patchCard(job.cardId, (c) => { adopt(c, attrs); known(c, attrs, job.opts || {}); });
     const r = await complete(req, card, attrs);
     const fields = tpl.rowFor(r.card, attrs).missing.filter((m) => m.code !== 'description'); // описание готовит следующий этап
-    const aiError = r.error || (filled.auto && filled.auto.aiError);
-    if (fields.length && aiError && job.waits < MAX_WAITS) return { wait: aiWait(job.waits), message: `Ждёт очереди к ИИ, продолжится сам: ${aiError}` };
+    const aiError = r.error;
+    if (fields.length && aiError && job.waits < MAX_AI_WAITS) return { wait: aiWait(job.waits), message: `Ждёт очереди к ИИ, продолжится сам: ${aiError}` };
     return { stage: 'text', suggest: r.suggest, message: fields.length ? `Не заполнено: ${fields.map((m) => m.title).join(', ')}` : 'Поля шаблона заполнены' };
   }
 
@@ -333,7 +334,7 @@ function createMassService({ store, service, wb, images, design, barcodes, ai = 
     }
   }
 
-  // Последний проход по пустым обязательным полям: Google Books (точное издание по ISBN) → знания ИИ.
+  // Поля, пустые после переноса с WB: Google Books (точное издание по ISBN) → ИИ, один запрос на товар.
   // → { card, suggest, error }: неуверенные факты в карточку не пишутся, их подтверждает пользователь. ISBN ИИ не спрашиваем.
   async function complete(req, card, attrs) {
     const columns = tpl.load().attributes;
@@ -344,14 +345,15 @@ function createMassService({ store, service, wb, images, design, barcodes, ai = 
     const suggest = {};
     const sources = {};
     let error = '';
-    if (!todo(found).length) return { card, suggest, error };
-    const book = card.isbn && !isGenerated(card) ? await isbn.details(card.isbn) : {};
+    if (!todo(found).length && !columns.some((col) => !col.mandatory && empty(valueOf(col)))) return { card, suggest, error };
+    const book = todo(found).length && card.isbn && !isGenerated(card) ? await isbn.details(card.isbn) : {};
     for (const col of todo(found)) {
       const key = { author: 'author', year: 'year', 'number of pages': 'pages' }[col.code.split('*').pop()];
       const v = key && book[key];
       if (v && (col.kind === 'text' || col.values.includes(v))) { found[col.code] = [v]; sources[col.code] = 'search'; }
     }
-    const left = todo(found);
+    // Все пустые поля — одним запросом к ИИ: обязательные и, если есть уверенный ответ, остальные.
+    const left = [...todo(found), ...columns.filter((col) => !col.mandatory && empty(valueOf(col)))];
     if (left.length) {
       try {
         const answer = await ai.completeFields(req, { fields: left, wb: { ...card.wb, title: card.title || (card.wb && card.wb.title), brand: (card.wb && card.wb.brand) || card.brand }, isbn: isGenerated(card) ? '' : card.isbn });
@@ -365,7 +367,7 @@ function createMassService({ store, service, wb, images, design, barcodes, ai = 
             if (!(n > 0 && n <= 3000)) continue;
             x.value = [String(n)];
           }
-          if (x.sure || SOFT.test(col.code)) { found[col.code] = x.value; sources[col.code] = 'ai'; } else if (!author) suggest[col.code] = x.value;
+          if (x.sure || SOFT.test(col.code)) { found[col.code] = x.value; sources[col.code] = 'ai'; } else if (!author && col.mandatory) suggest[col.code] = x.value;
         }
       } catch (e) {
         error = e.message;
@@ -409,7 +411,7 @@ function createMassService({ store, service, wb, images, design, barcodes, ai = 
       const r = await service.autoDescription(req, { id: job.cardId });
       return { stage: 'cover', message: r.skipped ? 'Описание уже готово' : 'Описание KZ + RU готово' };
     } catch (error) {
-      if (isQuota(error) && job.waits < MAX_WAITS) return { wait: aiWait(job.waits), message: `Ждёт очереди к ИИ, продолжится сам: ${error.message}` };
+      if (isQuota(error) && job.waits < MAX_AI_WAITS) return { wait: aiWait(job.waits), message: `Ждёт очереди к ИИ, продолжится сам: ${error.message}` };
       if (job.tries + 1 < MAX_TRIES) throw error;
       return { stage: 'cover', message: 'Описание осталось с WB: ИИ не ответил' };
     }
