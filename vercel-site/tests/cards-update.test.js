@@ -64,3 +64,33 @@ test('an error inside the change or a silent Google Sheet writes nothing', async
   await assert.rejects(updateList(s, 'flip-drafts', (list) => { list.push({}); }), /timeout/);
   assert.equal(blobs.size, before);
 });
+
+test('changes that arrive during a save go out together; one bad change does not spoil the others', async () => {
+  const s = instance();
+  await s.set('mass-group', []);
+  let puts = 0;
+  let reads = 0;
+  const realFetch = global.fetch;
+  global.fetch = (url) => { reads += 1; return realFetch(url); };
+  const count = (name) => { if (name.includes('/mass-group/')) puts += 1; afterPut = count; };
+  afterPut = count;
+  const work = Array.from({ length: 12 }, (_, i) => updateList(s, 'mass-group', (list) => { list.push(i); if (i === 5) throw new Error('стоп'); return i; }));
+  const r = await Promise.allSettled(work);
+  await updateList(s, 'mass-group', (list) => { list.push('last'); });
+  afterPut = null;
+  global.fetch = realFetch;
+  assert.equal(r[5].status, 'rejected');
+  assert.match(r[5].reason.message, /стоп/);
+  assert.deepEqual(r.filter((x) => x.status === 'fulfilled').map((x) => x.value), [0, 1, 2, 3, 4, 6, 7, 8, 9, 10, 11]);
+  assert.deepEqual(await instance().getValue('mass-group', [], { fresh: true }), [0, 1, 2, 3, 4, 6, 7, 8, 9, 10, 11, 'last']);
+  assert.ok(puts <= 3, `12 + 1 changes in ${puts} writes`);
+  assert.ok(reads <= 1, `the own latest version is not downloaded again (${reads})`);
+});
+
+test('an object returned to a caller is not the copy the next save is built on', async () => {
+  const s = instance();
+  await updateList(s, 'mass-own', (list) => { list.push({ id: 1, name: 'a' }); });
+  (await s.getValue('mass-own', []))[0].name = 'испорчено';
+  await updateList(s, 'mass-own', (list) => { list.push({ id: 2 }); });
+  assert.equal((await instance().getValue('mass-own', [], { fresh: true }))[0].name, 'a');
+});

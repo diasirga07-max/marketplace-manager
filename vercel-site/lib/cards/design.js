@@ -70,6 +70,7 @@ function agnesConfigured() {
   return Boolean(agnesConfig().key);
 }
 
+const RATE_WAIT_MS = 60_000; // «requests per minute»: the limit is free again in a minute, unlike an empty balance
 async function agnesImage({ prompt, image, fetchImpl = fetch, timeout = 40000 }) {
   const c = agnesConfig();
   if (!c.key) throw new DesignError('Agnes AI не подключён: добавьте AGNES_API_KEY в Vercel', 'not_configured', 503);
@@ -100,7 +101,7 @@ async function agnesImage({ prompt, image, fetchImpl = fetch, timeout = 40000 })
   const errMsg = (json && json.error && (json.error.message || json.error.code)) || (json && json.message) || (!json ? text.slice(0, 300) : '');
   if (!r.ok) {
     if (r.status === 402) throw new DesignError('Agnes AI: закончился баланс или квота', 'ai_quota', 429);
-    if (r.status === 429) throw new DesignError('Agnes AI: слишком много запросов в минуту — повторите чуть позже', 'ai_quota', 429);
+    if (r.status === 429) throw Object.assign(new DesignError('Agnes AI: слишком много запросов в минуту — повторите чуть позже', 'ai_quota', 429), { retryMs: RATE_WAIT_MS });
     if (r.status === 401 || r.status === 403) throw new DesignError(`Agnes AI отклонил ключ (${r.status}): проверьте AGNES_API_KEY`, 'agnes_auth', 502);
     throw new DesignError(`Agnes AI ${r.status}: ${String(errMsg || 'ошибка генерации').slice(0, 300)}`, 'agnes_error', 502);
   }
@@ -162,7 +163,7 @@ async function agnesChat(system, user, { maxTokens = 1500, timeout = 25000, fetc
   try { json = JSON.parse(text); } catch { json = null; }
   if (!r.ok) {
     const msg = (json && json.error && (json.error.message || json.error.code)) || (json && json.message) || text.slice(0, 200);
-    if (r.status === 402 || r.status === 429) throw new DesignError(`Agnes AI (текст): ${r.status === 402 ? 'закончился баланс или квота' : 'слишком много запросов — повторите чуть позже'}`, 'ai_quota', 429);
+    if (r.status === 402 || r.status === 429) throw Object.assign(new DesignError(`Agnes AI (текст): ${r.status === 402 ? 'закончился баланс или квота' : 'слишком много запросов — повторите чуть позже'}`, 'ai_quota', 429), r.status === 429 ? { retryMs: RATE_WAIT_MS } : {});
     if (r.status === 401 || r.status === 403) throw new DesignError(`Agnes AI отклонил ключ (${r.status}): проверьте AGNES_API_KEY`, 'agnes_auth', 502);
     throw new DesignError(`Agnes AI (текст) ${r.status}: ${String(msg).slice(0, 200)}`, 'agnes_error', 502);
   }

@@ -120,7 +120,7 @@ test('16 links → parts of 7, 7 and 2, every product filled as in the template'
   const q = await mass.view();
   assert.deepEqual(calls.imported.map((x) => x.length), [7, 7, 2], JSON.stringify(q.jobs.map((j) => [j.stage, j.message])));
   assert.equal(q.counts.sent, 16);
-  assert.equal(calls.maxFetching, 1);
+  assert.ok(calls.maxFetching > 1, 'several WB products are read at once — the articles still differ (see below)');
   const products = calls.imported.flat();
   assert.equal(new Set(products.map((p) => p.sku)).size, 16, 'articles do not repeat');
   const p = products[0];
@@ -257,16 +257,16 @@ test('not a book → asks; «Всё равно добавить» continues; des
 
 test('AI limit: the product waits instead of going out without a design', async () => {
   const { calls, mass, run } = setup({ drawError: Object.assign(new Error('квота'), { code: 'ai_quota' }) });
-  await mass.enqueue({ urls: links(3) });
+  await mass.enqueue({ urls: links(8) });
   await run();
   const q = await mass.view();
-  assert.equal(q.counts.active, 3);
+  assert.equal(q.counts.active, 8);
   assert.ok(q.jobs.every((j) => j.waiting), JSON.stringify(q.jobs));
-  assert.ok(calls.drawn <= 2, 'after the first refusals the rest do not ask the AI again');
+  assert.ok(calls.drawn <= 4, 'after the first refusals the rest do not ask the AI again');
   assert.equal(calls.imported.length, 0);
   for (const j of q.jobs) await mass.retry({ id: j.id, mode: 'no-design' });
   await run();
-  assert.equal((await mass.view()).counts.sent, 3);
+  assert.equal((await mass.view()).counts.sent, 8);
 });
 
 test('Kaspi refuses a part → products go one by one, only the bad one stays', async () => {
@@ -313,4 +313,17 @@ test('status of one product in a shared import', () => {
 test('access: only the cron is public', () => {
   assert.equal(handler.isPublic({ query: { op: 'mass-cron' } }), true);
   for (const op of ['mass-queue', 'mass-enqueue', 'mass-step', 'mass-file']) assert.equal(handler.isPublic({ query: { op } }), false);
+});
+
+test('«too many requests per minute» from the cover AI: a minute of waiting, not half an hour', async () => {
+  const drawError = Object.assign(new Error('Agnes AI: слишком много запросов в минуту'), { code: 'ai_quota', retryMs: 60_000 });
+  const { mass, run, store } = setup({ drawError });
+  await mass.enqueue({ urls: links(2) });
+  await run();
+  const { jobs } = await store.getValue('mass-queue');
+  for (const j of jobs) {
+    assert.equal(j.stage, 'cover');
+    assert.match(j.message, /ждёт ИИ/);
+    assert.ok(j.lockUntil - Date.now() <= 61_000, `about a minute: ${j.lockUntil - Date.now()}`);
+  }
 });

@@ -6,6 +6,7 @@ const crypto = require('node:crypto');
 const { timed } = require('./steps');
 const mapping = require('./mapping');
 const cr = require('./copyright');
+const { wbSkuFrom } = require('./price');
 const DEFAULT_TEMPLATE = require('./design-template');
 // The earlier template with kz/ru captions — replaced by the book photo prompt (2026-12-11).
 const LEGACY_TEMPLATE = /^\s*Ты\s*—\s*профессиональный дизайнер карточек товаров/;
@@ -423,6 +424,14 @@ function createService({ store, wb, kaspi, ai, images, price, design, openaiImag
     }
   }
 
+  // Several cards created at the same moment are given the same next number — the second one to be saved takes a new one.
+  // Called inside mutate(): the list is the newest one.
+  function freeSku(list, card) {
+    const same = (c) => c !== card && String(c.sku || '').toUpperCase() === String(card.sku).toUpperCase();
+    if (!/^WB(?:BOOK)?\d{5}$/i.test(card.sku || '') || !list.some(same)) return card.sku;
+    return wbSkuFrom([...list.map((c) => c.sku), card.sku], /^WBBOOK/i.test(card.sku));
+  }
+
   // A draft without an article, or with a broken one (WBBOOK234534576 from an nmId-style price row).
   function needsSku(c) {
     if (c.status === 'published' || c.status === 'review') return false;
@@ -446,7 +455,7 @@ function createService({ store, wb, kaspi, ai, images, price, design, openaiImag
       fixed.length = 0;
       for (const c of cards) {
         const sku = byId.get(c.id);
-        if (sku && needsSku(c)) { fixed.push({ id: c.id, from: c.sku || '', sku }); c.sku = sku; c.updatedAt = now(); if (c.notes) delete c.notes.sku; }
+        if (sku && needsSku(c)) { const from = c.sku || ''; c.sku = sku; c.sku = freeSku(cards, c); fixed.push({ id: c.id, from, sku: c.sku }); c.updatedAt = now(); if (c.notes) delete c.notes.sku; }
       }
     });
     if (fixed.length) console.log('[cards] артикулы восстановлены:', fixed.map((f) => `${f.from || '—'}→${f.sku}`).join(', '));
@@ -486,7 +495,7 @@ function createService({ store, wb, kaspi, ai, images, price, design, openaiImag
     card.auto = { ...(card.auto || {}), descPending: true };
     if (!card.sku) note(card, 'sku', 'Не удалось прочитать «Прайс KASPI» — укажите артикул вручную');
     if (card.isbnSource === 'generated') note(card, 'isbn', `ISBN не найден на WB и в поиске — сгенерирован ${isbnLib.format(card.isbn)}. Проверьте перед публикацией`);
-    await timed('Сохранение черновика', () => mutate((list) => { list.push(card); }), { budget: 10000 });
+    await timed('Сохранение черновика', () => mutate((list) => { card.sku = freeSku(list, card); list.push(card); }), { budget: 30000 });
     return { card, duplicateOf: existing ? existing.id : '' };
   }
 
@@ -851,6 +860,7 @@ function createService({ store, wb, kaspi, ai, images, price, design, openaiImag
   const COVER_WAIT_MS = 60_000; // the browser is still saving the category and the attributes
   const COVER_STALE_MS = 5 * 60_000; // the run was cut off
   const COVER_PAUSE_MS = 30 * 60_000;
+  const pausedCover = (x) => Boolean(x) && x.state === 'pause' && now() - x.at < (x.pauseMs || COVER_PAUSE_MS);
   const COVER_PAUSE = new Set(['ai_quota', 'agnes_auth', 'cf_auth', 'not_configured', 'network']); // not the photo's fault
 
   function needsCover(c, waitMs = COVER_WAIT_MS) {
@@ -866,7 +876,7 @@ function createService({ store, wb, kaspi, ai, images, price, design, openaiImag
     if (!(await getSettings()).autoCover) return { off: true };
     const list = await all(true);
     const covers = list.map((c) => c.auto && c.auto.cover).filter(Boolean);
-    if (covers.some((x) => x.state === 'pause' && now() - x.at < COVER_PAUSE_MS)) return { paused: true };
+    if (covers.some(pausedCover)) return { paused: true };
     if (covers.some((x) => x.state === 'working' && now() - x.at < COVER_STALE_MS)) return { busy: true };
     const queue = list.filter((c) => needsCover(c)).sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
     if (!queue.length) return { queue: 0 };
@@ -880,14 +890,14 @@ function createService({ store, wb, kaspi, ai, images, price, design, openaiImag
     const list = await all(true);
     const card = list.find((c) => c.id === id);
     if (!card) throw bad('Карточка не найдена');
-    const paused = list.map((c) => c.auto && c.auto.cover).find((x) => x && x.state === 'pause' && now() - x.at < COVER_PAUSE_MS);
+    const paused = list.map((c) => c.auto && c.auto.cover).find(pausedCover);
     if (!needsCover(card, 0)) {
       const x = card.auto && card.auto.cover;
       if (x && x.state === 'working') return { wait: 30_000 };
       if (x && !x.url && x.state === 'error') return { error: x.error, final: true };
       return { done: true };
     }
-    if (paused) return { wait: Math.max(60_000, COVER_PAUSE_MS - (now() - paused.at)), error: paused.error };
+    if (paused) return { wait: Math.max(15_000, (paused.pauseMs || COVER_PAUSE_MS) - (now() - paused.at)), error: paused.error };
     const r = await drawCover(req, card, 0);
     if (r.busy) return { wait: 30_000 };
     return r;
@@ -915,8 +925,8 @@ function createService({ store, wb, kaspi, ai, images, price, design, openaiImag
       return { done: id };
     } catch (error) {
       const pause = COVER_PAUSE.has(error.code);
-      await setCover((x) => ({ tries: (x.tries || 1) - (pause ? 1 : 0), state: pause ? 'pause' : 'error', at: now(), error: String(error.message || error).slice(0, 300) }));
-      return { error: error.message, ...(pause ? { wait: COVER_PAUSE_MS } : {}) };
+      await setCover((x) => ({ tries: (x.tries || 1) - (pause ? 1 : 0), state: pause ? 'pause' : 'error', at: now(), ...(pause && error.retryMs ? { pauseMs: error.retryMs } : {}), error: String(error.message || error).slice(0, 300) }));
+      return { error: error.message, ...(pause ? { wait: error.retryMs || COVER_PAUSE_MS, rate: Boolean(error.retryMs) } : {}) };
     }
   }
 
