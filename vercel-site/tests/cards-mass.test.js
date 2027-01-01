@@ -46,7 +46,7 @@ function memStore() {
   };
 }
 
-function setup({ aiValues = () => AI_VALUES, attrs: apiAttrs = ATTRS, completeFields = async () => ({}), details = async () => ({}), importProducts, subject = 'Книги', nkt = { status: 'not_in_nkt', ntin: '' }, drawError } = {}) {
+function setup({ aiValues = () => AI_VALUES, attrs: apiAttrs = ATTRS, completeFields = async () => ({}), busyFor = () => 0, details = async () => ({}), importProducts, subject = 'Книги', nkt = { status: 'not_in_nkt', ntin: '' }, drawError } = {}) {
   const calls = { imported: [], files: [], drawn: 0, fetching: 0, maxFetching: 0 };
   const store = memStore();
   const images = {
@@ -107,7 +107,7 @@ function setup({ aiValues = () => AI_VALUES, attrs: apiAttrs = ATTRS, completeFi
     }).filter(Boolean);
     return { ...Object.fromEntries(ready), ...own };
   };
-  const mass = createMassService({ store, service, wb: fakeWb, images, design, barcodes, ai: { completeFields: askFields }, isbn: { details }, pollMs: 2, putFile: async (name, data) => { calls.files.push({ name, data }); return `https://blob/${name}`; } });
+  const mass = createMassService({ store, service, wb: fakeWb, images, design, barcodes, ai: { completeFields: askFields, busyFor }, isbn: { details }, pollMs: 2, putFile: async (name, data) => { calls.files.push({ name, data }); return `https://blob/${name}`; } });
   const run = async () => { for (let i = 0; i < 20; i += 1) { const r = await mass.step({}, { origin: 'https://site' }); if (!r.more) return; } };
   return { calls, mass, run, service, store };
 }
@@ -359,4 +359,30 @@ test('status check: one Kaspi request per import and one save for all cards, not
   assert.ok(r.results.every((x) => x.status === 'published'));
   assert.ok((await store.getValue('cards')).every((c) => c.status === 'published' && c.checkedAt));
   assert.equal((await service.cron()).checked, 0);
+});
+
+test('no text AI is free → a waiting product does not touch the cards and its waits are not counted', async () => {
+  let busy = 0;
+  let down = true;
+  const { mass, store, calls } = setup({ aiValues: () => ({}), busyFor: () => busy, completeFields: async () => { if (down) throw new Error('AI недоступен: исчерпан лимит Gemini'); return {}; } });
+  await mass.enqueue({ urls: links(1) });
+  const step = () => mass.step({}, { origin: 'https://site' });
+  const job = async () => (await store.getValue('mass-queue')).jobs[0];
+  const unlock = () => store.update('mass-queue', null, (q) => { q.jobs[0].lockUntil = 0; return q; });
+  await step();
+  assert.equal((await job()).waits, 1);
+  const before = JSON.stringify(await store.getValue('cards'));
+  busy = 5 * 60_000;
+  await unlock();
+  await step();
+  let j = await job();
+  assert.equal(j.waits, 1);
+  assert.match(j.message, /^В очереди к ИИ — продолжится сам через 5 мин$/);
+  assert.equal(JSON.stringify(await store.getValue('cards')), before);
+  assert.equal(calls.fieldRequests, 1);
+  busy = 0; down = false;
+  await unlock();
+  await step();
+  j = await job();
+  assert.notEqual(j.stage, 'attrs');
 });

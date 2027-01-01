@@ -162,6 +162,8 @@ async function agnesTurn(maxWait) {
   if (at > t) await new Promise((r) => { setTimeout(r, at - t); });
 }
 
+const agnesTextWait = () => Math.max(0, TURNS.blockedUntil - Date.now());
+
 // Agnes chat (OpenAI-compatible /v1/chat/completions): the design plan and the reserve for card texts.
 async function agnesChat(system, user, { timeout = 25000, ...opts } = {}) {
   const deadline = Date.now() + timeout;
@@ -521,6 +523,7 @@ async function downloadImage(raw, { maxBytes = 12 * 1024 * 1024, fetchImpl = fet
 
 module.exports = {
   agnesChat,
+  agnesTextWait,
   DesignError, QUOTA_MESSAGE, SIZE,
   agnesConfigured, bookPrompt, cfConfigured, compose, planBackground, customPrompt, imageAiName, downloadImage, generateImage, isQuota, planDesign, templatePrompt, toSquareJpeg, whitePrompt,
   __test: { TURNS, agnesImage, assertPublicUrl, layout, normalizePlan, overlayPng, privateIp, shrinkForModel },

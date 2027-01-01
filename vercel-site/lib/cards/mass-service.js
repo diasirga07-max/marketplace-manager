@@ -22,25 +22,26 @@ const { updateValue } = require('./update');
 const BATCH = 7;
 const MAX_LINKS = 100;
 const MAX_JOBS = 500;
-const WORKERS = 8;
+const WORKERS = 14;
 const MAX_TRIES = 3;
 const MAX_WAITS = 40; // ожидания обложки
 const MAX_AI_WAITS = 200; // ожидания текстового ИИ: около 16 часов, дневной лимит успевает сброситься
 const BUDGET_MS = 270_000; // api/cards.js: maxDuration 300 с
 const LEASE_MS = 300_000;
 const LOCK_MS = 180_000;
-const HANDOVER_MS = 95_000; // под конец запуска новые товары берёт уже следующий запуск, этот доделывает начатые
+const HANDOVER_MS = 76_000; // под конец запуска новые товары берёт уже следующий запуск, этот доделывает начатые
 const aiWait = (waits) => (waits < 10 ? 45_000 : 5 * 60_000); // запросы к запасному ИИ идут по очереди: место освобождается каждую минуту
 // Причина (какой провайдер занят) — в логах; на странице только то, что товар продолжится сам.
 function waitAi(job, reason) {
   const wait = aiWait(job.waits);
   console.log(`[cards] массово: ${job.nm} ждёт ИИ: ${reason}`);
-  return { wait, message: `В очереди к ИИ — продолжится сам ${wait < 60_000 ? 'через минуту' : `через ${Math.round(wait / 60_000)} мин`}` };
+  return { wait, message: queued(wait) };
 }
+const queued = (wait) => `В очереди к ИИ — продолжится сам ${wait < 90_000 ? 'через минуту' : `через ${Math.round(wait / 60_000)} мин`}`;
 const SOON_MS = 3 * 60_000;
 const NO_ISBN = 'Без ISBN';
 const ACTIVE = ['fetch', 'barcode', 'attrs', 'text', 'cover', 'check'];
-const STAGE_MAX_MS = { fetch: 75_000, barcode: 60_000, attrs: 95_000, text: 50_000, cover: 62_000, check: 30_000 };
+const STAGE_MAX_MS = { fetch: 75_000, barcode: 60_000, attrs: 70_000, text: 50_000, cover: 62_000, check: 30_000 };
 const SEND_MAX_MS = 75_000;
 const STAGE_RU = {
   fetch: 'Данные и фото с WB', barcode: 'Штрихкод (НКТ)', attrs: 'Поля шаблона', text: 'Описание KZ + RU', cover: 'Дизайн обложки', check: 'Проверка',
@@ -313,11 +314,20 @@ function createMassService({ store, service, wb, images, design, barcodes, ai = 
     return { stage: 'attrs', message: `Штрихкод ${nkt.ntin}` };
   }
 
+  // Товар уже ждал ИИ, а места всё нет — ждёт дальше, не перечитывая и не переписывая карточки.
+  function aiBusy(job) {
+    const ms = job.waits && ai.busyFor ? ai.busyFor() : 0;
+    if (ms < 10_000) return null;
+    const wait = Math.min(10 * 60_000, ms) + Math.round(Math.random() * 10_000);
+    return { wait, idle: true, message: queued(wait) };
+  }
+
   async function attrsStage(req, job) {
-    const { partial } = await service.autoAttributes(req, { id: job.cardId }, { useAi: false });
-    if (partial && job.tries + 1 < MAX_TRIES) throw new Error('Справочники Kaspi загрузились не полностью');
+    const busy = aiBusy(job);
+    if (busy) return busy;
     const { attributes: attrs } = await service.attributesRu(req, tpl.load().category);
-    const card = await service.patchCard(job.cardId, (c) => { adopt(c, attrs); known(c, attrs, job.opts || {}); });
+    const { card, partial } = await service.autoAttributes(req, { id: job.cardId }, { useAi: false, after: (c) => { adopt(c, attrs); known(c, attrs, job.opts || {}); } });
+    if (partial && job.tries + 1 < MAX_TRIES) throw new Error('Справочники Kaspi загрузились не полностью');
     const r = await complete(req, card, attrs);
     const fields = tpl.rowFor(r.card, attrs).missing.filter((m) => m.code !== 'description'); // описание готовит следующий этап
     const aiError = r.error;
@@ -413,6 +423,8 @@ function createMassService({ store, service, wb, images, design, barcodes, ai = 
   }
 
   async function textStage(req, job) {
+    const busy = aiBusy(job);
+    if (busy) return busy;
     try {
       const r = await service.autoDescription(req, { id: job.cardId });
       return { stage: 'cover', message: r.skipped ? 'Описание уже готово' : 'Описание KZ + RU готово' };
@@ -526,7 +538,7 @@ function createMassService({ store, service, wb, images, design, barcodes, ai = 
     const started = now();
     const left = () => budgetMs - (now() - started);
     const running = { fetch: 0, cover: 0 };
-    const limit = { fetch: 3, cover: 4 }; // артикулы при этом не повторяются: freeSku в service.js
+    const limit = { fetch: 3, cover: 6 }; // артикулы при этом не повторяются: freeSku в service.js
     let steps = 0;
     let sending = null;
 
@@ -559,7 +571,7 @@ function createMassService({ store, service, wb, images, design, barcodes, ai = 
           const r = await RUN[stage](req, job);
           if (r.rate) limit.cover = Math.max(1, Math.floor(limit.cover / 2)); // ИИ просит реже — до конца запуска рисуем меньше сразу
           if (r.wait) {
-            next = { message: r.message, waits: (job.waits || 0) + 1, lockUntil: now() + r.wait, waiting: true };
+            next = { message: r.message, waits: (job.waits || 0) + (r.idle ? 0 : 1), lockUntil: now() + r.wait, waiting: true };
           } else {
             next = { askForce: false, askDesign: false, ...r, tries: 0, waits: 0, lockUntil: 0, waiting: false };
           }
