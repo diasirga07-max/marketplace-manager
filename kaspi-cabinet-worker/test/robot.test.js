@@ -71,7 +71,7 @@ function fakeCabinet(chats) {
   return { kc, sent };
 }
 
-function robotSetup(chats, { draft, cfg: extra = {} } = {}) {
+function robotSetup(chats, { draft, cfg: extra = {}, wrap, now } = {}) {
   const file = tmp();
   const state = createRobotState(file);
   const notes = [];
@@ -80,9 +80,11 @@ function robotSetup(chats, { draft, cfg: extra = {} } = {}) {
     configured: true,
     draft: async (payload) => { drafts.push(payload); return draft ? draft(payload) : { action: 'reply', kz: 'Жеткізу мерзімін Kaspi белгілейді.', ru: 'Сроки доставки устанавливает сам Kaspi.' }; },
   };
-  const { kc, sent } = fakeCabinet(chats);
+  const fake = fakeCabinet(chats);
+  const { sent } = fake;
+  const kc = wrap ? wrap(fake.kc) : fake.kc;
   const cfg = { chatsPerRun: 10, workFrom: '', workUntil: '', holdNames: [], skipNames: [], dryRun: false, probeFile: path.join(path.dirname(file), 'probe.json'), ...extra };
-  const robot = createChatRobot({ cfg, state, site, log: quietLog, kc, notify: async (m) => { notes.push(m); return { sent: true }; }, productInfo: async () => ({ name: 'Книга', facts: 'Переплёт: твёрдый' }) });
+  const robot = createChatRobot({ cfg, state, site, log: quietLog, kc, notify: async (m) => { notes.push(m); return { sent: true }; }, productInfo: async () => ({ name: 'Книга', facts: 'Переплёт: твёрдый' }), ...(now ? { now } : {}) });
   return { robot, state, sent, notes, drafts };
 }
 
@@ -160,6 +162,76 @@ test('непонятно, чьё последнее сообщение — не 
   const chats = [{ name: 'Ерлан Т.', messages: [{ from: 'unknown', text: '?' }] }];
   const t = robotSetup(chats);
   await t.robot.run({});
+  assert.equal(t.sent.length, 0);
+});
+
+// ---------- список чатов: вкладки кабинета и сбои открытия (14 декабря) ----------
+test('вкладки статусов заказов не считаются чатами', () => {
+  for (const t of ['Kaspi Доставка', 'Предзаказ', 'Упаковка 3', 'Передача (2)', 'Возвраты', 'Новые', 'Архив', 'Выданные']) {
+    assert.ok(R.isCabinetTab([t]), t);
+  }
+  for (const t of ['Жазира К.', 'Kaspi Доставка Алматы ответила', 'Передача книги в подарок?']) assert.ok(!R.isCabinetTab([t]), t);
+});
+
+test('шаблон вкладок в page-script.js совпадает с rules.js', () => {
+  const src = fs.readFileSync(path.join(__dirname, '..', 'src', 'chat', 'page-script.js'), 'utf8');
+  assert.ok(src.includes(`const CABINET_TAB = ${R.CABINET_TAB.toString()};`));
+});
+
+test('список из одних вкладок кабинета — ничего не открываем, ошибка одна', async () => {
+  const chats = ['Kaspi Доставка', 'Предзаказ', 'Упаковка', 'Передача', 'Возвраты'].map((name) => ({ name, messages: [{ from: 'buyer', text: '5' }] }));
+  const opened = [];
+  const t = robotSetup(chats, { wrap: (kc) => async (page, name, args) => { if (name === 'openChatAt') opened.push(args.index); return kc(page, name, args); } });
+  const r = await t.robot.run({});
+  assert.match(r.error, /вкладки кабинета/);
+  assert.equal(opened.length, 0);
+  assert.equal(t.state.summary().pending.length, 0);
+});
+
+test('вкладки среди чатов пропускаются, покупателю отвечаем', async () => {
+  const chats = [
+    { name: 'Kaspi Доставка', messages: [{ from: 'buyer', text: '12' }] },
+    { name: 'Жазира К.', messages: [{ from: 'buyer', text: 'Когда привезут?' }] },
+  ];
+  const t = robotSetup(chats);
+  await t.robot.run({});
+  assert.deepEqual([...new Set(t.sent.map((x) => x.chat))], ['Жазира К.']);
+});
+
+test('клик увёл страницу — одна ошибка, пауза 30 минут вместо ошибки на каждый пункт', async () => {
+  const chats = ['Жазира К.', 'Али Б.', 'Дана М.'].map((name) => ({ name, messages: [{ from: 'buyer', text: 'Где заказ?' }] }));
+  let clock = Date.UTC(2026, 11, 17, 6, 0);
+  let opens = 0;
+  const t = robotSetup(chats, {
+    now: () => clock,
+    wrap: (kc) => async (page, name, args) => {
+      if (name === 'openChatAt') { opens += 1; throw new Error('page.evaluate: Execution context was destroyed, most likely because of a navigation.'); }
+      return kc(page, name, args);
+    },
+  });
+  const r = await t.robot.run({});
+  assert.match(r.error, /не открываются/);
+  assert.equal(opens, 1);
+  assert.equal(t.state.day().errors, 1);
+  assert.equal(t.state.summary().pending.length, 0);
+  clock += 10 * 60_000;
+  assert.match((await t.robot.run({})).skipped, /пауза/);
+  assert.equal(opens, 1);
+  clock += 25 * 60_000;
+  await t.robot.run({});
+  assert.equal(opens, 2);
+});
+
+test('два чата подряд без поля ввода — проход останавливается', async () => {
+  const chats = ['Жазира К.', 'Али Б.', 'Дана М.', 'Ерлан Т.'].map((name) => ({ name, messages: [{ from: 'buyer', text: 'Где заказ?' }] }));
+  let opens = 0;
+  const t = robotSetup(chats, { wrap: (kc) => async (page, name, args) => {
+    if (name === 'openChatAt') { opens += 1; return { ok: false, error: 'Чат не открылся: нет поля ввода' }; }
+    return kc(page, name, args);
+  } });
+  const r = await t.robot.run({});
+  assert.equal(opens, 2);
+  assert.match(r.error, /нет поля ввода/);
   assert.equal(t.sent.length, 0);
 });
 

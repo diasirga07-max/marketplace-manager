@@ -35,14 +35,24 @@ function pageScript() {
       '[data-testid*="webchat"]', '[class*="messages-widget"]', '[class*="chat-launcher"]', '[class*="webchat-trigger"]',
     ],
     triggerText: /^(сообщения|хабарламалар|чаты|мессенджер)(\s*\d+)?$/i,
+    // Внутри виджета <webchat-widget> (shadow root) — все варианты по порядку.
     items: [
       '[data-testid="chat-list-item"]', '[data-testid*="chat-list-item"]', '[data-testid*="chat-item"]',
       '[data-testid*="conversation-item"]', '[data-testid*="conversation"]', '[data-testid*="dialog-item"]',
       '[data-testid*="channel-item"]', '[data-testid*="chat-preview"]', '[data-testid*="list-item"]',
       '[role="listitem"]', 'li',
     ],
+    // На самой странице кабинета — только то, что прямо названо чатом. Общие li и
+    // [role=listitem] там совпадают с вкладками статусов заказов, а не с чатами.
+    pageItems: [
+      '[data-testid="chat-list-item"]', '[data-testid*="chat-list-item"]', '[data-testid*="chat-item"]',
+      '[data-testid*="conversation-item"]', '[data-testid*="dialog-item"]', '[data-testid*="chat-preview"]',
+    ],
     back: ['[data-testid*="back"]', '[data-testid*="frame-control-back"]', '[aria-label*="Назад"]', '[aria-label*="back" i]'],
   };
+
+  // Тот же шаблон, что CABINET_TAB в rules.js (тест проверяет совпадение).
+  const CABINET_TAB = /^(kaspi\s*доставка|предзаказ|упаковка|передача|возвраты?|новые|архив|выданные|отмен[её]нные|на доставке|в пути|заказы|товары|склад|настройки|аналитика|финансы|отзывы|продажи|главная)(\s*\(?\d+\)?)?$/i;
 
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   const visible = (el) => !!(el && el.isConnected && (el.offsetWidth || el.offsetHeight || el.getClientRects().length));
@@ -86,13 +96,27 @@ function pageScript() {
   }
 
   // ---------- список чатов ----------
+  function firstLine(el) {
+    return oneLine(String((el && (el.innerText || el.textContent)) || '').split('\n').find((l) => l.trim()) || '');
+  }
+  // Ссылка уводит страницу (вкладка статуса, пункт меню) — это не чат виджета.
+  function leavesPage(el) {
+    const a = el.matches && el.matches('a[href]') ? el : (el.closest && el.closest('a[href]')) || (el.querySelector && el.querySelector('a[href]'));
+    if (!a) return false;
+    const href = String(a.getAttribute('href') || '').trim();
+    return Boolean(href) && href !== '#' && !/^javascript:/i.test(href);
+  }
+  function chatLike(el) {
+    return visible(el) && !el.closest(SEL.list) && textOf(el).length > 1 && !CABINET_TAB.test(firstLine(el)) && !leavesPage(el);
+  }
+
   function listItems() {
-    const r = root();
-    for (const scope of [r, document]) {
-      if (!scope) continue;
-      for (const s of LIST.items) {
-        const found = qa(scope, s).filter((el) => visible(el) && !el.closest(SEL.list) && textOf(el).length > 1);
-        if (found.length) return { items: found, selector: s, inShadow: scope === r };
+    const scopes = hosts().map((h) => ({ scope: h.shadowRoot, selectors: LIST.items, inShadow: true }));
+    scopes.push({ scope: document, selectors: LIST.pageItems, inShadow: false });
+    for (const { scope, selectors, inShadow } of scopes) {
+      for (const s of selectors) {
+        const found = qa(scope, s).filter(chatLike);
+        if (found.length) return { items: found, selector: s, inShadow };
       }
     }
     return { items: [], selector: '', inShadow: false };
