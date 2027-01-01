@@ -314,9 +314,18 @@ async function planBackground(ai, req, { template, card, fetchImpl = fetch }) {
 ФОРМАТ ОТВЕТА. Ты не рисуешь картинку сам и не пишешь никаких надписей. Верни только JSON-объект {"background": "..."}:
 - background — на английском, 1–3 предложения: какой фон и декор подходят теме этой книги (материалы, текстуры, свет, цвета, контрастные к обложке). Без людей и без текста.`;
   const user = `Данные книги:\n${JSON.stringify(data)}`;
-  const answer = agnesConfigured()
-    ? await agnesOrGroq(system, user, { maxTokens: 400, timeout: 25000, fetchImpl })
-    : await ai.chat(req, system, user, { maxTokens: 400, json: true, timeout: 25000 });
+  let answer;
+  try {
+    answer = agnesConfigured()
+      ? await agnesChat(system, user, { maxTokens: 400, timeout: 25000, fetchImpl })
+      : await ai.chat(req, system, user, { maxTokens: 400, json: true, timeout: 25000 });
+  } catch (error) {
+    // The idea is optional: the picture model sees the cover and BOOK_RULES ask for a matching background.
+    // Waiting for a text quota would stop every cover, and Groq is kept for the descriptions.
+    if (!error.textOnly) throw error;
+    console.log(`[cards] обложка без идеи фона: ${error.message}`);
+    return { background: '' };
+  }
   let raw = null;
   try { raw = (ai && ai.extractJson ? ai.extractJson(answer) : JSON.parse(answer)); } catch { raw = null; }
   const background = cleanText((raw && raw.background) || '', 600);

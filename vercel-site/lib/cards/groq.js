@@ -8,6 +8,8 @@
 
 const URL_CHAT = 'https://api.groq.com/openai/v1/chat/completions';
 const MODELS = ['openai/gpt-oss-120b', 'qwen/qwen3.8-27b']; // GROQ_MODEL goes first
+const OUT_PER_MIN = { 'qwen/qwen3.8-27b': 950 }; // a separate limit for the answers: 1000 tokens a minute
+const OUT_GUESS = 500; // the usual answer, until its real size is known
 const WINDOW_MS = 60_000;
 const WORK_MS = 8000; // time the answer itself needs
 const MAX_OUT = 2500; // a KZ + RU description takes about 1000 tokens; the rest is for thinking
@@ -27,13 +29,14 @@ function line(model) {
 }
 
 // The moment when this request fits into the minute limits.
-function readyAt(l, tokens) {
+function readyAt(l, tokens, outLimit = Infinity) {
   l.uses = l.uses.filter((u) => u.at > Date.now() - WINDOW_MS);
   let at = Math.max(Date.now(), l.until);
   for (;;) {
     const active = l.uses.filter((u) => u.at > at - WINDOW_MS);
     const sum = active.reduce((n, u) => n + u.tokens, 0);
-    if (!active.length || (active.length < rpm() && sum + tokens <= tpm())) return at;
+    const answers = active.reduce((n, u) => n + (u.out || 0), 0);
+    if (!active.length || (active.length < rpm() && sum + tokens <= tpm() && answers + OUT_GUESS <= outLimit)) return at;
     at = Math.min(...active.map((u) => u.at)) + WINDOW_MS;
   }
 }
@@ -51,11 +54,11 @@ async function chat(system, user, { maxTokens = 2000, timeout = 20000, signal, f
   const left = new Set([String(process.env.GROQ_MODEL || '').trim(), ...MODELS].filter(Boolean));
   let last = '';
   while (left.size) {
-    const [model, at] = [...left].map((m) => [m, readyAt(line(m), tokens)]).sort((a, b) => a[1] - b[1])[0];
+    const [model, at] = [...left].map((m) => [m, readyAt(line(m), tokens, process.env.GROQ_TPM ? Infinity : OUT_PER_MIN[m])]).sort((a, b) => a[1] - b[1])[0];
     const l = line(model);
     if (at > deadline - WORK_MS || (signal && signal.aborted)) { last = last || l.reason || 'Groq: очередь занята, подождите минуту'; break; }
     left.delete(model);
-    const use = { at, tokens };
+    const use = { at, tokens, out: OUT_GUESS };
     l.uses.push(use);
     if (at > Date.now()) await sleep(at - Date.now());
     let r;
@@ -95,7 +98,7 @@ async function chat(system, user, { maxTokens = 2000, timeout = 20000, signal, f
       }
       continue;
     }
-    if (body.usage && body.usage.total_tokens) use.tokens = body.usage.total_tokens;
+    if (body.usage && body.usage.total_tokens) Object.assign(use, { tokens: body.usage.total_tokens, out: body.usage.completion_tokens || OUT_GUESS });
     const choice = (body.choices && body.choices[0]) || {};
     const text = clean(choice.message && choice.message.content);
     if (!text || choice.finish_reason === 'length') { last = 'Groq: неполный ответ'; continue; }

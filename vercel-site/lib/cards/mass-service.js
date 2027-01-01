@@ -31,6 +31,12 @@ const LEASE_MS = 300_000;
 const LOCK_MS = 180_000;
 const HANDOVER_MS = 95_000; // под конец запуска новые товары берёт уже следующий запуск, этот доделывает начатые
 const aiWait = (waits) => (waits < 10 ? 45_000 : 5 * 60_000); // запросы к запасному ИИ идут по очереди: место освобождается каждую минуту
+// Причина (какой провайдер занят) — в логах; на странице только то, что товар продолжится сам.
+function waitAi(job, reason) {
+  const wait = aiWait(job.waits);
+  console.log(`[cards] массово: ${job.nm} ждёт ИИ: ${reason}`);
+  return { wait, message: `В очереди к ИИ — продолжится сам ${wait < 60_000 ? 'через минуту' : `через ${Math.round(wait / 60_000)} мин`}` };
+}
 const SOON_MS = 3 * 60_000;
 const NO_ISBN = 'Без ISBN';
 const ACTIVE = ['fetch', 'barcode', 'attrs', 'text', 'cover', 'check'];
@@ -315,7 +321,7 @@ function createMassService({ store, service, wb, images, design, barcodes, ai = 
     const r = await complete(req, card, attrs);
     const fields = tpl.rowFor(r.card, attrs).missing.filter((m) => m.code !== 'description'); // описание готовит следующий этап
     const aiError = r.error;
-    if (fields.length && aiError && job.waits < MAX_AI_WAITS) return { wait: aiWait(job.waits), message: `Ждёт очереди к ИИ, продолжится сам: ${aiError}` };
+    if (fields.length && aiError && job.waits < MAX_AI_WAITS) return waitAi(job, aiError);
     return { stage: 'text', suggest: r.suggest, message: fields.length ? `Не заполнено: ${fields.map((m) => m.title).join(', ')}` : 'Поля шаблона заполнены' };
   }
 
@@ -411,7 +417,7 @@ function createMassService({ store, service, wb, images, design, barcodes, ai = 
       const r = await service.autoDescription(req, { id: job.cardId });
       return { stage: 'cover', message: r.skipped ? 'Описание уже готово' : 'Описание KZ + RU готово' };
     } catch (error) {
-      if (isQuota(error) && job.waits < MAX_AI_WAITS) return { wait: aiWait(job.waits), message: `Ждёт очереди к ИИ, продолжится сам: ${error.message}` };
+      if (isQuota(error) && job.waits < MAX_AI_WAITS) return waitAi(job, error.message);
       if (job.tries + 1 < MAX_TRIES) throw error;
       return { stage: 'cover', message: 'Описание осталось с WB: ИИ не ответил' };
     }
