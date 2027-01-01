@@ -79,6 +79,8 @@ function setup({ aiValues = () => AI_VALUES, attrs: apiAttrs = ATTRS, completeFi
     configured: () => true,
     async attributesInfo() { return { attributes: apiAttrs, partial: false, stats: {} }; },
     async schema() { return null; },
+    async importStatus(code) { calls.status = (calls.status || 0) + 1; return { code, status: calls.kaspiStatus || 'UPLOADED' }; },
+    async importResult(code) { const no = Number(code.split('-')[1]) - 1; return { errors: 0, total: calls.imported[no].length, result: Object.fromEntries(calls.imported[no].map((p) => [p.sku, { state: 'FINISHED' }])) }; },
     async importProducts(body) { calls.imported.push(body); return importProducts ? importProducts(body, calls) : { code: `IMP-${calls.imported.length}`, status: 'UPLOADED' }; },
   };
   const fakeAi = {
@@ -326,4 +328,22 @@ test('«too many requests per minute» from the cover AI: a minute of waiting, n
     assert.match(j.message, /ждёт ИИ/);
     assert.ok(j.lockUntil - Date.now() <= 61_000, `about a minute: ${j.lockUntil - Date.now()}`);
   }
+});
+
+test('status check: one Kaspi request per import and one save for all cards, nothing saved without changes', async () => {
+  const { calls, mass, run, service, store } = setup();
+  await mass.enqueue({ urls: links(14) });
+  await run();
+  let writes = 0;
+  const update = store.update;
+  store.update = (key, ...rest) => { if (key === 'cards') writes += 1; return update(key, ...rest); };
+  await service.cron();
+  assert.deepEqual([calls.status, writes], [2, 0], 'still on review');
+  calls.kaspiStatus = 'FINISHED';
+  const r = await service.cron();
+  assert.deepEqual([calls.status, writes], [4, 1]);
+  assert.equal(r.checked, 14);
+  assert.ok(r.results.every((x) => x.status === 'published'));
+  assert.ok((await store.getValue('cards')).every((c) => c.status === 'published' && c.checkedAt));
+  assert.equal((await service.cron()).checked, 0);
 });
