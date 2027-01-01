@@ -7,7 +7,7 @@ const dahl = require('../lib/cards/dahl');
 const design = require('../lib/cards/design');
 
 const KEYS = ['GEMINI_API_KEY', 'GROQ_API_KEY', 'GROQ_MODEL', 'AGNES_API_KEY', 'DAHL_API_KEY', 'DAHL_MODEL'];
-const ok = (content, finish = 'stop', total = 900) => ({ ok: true, status: 200, json: async () => ({ usage: { total_tokens: total }, choices: [{ finish_reason: finish, message: { content } }] }) });
+const ok = (content, finish = 'stop', total = 900) => ({ ok: true, status: 200, json: async () => ({ usage: { total_tokens: total, completion_tokens: 200 }, choices: [{ finish_reason: finish, message: { content } }] }) });
 const no = (status, message = '', retry) => ({ ok: false, status, headers: new Headers(retry ? { 'retry-after': String(retry) } : {}), json: async () => ({ error: { message } }), text: async () => JSON.stringify({ error: { message } }) });
 const geminiDay = { ok: false, status: 429, json: async () => ({ error: { message: 'quota', details: [{ violations: [{ quotaId: 'GenerateRequestsPerDayPerProjectPerModel-FreeTier' }] }] } }) };
 
@@ -75,6 +75,7 @@ test('Groq: requests keep to the minute limits; cut answer → next model; wrong
   const t = Date.now();
   assert.ok(readyAt({ uses: [{ at: t, tokens: 6000 }], until: 0 }, 1000) <= Date.now());
   assert.ok(readyAt({ uses: [{ at: t, tokens: 6000 }], until: 0 }, 3000) >= t + 60_000, 'tokens per minute');
+  assert.ok(readyAt({ uses: [{ at: t, tokens: 900, out: 600 }], until: 0 }, 900, 950) >= t + 60_000, 'answer tokens per minute');
   assert.ok(readyAt({ uses: Array.from({ length: 9 }, () => ({ at: t, tokens: 1 })), until: 0 }, 1) >= t + 60_000, 'requests per minute');
   let i = 0;
   assert.equal(await groq.chat('s', 'u', { fetchImpl: async () => { i += 1; return i === 1 ? ok('{"a', 'length') : ok('<think>…</think>готово'); } }), 'готово');
@@ -85,21 +86,18 @@ test('Groq: requests keep to the minute limits; cut answer → next model; wrong
   assert.equal(calls, 1);
 }));
 
-test('Agnes day quota: a pause of 5 minutes, and the cover idea comes from Groq', () => sandbox({ AGNES_API_KEY: 'a', GROQ_API_KEY: 'gk' }, async (ai) => {
+test('Agnes day quota: a pause of 5 minutes; covers go on without the idea and do not spend Groq', () => sandbox({ AGNES_API_KEY: 'a', GROQ_API_KEY: 'gk' }, async (ai) => {
   let agnes = 0;
-  global.fetch = async () => ok('{"background":"wooden desk"}');
   const fetchImpl = async (url) => {
-    if (/groq/.test(url)) return ok('{"background":"wooden desk"}');
+    assert.match(url, /agnes/);
     agnes += 1;
     return no(429, "You have used up today's text quota and are now limited to 1 request every 5 minutes. Try again after 19:22:45.");
   };
   const ask = () => design.planBackground(ai, {}, { template: 't', card: { title: 'Книга' }, fetchImpl });
-  assert.equal((await ask()).background, 'wooden desk');
-  assert.equal((await ask()).background, 'wooden desk');
+  assert.equal((await ask()).background, '');
+  assert.equal((await ask()).background, '');
   assert.equal(agnes, 1);
   assert.ok(design.__test.TURNS.blockedUntil > Date.now() + 4 * 60_000);
-  delete process.env.GROQ_API_KEY;
-  await assert.rejects(ask(), (e) => e.code === 'ai_quota' && e.retryMs > 4 * 60_000);
 }));
 
 test('Dahl full on every model → not asked again until Retry-After', () => sandbox({ DAHL_API_KEY: 'd' }, async () => {
