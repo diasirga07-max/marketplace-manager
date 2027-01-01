@@ -815,7 +815,7 @@ function createService({ store, wb, kaspi, ai, images, price, design, openaiImag
     } else {
       imagePrompt = kind === 'white' ? design.whitePrompt() : design.customPrompt(prompt);
     }
-    const left = (paid ? 108000 : 54000) - (Date.now() - started); // maxDuration of api/cards.js is 120 s
+    const left = (paid ? 108000 : 54000) - (Date.now() - started); // the browser waits up to 2 minutes
     if (left < 12000) throw bad('Подготовка заняла слишком долго (медленно ответила Google Таблица) — нажмите «Повторить»');
     let generated;
     let cost = null;
@@ -853,10 +853,10 @@ function createService({ store, wb, kaspi, ai, images, price, design, openaiImag
   const COVER_PAUSE_MS = 30 * 60_000;
   const COVER_PAUSE = new Set(['ai_quota', 'agnes_auth', 'cf_auth', 'not_configured', 'network']); // not the photo's fault
 
-  function needsCover(c) {
+  function needsCover(c, waitMs = COVER_WAIT_MS) {
     const src = (c.images || [])[0];
     const cover = c.auto && c.auto.cover;
-    if (c.status !== 'draft' || !src || !wb.isWbImage(src) || now() - (c.createdAt || 0) < COVER_WAIT_MS) return false;
+    if (c.status !== 'draft' || !src || !wb.isWbImage(src) || now() - (c.createdAt || 0) < waitMs) return false;
     if (!cover) return !(c.designs || []).some((d) => d.sourceUrl === src);
     if (cover.url || cover.state === 'done' || (cover.tries || 0) >= COVER_TRIES) return false;
     return cover.state !== 'working' || now() - cover.at >= COVER_STALE_MS;
@@ -868,30 +868,55 @@ function createService({ store, wb, kaspi, ai, images, price, design, openaiImag
     const covers = list.map((c) => c.auto && c.auto.cover).filter(Boolean);
     if (covers.some((x) => x.state === 'pause' && now() - x.at < COVER_PAUSE_MS)) return { paused: true };
     if (covers.some((x) => x.state === 'working' && now() - x.at < COVER_STALE_MS)) return { busy: true };
-    const queue = list.filter(needsCover).sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+    const queue = list.filter((c) => needsCover(c)).sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
     if (!queue.length) return { queue: 0 };
-    const { id } = queue[0];
-    const src = queue[0].images[0];
+    const r = await drawCover(req, queue[0]);
+    if (r.busy) return { busy: true };
+    return r.error ? { queue: queue.length, error: r.error } : { queue: queue.length - 1, done: r.done };
+  }
+
+  // «Массовое добавление»: the cover of one card, now. → { done } | { wait: ms } | { error, final }
+  async function coverNow(req, { id }) {
+    const list = await all(true);
+    const card = list.find((c) => c.id === id);
+    if (!card) throw bad('Карточка не найдена');
+    const paused = list.map((c) => c.auto && c.auto.cover).find((x) => x && x.state === 'pause' && now() - x.at < COVER_PAUSE_MS);
+    if (!needsCover(card, 0)) {
+      const x = card.auto && card.auto.cover;
+      if (x && x.state === 'working') return { wait: 30_000 };
+      if (x && !x.url && x.state === 'error') return { error: x.error, final: true };
+      return { done: true };
+    }
+    if (paused) return { wait: Math.max(60_000, COVER_PAUSE_MS - (now() - paused.at)), error: paused.error };
+    const r = await drawCover(req, card, 0);
+    if (r.busy) return { wait: 30_000 };
+    return r;
+  }
+
+  // One cover. → { done: id } | { busy } | { error, wait? }
+  async function drawCover(req, card, waitMs = COVER_WAIT_MS) {
+    const { id } = card;
+    const src = card.images[0];
     const setCover = (fn) => patchCard(id, (c) => { c.auto = { ...(c.auto || {}), cover: fn((c.auto && c.auto.cover) || {}, c) }; });
     let claimed = false;
     await setCover((x, c) => {
-      claimed = needsCover(c) && c.images[0] === src;
+      claimed = needsCover(c, waitMs) && c.images[0] === src;
       return claimed ? { tries: (x.tries || 0) + 1, state: 'working', at: now() } : c.auto && c.auto.cover;
     });
     if (!claimed) return { busy: true }; // another run or the user was faster
     try {
-      const { design: d } = await designPhoto(req, { id, imageUrl: src, total: queue[0].images.length, action: 'template' });
+      const { design: d } = await designPhoto(req, { id, imageUrl: src, total: card.images.length, action: 'template' });
       await setCover((x, c) => {
         // deleted or sent to Kaspi meanwhile → the result only stays in card.designs
         if (c.status !== 'draft' || !c.images.includes(src)) return { tries: x.tries, state: 'done', at: now() };
         c.images = [d.finalUrl, ...c.images.filter((u) => u !== d.finalUrl)].slice(0, MAX_DRAFT_IMAGES);
         return { tries: x.tries, state: 'done', at: now(), url: d.finalUrl };
       });
-      return { queue: queue.length - 1, done: id };
+      return { done: id };
     } catch (error) {
       const pause = COVER_PAUSE.has(error.code);
       await setCover((x) => ({ tries: (x.tries || 1) - (pause ? 1 : 0), state: pause ? 'pause' : 'error', at: now(), error: String(error.message || error).slice(0, 300) }));
-      return { queue: queue.length, error: error.message };
+      return { error: error.message, ...(pause ? { wait: COVER_PAUSE_MS } : {}) };
     }
   }
 
@@ -1020,15 +1045,9 @@ function createService({ store, wb, kaspi, ai, images, price, design, openaiImag
   }
 
   // ---------- publish & status ----------
-  async function publish(req, { id, origin }) {
-    const card = await find(id);
-    if (card.status === 'review') throw bad('Карточка уже на проверке Kaspi');
-    const v = await validate(req, { card, origin });
-    if (!v.ok) return { ok: false, errors: v.errors };
+  async function publishPhotos(card, photos, origin) {
     const folder = card.sourceId || card.id;
-    const st = await getSettings();
-    const photos = cr.productPhotos(card.images, st);
-    const urls = await timed('Фото → JPG → Blob', async () => {
+    return timed('Фото → JPG → Blob', async () => {
       const out = new Array(photos.length);
       let i = 0;
       await Promise.all(Array.from({ length: Math.min(5, photos.length) }, async () => {
@@ -1039,6 +1058,58 @@ function createService({ store, wb, kaspi, ai, images, price, design, openaiImag
       }));
       return out;
     }, { budget: 25000, detail: (r) => `${r.length} шт., по 5 параллельно` });
+  }
+
+  // Photos of a product as in the Kaspi template: the first ones + the copyright sheet, `max` in total.
+  async function templatePhotos(card, { origin, max }) {
+    const st = await getSettings();
+    return [...await publishPhotos(card, cr.productPhotos(card.images, st).slice(0, max - 1), origin), cr.sheetUrl(st, origin)];
+  }
+
+  // «Массовое добавление»: several cards in ONE Kaspi import. Every card is checked first.
+  // → { code, sent: [ids], invalid: [{ id, errors }] }. An import error is thrown with error.sent — nothing is marked.
+  async function publishBatch(req, { ids: wanted, origin, maxPhotos }) {
+    const st = await getSettings();
+    const list = await all(true);
+    const invalid = [];
+    const ready = [];
+    for (const id of wanted) {
+      const found = list.find((c) => c.id === id);
+      if (!found) { invalid.push({ id, errors: [{ field: 'card', message: 'Карточка удалена' }] }); continue; }
+      if (found.status === 'review' || found.status === 'published') { invalid.push({ id, already: true, errors: [{ field: 'status', message: 'Карточка уже отправлена в Kaspi' }] }); continue; }
+      const card = { ...found, images: cr.productPhotos(found.images, st).slice(0, maxPhotos - 1) };
+      const v = await validate(req, { card, origin });
+      if (v.ok && list.some((c) => c.id !== id && c.sku === card.sku)) v.errors.push({ field: 'sku', message: `Артикул ${card.sku} уже есть у другой карточки` });
+      if (v.errors.length) { invalid.push({ id, errors: v.errors }); continue; }
+      const photos = await templatePhotos(card, { origin, max: maxPhotos });
+      ready.push({ id, body: payload(card, photos.slice(0, -1), photos[photos.length - 1], st, v.attrs || []) });
+    }
+    if (!ready.length) return { code: '', sent: [], invalid };
+    const sent = ready.map((r) => r.id);
+    let res;
+    try {
+      res = await timed(`Kaspi импорт партии (${ready.length})`, () => kaspi.importProducts(ready.flatMap((r) => r.body)), { budget: 40000, detail: (r) => JSON.stringify(r).slice(0, 200) });
+    } catch (error) {
+      throw Object.assign(error, { sent, invalid });
+    }
+    const code = String((res && (res.code || res.id || res.importCode)) || '');
+    if (!code) throw Object.assign(new Error(`Kaspi не вернул код загрузки: ${JSON.stringify(res).slice(0, 300)}`), { sent, invalid });
+    await mutate((cards) => {
+      for (const r of ready) {
+        const c = cards.find((x) => x.id === r.id);
+        if (c) Object.assign(c, { status: 'review', kaspiImportCode: code, kaspiStatus: String(res.status || ''), kaspiError: '', kaspiPayload: r.body, publishedAt: now(), updatedAt: now() });
+      }
+    });
+    return { code, sent, invalid };
+  }
+
+  async function publish(req, { id, origin }) {
+    const card = await find(id);
+    if (card.status === 'review') throw bad('Карточка уже на проверке Kaspi');
+    const v = await validate(req, { card, origin });
+    if (!v.ok) return { ok: false, errors: v.errors };
+    const st = await getSettings();
+    const urls = await publishPhotos(card, cr.productPhotos(card.images, st), origin);
     const body = payload(card, urls, cr.sheetUrl(st, origin), st, v.attrs || []);
     let res;
     try {
@@ -1089,11 +1160,18 @@ function createService({ store, wb, kaspi, ai, images, price, design, openaiImag
     }
     if (raw === 'FINISHED' || raw === 'DONE' || raw === 'COMPLETED' || raw === 'SUCCESS') {
       const items = Array.isArray(resultRes) ? resultRes : (resultRes && (resultRes.data || resultRes.items || resultRes.results || resultRes.result)) || [];
-      const list2 = Array.isArray(items) ? items : [items];
-      const mine = list2.filter((x) => x && typeof x === 'object' && (!x.sku || x.sku === sku));
+      // Kaspi answers { errors, total, result: { "<sku>": { state, … } } }; one import may hold several products,
+      // so errors of the neighbours and the common counter must not fail this one.
+      const keys = items && !Array.isArray(items) && typeof items === 'object' ? Object.keys(items) : [];
+      const key = keys.find((k) => k.trim() === sku);
+      const list2 = key ? [{ ...Object(items[key]), ...(Array.isArray(items[key]) ? { errors: items[key] } : {}), sku }] : Array.isArray(items) ? items : [items];
+      const exact = list2.filter((x) => x && typeof x === 'object' && x.sku === sku);
+      const many = Number(resultRes && resultRes.total) > 1 || list2.length > 1 || keys.length > 1;
+      const mine = exact.length ? exact : list2.filter((x) => x && typeof x === 'object' && !x.sku);
       const errs = [...new Set(messages(mine.length ? mine : resultRes))];
-      const failed = mine.some((x) => /error|fail|reject/i.test(String(x.status || x.state || ''))) || (statusRes && Number(statusRes.errors || statusRes.errorCount || 0) > 0);
-      if (failed || (errs.length && !mine.some((x) => /success|ok|created|updated|done/i.test(String(x.status || x.state || ''))))) {
+      const total = Number((statusRes && (statusRes.errors || statusRes.errorCount)) || (resultRes && resultRes.errors) || 0) > 0;
+      const failed = mine.some((x) => /error|fail|reject/i.test(String(x.status || x.state || ''))) || (total && !(exact.length && many));
+      if (failed || (errs.length && !mine.some((x) => /success|ok|created|updated|done|finished/i.test(String(x.status || x.state || ''))))) {
         return { status: 'error', raw, error: errs.join('; ') || 'Kaspi отклонил карточку' };
       }
       return { status: 'published', raw };
@@ -1175,7 +1253,7 @@ function createService({ store, wb, kaspi, ai, images, price, design, openaiImag
   }
 
   return {
-    aiDescription, aiDescriptionSave, autoDescription, coversCron, descriptionsCron, ids, repairSkus, aiTitle, attributesRu, designPhoto, designText, uploadUrl, autoAttributes, autoCategory, autofill, changeCategory, check, saveChatgptTemplate, saveSettings, settings, settingsImage, view, createFromWb, createManual, cron, duplicate, find, list,
+    aiDescription, aiDescriptionSave, autoDescription, coverNow, coversCron, patchCard, publishBatch, templatePhotos, descriptionsCron, ids, repairSkus, aiTitle, attributesRu, designPhoto, designText, uploadUrl, autoAttributes, autoCategory, autofill, changeCategory, check, saveChatgptTemplate, saveSettings, settings, settingsImage, view, createFromWb, createManual, cron, duplicate, find, list,
     nextSku, priceAdd, pricePreview, publish, remove, save, upload, validate, xmlCheck,
     __test: { interpret, payload },
   };

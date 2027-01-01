@@ -9,6 +9,7 @@
 // The Google Sheet tab GB_Cards stays as a background copy for history (written after the response).
 // If Blob is not configured, the Google Sheet store is used as before.
 
+const { AsyncLocalStorage } = require('node:async_hooks');
 const crypto = require('node:crypto');
 const sheetStore = require('./store');
 
@@ -65,7 +66,7 @@ async function readBlob(url) {
 // a missing key is simply empty — no slow sheet read (it timed out the */5 queue cron), and no history copy:
 // the auto-add queue writes several times per step, and those copies used up the shared Google Sheets quota
 // (429 «Read requests per minute») — Демпинг and Flip storage reads then timed out.
-const BLOB_ONLY = /^kwb-/;
+const BLOB_ONLY = /^(kwb|mass)-/; // «Kaspi → WB» and «Массовое добавление»
 
 // Migration: the first read of a key that is not in Blob yet copies it from the Google Sheet.
 // When the sheet answers that it has no such key either, an «absent» marker is saved in Blob: without it
@@ -213,8 +214,22 @@ async function updateNow(key, fallback, fn) {
   throw new Error('Не удалось сохранить: карточки сейчас меняют другие запросы — повторите');
 }
 
+// A long background job saves the cards hundreds of times; a history copy of every save would use up the shared
+// Google Sheets quota (see BLOB_ONLY). Inside quiet(fn) the copies are put off: one per key when fn has finished.
+const QUIET = new AsyncLocalStorage();
+async function quiet(fn) {
+  const later = new Map();
+  try {
+    return await QUIET.run(later, fn);
+  } finally {
+    for (const [key, value] of later) historyCopy(key, value);
+  }
+}
+
 // History copy in the Google Sheet — after the response, never blocks the user.
 function historyCopy(key, value) {
+  const later = QUIET.getStore();
+  if (later) { later.set(key, value); return; }
   waitUntil(sheetStore.set(key, value).then((r) => {
     if (r && r.persisted === false) console.warn('[cards] история в GB_Cards не записана:', r.reason);
   }).catch((e) => console.warn('[cards] история в GB_Cards', e.message)));
@@ -255,4 +270,4 @@ async function probe() {
   return { ok: true, listMs: Date.now() - t };
 }
 
-module.exports = { configured, durable, get, getValue, probe, set, status, update, __test: { prefix } };
+module.exports = { configured, durable, get, getValue, probe, quiet, set, status, update, __test: { prefix } };

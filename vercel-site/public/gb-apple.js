@@ -98,6 +98,7 @@ const NAV=[
   ['#gbDempingNav','trending-down',315],
   ['#gbNtinNav','barcode',317],
   ['#gbCalendarNav','calendar-days',320],
+  ['#gbMassNav','package-plus',351],
   ['[data-p="settings"]','settings',390],
 ];
 // nav button id → [overlay id, the overlay's own close button id]

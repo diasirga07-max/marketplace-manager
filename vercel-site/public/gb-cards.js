@@ -2009,7 +2009,9 @@ function ensureNav(){
   const ref=$('#gbReviewsNav')||$('#gbFlipNav')||$('#gbQualityNav2')||$('#gbDynNav')||all.find(el=>/Прайс Kaspi/i.test(el.textContent||''))||all.find(el=>/Настройки/i.test(el.textContent||''));
   if(!ref||!ref.parentElement)return false;
   const b=document.createElement('button');b.id='gbCardsNav';b.type='button';b.className=ref.className;b.textContent='📋 Копирование карточек с МП';b.onclick=()=>{location.href='/cards'};
-  ref.parentElement.insertBefore(b,ref.nextSibling);return true;
+  ref.parentElement.insertBefore(b,ref.nextSibling);
+  const m=document.createElement('button');m.id='gbMassNav';m.type='button';m.className=ref.className;m.textContent='📦 Массовое добавление';m.onclick=()=>{location.href='/mass'};
+  ref.parentElement.insertBefore(m,b.nextSibling);return true;
 }
 
 function writeUrl(){
