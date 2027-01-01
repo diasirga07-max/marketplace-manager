@@ -1307,6 +1307,42 @@ test('Dahl reserve: only after Gemini fails, only for cards, key stays in the he
   }
 });
 
+test('reserve order for card fields: Gemini limit → Agnes AI; Agnes limit → Dahl, and Agnes rests', async () => {
+  const realFetch = global.fetch;
+  const keys = ['GEMINI_API_KEY', 'DAHL_API_KEY', 'AGNES_API_KEY'];
+  const saved = Object.fromEntries(keys.map((k) => [k, process.env[k]]));
+  const reset = () => { globalThis.__GB_CARDS_AI_DOWN = { until: 0, reason: '', model: '' }; for (const f of ['ai', 'dahl']) delete require.cache[require.resolve(`../lib/cards/${f}`)]; };
+  const asked = [];
+  let agnesOk = true;
+  const answer = JSON.stringify({ pages: { value: '64', sure: true } });
+  try {
+    Object.assign(process.env, { GEMINI_API_KEY: 'g', DAHL_API_KEY: 'd', AGNES_API_KEY: 'a' });
+    global.fetch = async (url) => {
+      if (/agnes/.test(url)) {
+        asked.push('agnes');
+        return agnesOk ? { ok: true, status: 200, text: async () => JSON.stringify({ choices: [{ message: { content: answer } }] }) } : { ok: false, status: 429, text: async () => '{}' };
+      }
+      if (/dahl/.test(url)) { asked.push('dahl'); return { ok: true, status: 200, json: async () => ({ choices: [{ finish_reason: 'stop', message: { content: answer } }] }) }; }
+      return { ok: false, status: 429, json: async () => ({ error: { message: 'quota', details: [{ violations: [{ quotaId: 'PerMinute' }] }] } }) };
+    };
+    reset();
+    const m = require('../lib/cards/ai');
+    const ask = () => m.completeFields({}, { fields: [{ code: 'pages', title: 'Страниц', kind: 'text' }], wb: { title: 't', options: [] } });
+    assert.deepEqual(await ask(), { pages: { value: ['64'], sure: true } });
+    assert.deepEqual(asked, ['agnes']);
+    agnesOk = false;
+    assert.deepEqual(await ask(), { pages: { value: ['64'], sure: true } });
+    await ask();
+    assert.deepEqual(asked, ['agnes', 'agnes', 'dahl', 'dahl']);
+    await assert.rejects(m.chat(null, 's', 'отзыв покупателя'), /лимит Gemini$/);
+    assert.equal(asked.length, 4, 'buyers\' texts never go to the reserve');
+  } finally {
+    global.fetch = realFetch;
+    for (const k of keys) { if (saved[k] === undefined) delete process.env[k]; else process.env[k] = saved[k]; }
+    reset();
+  }
+});
+
 test('automatic cover: one draft per run, AI photo first, original second, limits and switch', async () => {
   const { deps } = fakes();
   const src = (n, i) => `https://basket-12.wbbasket.ru/vol1/part1/${n}/images/big/${i}.webp`;
