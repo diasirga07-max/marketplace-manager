@@ -343,6 +343,36 @@ async function fillAttributes(req, { attrs, wb, heuristic = true }) {
   }
 }
 
+// Second pass for the mandatory fields that are still empty: here the AI may use what it knows about the book.
+// Every value comes with «sure»; the caller decides what to do with the unsure ones.
+// → { <code>: { value: 'text' | ['…'], sure: boolean } }; throws when the AI is unavailable.
+async function completeFields(req, { fields, wb, isbn = '' }) {
+  const spec = fields.map((f) => ({ code: f.code, title: f.title, multiValued: f.kind === 'many', allowed: f.kind === 'text' ? undefined : f.values }));
+  const answer = await chat(req,
+    'Ты заполняешь недостающие поля карточки книги для Kaspi.kz. Ответь только JSON {"<code>": {"value": значение, "sure": true|false}}. '
+    + 'Заполни КАЖДОЕ поле. Если есть allowed — бери значения ТОЛЬКО из allowed, слово в слово; multiValued — массив. '
+    + 'Жанр, тип и возраст определи по смыслу книги; язык издания — по названию и описанию. '
+    + 'Автора, год, количество страниц и переплет бери из данных товара или из того, что ты точно знаешь об этом издании. '
+    + 'sure: true — только если значение есть в данных или ты в нём уверен; sure: false — если это предположение. '
+    + 'Автора не выдумывай: не знаешь — не включай это поле.',
+    [
+      `Книга: ${wb.title}\nИздательство/бренд: ${wb.brand}\nПредмет WB: ${wb.subject}${isbn ? `\nISBN: ${isbn}` : ''}`,
+      `Характеристики WB:\n${optionsText(wb.options).slice(0, 3000)}`,
+      `Описание: ${String(wb.description || '').slice(0, 2500)}`,
+      `Поля:\n${JSON.stringify(spec)}`,
+    ].join('\n\n'), { maxTokens: 1500, timeout: 28_000, json: true, dahl: true });
+  const raw = extractJson(answer);
+  const out = {};
+  for (const f of fields) {
+    const x = raw && raw[f.code];
+    if (!x || typeof x !== 'object' || Array.isArray(x)) continue;
+    const list = (Array.isArray(x.value) ? x.value : [x.value]).map((v) => String(v == null ? '' : v).trim()).filter(Boolean);
+    const ok = f.kind === 'text' ? list : list.map((v) => f.values.find((a) => a.toLowerCase() === v.toLowerCase())).filter(Boolean);
+    if (ok.length) out[f.code] = { value: f.kind === 'many' ? [...new Set(ok)] : f.kind === 'one' ? [ok[0]] : [ok.join(', ')], sure: x.sure === true };
+  }
+  return out;
+}
+
 // ---------- text rewrite ----------
 
 const BANNED = /(?<![\p{L}\d])(wb|wildberries|вайлдберриз|хит|скидк\p{L}*|распродаж\p{L}*)(?![\p{L}\d])/giu;
@@ -478,6 +508,7 @@ module.exports = {
   cleanDescription,
   cleanTitle,
   coerce,
+  completeFields,
   fillAttributes,
   pickCategory,
   rewriteDescription,

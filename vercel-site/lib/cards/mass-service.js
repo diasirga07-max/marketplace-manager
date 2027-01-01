@@ -4,7 +4,8 @@
 // Очередь живёт на сервере (ключ mass-queue): cron ведёт её и при закрытой странице. Этапы одной ссылки:
 //   fetch    WB → карточка (данные, фото, артикул WBBOOK…), категория шаблона
 //   barcode  поиск штрихкода в НКТ (lib/ntin): после публикации раздел NTIN сам пишет его в Kaspi
-//   attrs    характеристики шаблона: WB → ИИ только для пустых
+//   attrs    характеристики шаблона: WB → ИИ → Google Books по ISBN → ИИ ещё раз, уже по своим знаниям о книге.
+//            Жанр, тип, возраст, язык ИИ ставит сам; неуверенные год, страницы, переплет — только предложение (job.suggest)
 //   text     описание KZ + RU
 //   cover    дизайн обложки (Agnes AI, «Дизайн по шаблону»)
 //   check    все обязательные поля шаблона + проверка Kaspi → ready / attention
@@ -31,7 +32,7 @@ const AI_WAIT_MS = 10 * 60_000;
 const SOON_MS = 3 * 60_000;
 const NO_ISBN = 'Без ISBN';
 const ACTIVE = ['fetch', 'barcode', 'attrs', 'text', 'cover', 'check'];
-const STAGE_MAX_MS = { fetch: 45_000, barcode: 60_000, attrs: 60_000, text: 50_000, cover: 62_000, check: 30_000 };
+const STAGE_MAX_MS = { fetch: 45_000, barcode: 60_000, attrs: 95_000, text: 50_000, cover: 62_000, check: 30_000 };
 const SEND_MAX_MS = 75_000;
 const STAGE_RU = {
   fetch: 'Данные и фото с WB', barcode: 'Штрихкод (НКТ)', attrs: 'Поля шаблона', text: 'Описание KZ + RU', cover: 'Дизайн обложки', check: 'Проверка',
@@ -39,13 +40,16 @@ const STAGE_RU = {
 };
 const BOOK = /книг|учебн|тетрад|пособ|словар|атлас|букварь|азбук|пропис|хрестомат|справочник|сборник|самоучител|тренаж|карт(?:а|ы)\b|оқулық|кітап|дәптер|жинақ/i;
 
+// Смысловые поля: ошибка ИИ здесь не обманывает покупателя, поэтому ставятся сразу.
+const SOFT = /\*(type|genrenew|age|language)$/i;
+
 const empty = (v) => v == null || v === '' || (Array.isArray(v) && !v.length);
 const isQuota = (e) => Boolean(e) && (['ai_quota', 'ai_unavailable'].includes(e.code) || /^AI недоступен/.test(e.message || ''));
 function bad(message) {
   return Object.assign(new Error(message), { code: 'bad_request' });
 }
 
-function createMassService({ store, service, wb, images, design, barcodes, now = () => Date.now(), putFile = null, pollMs = 3000 }) {
+function createMassService({ store, service, wb, images, design, barcodes, ai = require('./ai'), isbn = isbnLib, now = () => Date.now(), putFile = null, pollMs = 3000 }) {
   // ---------- очередь ----------
   const parse = (v) => ({ paused: Boolean(v && v.paused), batchNo: Number(v && v.batchNo) || 0, jobs: Array.isArray(v && v.jobs) ? v.jobs : [] });
   const read = async (fresh = false) => parse(await store.getValue('mass-queue', null, { fresh }));
@@ -86,12 +90,39 @@ function createMassService({ store, service, wb, images, design, barcodes, now =
       if (active) counts.active += 1; else counts[stage] = (counts[stage] || 0) + 1;
       return {
         id: j.id, url: j.url, nm: j.nm, cardId: c ? c.id : '', stage, stageRu: STAGE_RU[stage] || stage, active, working: active && Number(j.lockUntil) > now() && !j.waiting,
-        waiting: Boolean(j.waiting), message, missing: j.missing || [], askForce: Boolean(j.askForce), askDesign: Boolean(j.askDesign), batch: j.batch || 0, updatedAt: j.updatedAt,
+        waiting: Boolean(j.waiting), message, missing: j.missing || [], suggest: stage === 'attention' ? suggested(j) : {}, askForce: Boolean(j.askForce), askDesign: Boolean(j.askDesign), batch: j.batch || 0, updatedAt: j.updatedAt,
         title: (c && c.title) || j.title || '', sku: (c && c.sku) || '', photo: (c && (c.images || [])[0]) || '', isbn: (c && c.isbn) || '',
         nkt: c && c.nkt ? { status: c.nkt.status, ntin: c.nkt.ntin || '' } : null,
       };
     });
     return { paused: s.paused, jobs: jobs.reverse(), counts, batchSize: BATCH };
+  }
+
+  // Предложения ИИ — только для полей, которых всё ещё не хватает.
+  const suggested = (j) => Object.fromEntries((j.missing || []).filter((m) => (j.suggest || {})[m.code]).map((m) => [m.code, j.suggest[m.code]]));
+
+  // «Дополнить всё с ИИ»: товары с незаполненными полями ещё раз проходят этап attrs.
+  async function aiFill() {
+    await mutate((s) => {
+      for (const j of s.jobs) {
+        if (j.stage !== 'attention' || !j.cardId || !(j.missing || []).length) continue;
+        Object.assign(j, { stage: 'attrs', message: 'ИИ дополняет поля', tries: 0, waits: 0, lockUntil: 0, waiting: false, batch: 0, updatedAt: now() });
+      }
+      s.paused = false;
+    });
+    return view();
+  }
+
+  // «Принять предложения ИИ» — у одного товара (id) или у всех.
+  async function accept(req, { id = '' } = {}) {
+    const jobs = (await read(true)).jobs.filter((j) => j.stage === 'attention' && (!id || j.id === id) && Object.keys(suggested(j)).length);
+    if (!jobs.length) throw bad('Предложений ИИ нет');
+    const failed = [];
+    for (const j of jobs) {
+      try { await fix(req, { id: j.id, values: suggested(j), source: 'ai' }); } catch (error) { failed.push(error.message); }
+    }
+    if (failed.length === jobs.length) throw bad(failed[0]);
+    return view();
   }
 
   // Поля шаблона для формы «Нужно дополнить».
@@ -171,7 +202,7 @@ function createMassService({ store, service, wb, images, design, barcodes, now =
   }
 
   // Недостающие поля из формы: { code: 'текст' | ['значение', …] } — коды колонок шаблона.
-  async function fix(req, { id, values }) {
+  async function fix(req, { id, values, source = 'manual' }) {
     const job = await jobOf(id);
     if (!['attention', 'ready'].includes(job.stage)) throw bad('Поля можно дополнить, когда товар в «Нужно дополнить»');
     const card = await service.find(job.cardId);
@@ -196,11 +227,11 @@ function createMassService({ store, service, wb, images, design, barcodes, now =
     }
     await service.patchCard(card.id, (c) => {
       c.attributes = { ...c.attributes, ...set };
-      c.attrSource = { ...c.attrSource, ...Object.fromEntries(Object.keys(set).map((k) => [k, 'manual'])) };
+      c.attrSource = { ...c.attrSource, ...Object.fromEntries(Object.keys(set).map((k) => [k, source])) };
       if (isbn) { c.isbn = isbn; c.isbnSource = 'manual'; }
       if (c.status === 'error') c.status = 'draft';
     });
-    await setJobs([id], { stage: 'check', message: 'Поля дополнены', tries: 0, lockUntil: 0, missing: [] });
+    await setJobs([id], { stage: 'check', message: 'Поля дополнены', tries: 0, lockUntil: 0, missing: [], suggest: {} });
     return view();
   }
 
@@ -278,11 +309,82 @@ function createMassService({ store, service, wb, images, design, barcodes, now =
     const { card: filled, partial } = await service.autoAttributes(req, { id: job.cardId });
     if (partial && job.tries + 1 < MAX_TRIES) throw new Error('Справочники Kaspi загрузились не полностью');
     const { attributes: attrs } = await service.attributesRu(req, tpl.load().category);
-    const card = await service.patchCard(job.cardId, (c) => known(c, attrs, job.opts || {}));
-    const { missing } = tpl.rowFor(card, attrs);
-    const fields = missing.filter((m) => m.code !== 'description'); // описание готовит следующий этап
-    if (fields.length && filled.auto && filled.auto.aiError && job.waits < 3) return { wait: AI_WAIT_MS, message: `ИИ занят: ${filled.auto.aiError}` };
-    return { stage: 'text', message: fields.length ? `Не заполнено: ${fields.map((m) => m.title).join(', ')}` : 'Поля шаблона заполнены' };
+    const card = await service.patchCard(job.cardId, (c) => { adopt(c, attrs); known(c, attrs, job.opts || {}); });
+    const r = await complete(req, card, attrs);
+    const fields = tpl.rowFor(r.card, attrs).missing.filter((m) => m.code !== 'description'); // описание готовит следующий этап
+    const aiError = r.error || (filled.auto && filled.auto.aiError);
+    if (fields.length && aiError && job.waits < 3) return { wait: AI_WAIT_MS, message: `ИИ занят: ${aiError}` };
+    return { stage: 'text', suggest: r.suggest, message: fields.length ? `Не заполнено: ${fields.map((m) => m.title).join(', ')}` : 'Поля шаблона заполнены' };
+  }
+
+  // Раньше поля из формы могли сохраниться под кодом шаблона, которого Kaspi API не знает, — переносим под код API.
+  function adopt(c, attrs) {
+    for (const col of tpl.load().attributes) {
+      const a = tpl.attrOf(col, attrs);
+      const old = (c.attributes || {})[col.code];
+      if (!a || a.code === col.code || old === undefined) continue;
+      const v = empty(old) ? null : toAttr(a, a.dictionary ? [old].flat().flatMap((x) => String(x).split(/\s*,\s*/)) : [old].flat());
+      c.attributes = { ...c.attributes };
+      c.attrSource = { ...c.attrSource };
+      if (!empty(v)) { c.attributes[a.code] = v; c.attrSource[a.code] = c.attrSource[col.code] || 'manual'; }
+      delete c.attributes[col.code];
+      delete c.attrSource[col.code];
+    }
+  }
+
+  // Последний проход по пустым обязательным полям: Google Books (точное издание по ISBN) → знания ИИ.
+  // → { card, suggest, error }: неуверенные факты в карточку не пишутся, их подтверждает пользователь. ISBN ИИ не спрашиваем.
+  async function complete(req, card, attrs) {
+    const columns = tpl.load().attributes;
+    const valueOf = (col) => { const a = tpl.attrOf(col, attrs); return (card.attributes || {})[a ? a.code : col.code]; };
+    const todo = (found) => columns.filter((col) => col.mandatory && !/\*(isbn|name)$/i.test(col.code) && !found[col.code]
+      && (tpl.rowFor(card, attrs).missing.some((m) => m.code === col.code) || (/\*author$/i.test(col.code) && mapping.isNoAuthor(valueOf(col)))));
+    const found = {};
+    const suggest = {};
+    const sources = {};
+    let error = '';
+    if (!todo(found).length) return { card, suggest, error };
+    const book = card.isbn && !isGenerated(card) ? await isbn.details(card.isbn) : {};
+    for (const col of todo(found)) {
+      const key = { author: 'author', year: 'year', 'number of pages': 'pages' }[col.code.split('*').pop()];
+      const v = key && book[key];
+      if (v && (col.kind === 'text' || col.values.includes(v))) { found[col.code] = [v]; sources[col.code] = 'search'; }
+    }
+    const left = todo(found);
+    if (left.length) {
+      try {
+        const answer = await ai.completeFields(req, { fields: left, wb: { ...card.wb, title: card.title || (card.wb && card.wb.title), brand: (card.wb && card.wb.brand) || card.brand }, isbn: isGenerated(card) ? '' : card.isbn });
+        for (const col of left) {
+          const x = answer[col.code];
+          if (!x) continue;
+          const author = /\*author$/i.test(col.code);
+          if (author && mapping.isNoAuthor(x.value)) continue;
+          if (/pages$/i.test(col.code)) {
+            const n = Number((String(x.value[0]).match(/\d+/) || [])[0]);
+            if (!(n > 0 && n <= 3000)) continue;
+            x.value = [String(n)];
+          }
+          if (x.sure || SOFT.test(col.code)) { found[col.code] = x.value; sources[col.code] = 'ai'; } else if (!author) suggest[col.code] = x.value;
+        }
+      } catch (e) {
+        error = e.message;
+      }
+    }
+    if (!Object.keys(found).length) return { card, suggest, error };
+    const updated = await service.patchCard(card.id, (c) => {
+      for (const col of columns) {
+        if (!found[col.code]) continue;
+        const a = tpl.attrOf(col, attrs);
+        const code = a ? a.code : col.code;
+        const now1 = (c.attributes || {})[code];
+        if (!empty(now1) && !mapping.isNoAuthor(now1)) continue; // пользователь успел заполнить сам
+        const v = a ? toAttr(a, found[col.code]) : found[col.code].join(', ');
+        if (empty(v)) continue;
+        c.attributes = { ...c.attributes, [code]: v };
+        c.attrSource = { ...c.attrSource, [code]: sources[col.code] };
+      }
+    });
+    return { card: updated, suggest, error };
   }
 
   // Поля, значение которых уже известно из карточки; ничего не придумывается.
@@ -323,11 +425,17 @@ function createMassService({ store, service, wb, images, design, barcodes, now =
 
   async function checkStage(req, job) {
     await service.repairSkus({ id: job.cardId });
-    const card = await service.find(job.cardId);
     const { attributes: attrs } = await service.attributesRu(req, tpl.load().category);
+    const card = await adopted(job.cardId, attrs);
     const { missing } = tpl.rowFor(card, attrs);
     if (missing.length) return { stage: 'attention', missing, message: `Заполните: ${missing.map((m) => m.title).join(', ')}` };
     return { stage: 'ready', missing: [], message: 'Ждёт отправки партией' };
+  }
+
+  async function adopted(id, attrs) {
+    const card = await service.find(id);
+    const old = tpl.load().attributes.some((col) => { const a = tpl.attrOf(col, attrs); return a && a.code !== col.code && (card.attributes || {})[col.code] !== undefined; });
+    return old ? service.patchCard(id, (c) => adopt(c, attrs)) : card;
   }
 
   const RUN = { fetch: fetchStage, barcode: barcodeStage, attrs: attrsStage, text: textStage, cover: coverStage, check: checkStage };
@@ -358,6 +466,8 @@ function createMassService({ store, service, wb, images, design, barcodes, now =
     const of = (ids) => jobs.filter((j) => ids.includes(j.cardId)).map((j) => j.id);
     let invalid = [];
     try {
+      const { attributes: attrs } = await service.attributesRu(req, tpl.load().category);
+      for (const j of jobs) await adopted(j.cardId, attrs).catch(() => null); // удалённую карточку отметит publishBatch
       const r = await service.publishBatch(req, { ids: jobs.map((j) => j.cardId), origin, maxPhotos: tpl.MAX_PHOTOS });
       invalid = r.invalid;
       await setJobs(of(r.sent), { stage: 'sent', message: `Партия ${no}: отправлено в Kaspi`, lockUntil: 0, sendNow: false, solo: false });
@@ -513,7 +623,7 @@ function createMassService({ store, service, wb, images, design, barcodes, now =
     return { url: await save(`kaspi${suffix}.zip`, zip.write(files), 'application/zip'), count: cards.length };
   }
 
-  return { clear, enqueue, file, fix, pause, remove, retry, sendReady, step, template, view, __test: { nextBatch } };
+  return { accept, aiFill, clear, enqueue, file, fix, pause, remove, retry, sendReady, step, template, view, __test: { nextBatch } };
 }
 
 module.exports = { BATCH, NO_ISBN, createMassService };

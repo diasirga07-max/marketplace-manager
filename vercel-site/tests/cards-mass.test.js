@@ -46,7 +46,7 @@ function memStore() {
   };
 }
 
-function setup({ aiValues = () => AI_VALUES, importProducts, subject = 'Книги', nkt = { status: 'not_in_nkt', ntin: '' }, drawError } = {}) {
+function setup({ aiValues = () => AI_VALUES, attrs: apiAttrs = ATTRS, completeFields = async () => ({}), details = async () => ({}), importProducts, subject = 'Книги', nkt = { status: 'not_in_nkt', ntin: '' }, drawError } = {}) {
   const calls = { imported: [], files: [], drawn: 0, fetching: 0, maxFetching: 0 };
   const store = memStore();
   const images = {
@@ -77,7 +77,7 @@ function setup({ aiValues = () => AI_VALUES, importProducts, subject = 'Книг
   };
   const kaspi = {
     configured: () => true,
-    async attributesInfo() { return { attributes: ATTRS, partial: false, stats: {} }; },
+    async attributesInfo() { return { attributes: apiAttrs, partial: false, stats: {} }; },
     async schema() { return null; },
     async importProducts(body) { calls.imported.push(body); return importProducts ? importProducts(body, calls) : { code: `IMP-${calls.imported.length}`, status: 'UPLOADED' }; },
   };
@@ -93,7 +93,7 @@ function setup({ aiValues = () => AI_VALUES, importProducts, subject = 'Книг
     isbn: { ...isbnLib, async lookup() { return ''; } },
   });
   const barcodes = () => ({ async find({ id }) { const c = await service.patchCard(id, (x) => { x.nkt = { ...nkt }; }); return { nkt: c.nkt }; } });
-  const mass = createMassService({ store, service, wb: fakeWb, images, design, barcodes, pollMs: 2, putFile: async (name, data) => { calls.files.push({ name, data }); return `https://blob/${name}`; } });
+  const mass = createMassService({ store, service, wb: fakeWb, images, design, barcodes, ai: { completeFields }, isbn: { details }, pollMs: 2, putFile: async (name, data) => { calls.files.push({ name, data }); return `https://blob/${name}`; } });
   const run = async () => { for (let i = 0; i < 20; i += 1) { const r = await mass.step({}, { origin: 'https://site' }); if (!r.more) return; } };
   return { calls, mass, run, service, store };
 }
@@ -160,6 +160,76 @@ test('missing mandatory fields wait for the user, then the product is sent', asy
   [j] = (await mass.view()).jobs;
   assert.equal(j.stage, 'sent', j.message);
   assert.equal(calls.imported[0][0].attributes.find((a) => a.code === codeOf('Возраст')).value, valueCode('Возраст', '6+'));
+});
+
+// Настоящие коды Kaspi API короче кодов шаблона: «Books*Author», а не «Books*Harakteristiki.books*author».
+const SHORT = ATTRS.map((a) => { const [head, , tail] = a.code.split('*'); return { ...a, code: `${head}*${tail[0].toUpperCase()}${tail.slice(1)}`, title: tail, kaspiTitle: tail }; });
+
+test('API codes differ from the template codes: values are recognised and sent under the API codes', async () => {
+  const short = (title) => SHORT[ATTRS.findIndex((a) => a.title === title)].code;
+  const { calls, mass, run } = setup({ attrs: SHORT, aiValues: () => ({}), completeFields: async (req, { fields }) => Object.fromEntries(fields.filter((f) => f.title !== 'Автор/Редактор').map((f) => [f.code, { value: f.kind === 'text' ? ['64'] : [f.values[0]], sure: true }])) });
+  await mass.enqueue({ urls: links(1) });
+  await run();
+  const [j] = (await mass.view()).jobs;
+  assert.equal(j.stage, 'sent', j.message);
+  const sent = calls.imported[0][0].attributes;
+  assert.ok(sent.every((a) => SHORT.some((x) => x.code === a.code)), JSON.stringify(sent));
+  assert.ok(sent.some((a) => a.code === short('Автор/Редактор')) && sent.some((a) => a.code === short('Жанр')));
+});
+
+test('a field saved earlier under the template code moves to the API code', async () => {
+  const { mass, run, service, store } = setup({ attrs: SHORT });
+  await mass.enqueue({ urls: links(1), autoSend: false });
+  await run();
+  const [{ id }] = await store.getValue('cards');
+  await service.patchCard(id, (c) => { c.attributes[codeOf('Язык издания')] = 'английский, русский'; });
+  const before = (await mass.view()).jobs[0];
+  await mass.fix({}, { id: before.id, values: {} });
+  await run();
+  const [c] = await store.getValue('cards');
+  assert.deepEqual(c.attributes['Books*Language'], [valueCode('Язык издания', 'английский'), valueCode('Язык издания', 'русский')]);
+  assert.equal(codeOf('Язык издания') in c.attributes, false);
+});
+
+test('AI fills what it can; unsure facts are only suggested and wait for «Принять»', async () => {
+  const gaps = Object.fromEntries(['Жанр', 'Возраст', 'Год издания', 'Количество страниц'].map((t) => [codeOf(t), undefined]));
+  let known = false;
+  const { calls, mass, run } = setup({
+    aiValues: () => ({ ...AI_VALUES, ...gaps }),
+    completeFields: async () => (known ? {
+      [codeOf('Жанр')]: { value: ['пособие'], sure: false }, [codeOf('Возраст')]: { value: ['6+'], sure: false },
+      [codeOf('Год издания')]: { value: ['2020'], sure: false }, [codeOf('Количество страниц')]: { value: ['около 128 стр.'], sure: false },
+    } : {}),
+  });
+  await mass.enqueue({ urls: links(2) });
+  await run();
+  assert.equal((await mass.view()).counts.attention, 2);
+  known = true;
+  await mass.aiFill();
+  await run();
+  const q = await mass.view();
+  for (const j of q.jobs) {
+    assert.deepEqual(j.missing.map((m) => m.title), ['Количество страниц', 'Год издания']);
+    assert.deepEqual(j.suggest, { [codeOf('Количество страниц')]: ['128'], [codeOf('Год издания')]: ['2020'] });
+  }
+  assert.equal(calls.imported.length, 0, 'a guess is never sent by itself');
+  await mass.accept({}, {});
+  await run();
+  assert.equal((await mass.view()).counts.sent, 2);
+});
+
+test('the exact edition from Google Books is used before the AI', async () => {
+  const { mass, run, store } = setup({
+    nkt: { status: 'found', ntin: '9785699120147', source: 'best', score: 0.95 },
+    aiValues: () => ({ ...AI_VALUES, [codeOf('Год издания')]: undefined, [codeOf('Количество страниц')]: undefined }),
+    details: async (isbn) => (isbn === '9785699120147' ? { author: 'Иванов И.', year: '2019', pages: '96' } : {}),
+  });
+  await mass.enqueue({ urls: links(1) });
+  await run();
+  const [c] = await store.getValue('cards');
+  assert.equal(c.attributes[codeOf('Количество страниц')], '96');
+  assert.deepEqual(c.attributes[codeOf('Год издания')], [valueCode('Год издания', '2019')]);
+  assert.equal(c.attributes[codeOf('Автор/Редактор')], 'Иванов И.');
 });
 
 test('barcode: a confident NKT match gives the real ISBN, a doubtful one does not', async () => {
