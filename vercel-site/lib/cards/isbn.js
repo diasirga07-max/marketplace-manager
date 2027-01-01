@@ -126,4 +126,24 @@ async function lookup({ title, author }, { timeout = LOOKUP_TIMEOUT, fetchImpl =
   return '';
 }
 
-module.exports = { LOOKUP_TIMEOUT, authorFrom, check13, extract, format, fromOptions, generate, isBookWb, lookup, normalize, valid13, __test: { titleMatch, valid10 } };
+// What Google Books knows about exactly this edition (by ISBN). Never throws: {} when nothing is found.
+async function details(isbn, { timeout = 4000, fetchImpl = fetch } = {}) {
+  const code = normalize(isbn);
+  if (!code) return {};
+  try {
+    const r = await fetchImpl(`https://www.googleapis.com/books/v1/volumes?q=isbn:${code}&maxResults=1&fields=items(volumeInfo(authors,publishedDate,pageCount,industryIdentifiers))`, { signal: AbortSignal.timeout(timeout), cache: 'no-store' });
+    if (!r.ok) return {};
+    const json = await r.json();
+    const v = (json && json.items && json.items[0] && json.items[0].volumeInfo) || {};
+    if (!(v.industryIdentifiers || []).some((x) => normalize(x.identifier) === code)) return {};
+    return {
+      author: (v.authors || []).slice(0, 3).join(', '),
+      year: (String(v.publishedDate || '').match(/^\d{4}/) || [''])[0],
+      pages: Number(v.pageCount) > 0 ? String(v.pageCount) : '',
+    };
+  } catch {
+    return {};
+  }
+}
+
+module.exports = { LOOKUP_TIMEOUT, authorFrom, check13, details, extract, format, fromOptions, generate, isBookWb, lookup, normalize, valid13, __test: { titleMatch, valid10 } };

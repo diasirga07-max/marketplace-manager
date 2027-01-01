@@ -65,20 +65,21 @@ function form(j){
   const cols=((S.tpl&&S.tpl.columns)||[]).filter(c=>j.missing.some(m=>m.code===c.code));
   const d=S.draft[j.id]||{};
   return `<div class="gm-form">${cols.map(c=>{
-    const v=d[c.code]||[];
+    const hint=(j.suggest||{})[c.code],v=d[c.code]||hint||[];
     const input=c.kind==='text'?`<input data-f="${esc(c.code)}" value="${esc(v[0]||'')}">`
       :`<select data-f="${esc(c.code)}"${c.kind==='many'&&!/year|language/i.test(c.code)?' multiple':''}><option value="">Выберите</option>${c.values.map(x=>`<option${v.includes(x)?' selected':''}>${esc(x)}</option>`).join('')}</select>`;
-    return `<label>${esc(c.title)}${input}</label>`}).join('')}<div class="gm-row"><button class="gm-btn main sm" data-act="fix" data-id="${j.id}">Сохранить и продолжить</button><button class="gm-btn sm" data-act="form" data-id="${j.id}">Закрыть</button></div></div>`;
+    return `<label>${esc(c.title)}${hint?' <span class="gm-meta">предлагает ИИ, проверьте</span>':''}${input}</label>`}).join('')}<div class="gm-row"><button class="gm-btn main sm" data-act="fix" data-id="${j.id}">Сохранить и продолжить</button><button class="gm-btn sm" data-act="form" data-id="${j.id}">Закрыть</button></div></div>`;
 }
 
 function item(j){
   const pill=j.active?(j.waiting?'Ждёт':j.working?j.stageRu:'В очереди'):j.stageRu;
   const fixable=j.stage==='attention'&&j.missing.some(m=>m.code!=='description');
+  const hints=Object.entries(j.suggest||{}).map(([k,v])=>`${(j.missing.find(m=>m.code===k)||{}).title}: ${v.join(', ')}`);
   const b=(act,text,extra='')=>`<button class="gm-btn sm" data-act="${act}" data-id="${j.id}"${extra}>${text}</button>`;
   return `<div class="gm-it">${j.photo?`<img src="${esc(j.photo)}" alt="" loading="lazy">`:'<div class="ph"></div>'}
-  <div><b>${esc(j.title||j.url)}</b><div class="gm-meta">${[j.sku,j.batch?`партия ${j.batch}`:'',j.nkt&&j.nkt.ntin?`штрихкод ${j.nkt.ntin}`:'',j.isbn?`ISBN ${j.isbn}`:''].filter(Boolean).map(esc).join(' · ')}</div><div class="gm-why">${esc(j.message)}</div></div>
+  <div><b>${esc(j.title||j.url)}</b><div class="gm-meta">${[j.sku,j.batch?`партия ${j.batch}`:'',j.nkt&&j.nkt.ntin?`штрихкод ${j.nkt.ntin}`:'',j.isbn?`ISBN ${j.isbn}`:''].filter(Boolean).map(esc).join(' · ')}</div><div class="gm-why">${esc(j.message)}</div>${hints.length?`<div class="gm-why gm-meta">ИИ предполагает: ${esc(hints.join('; '))}</div>`:''}</div>
   <div class="gm-act"><span class="gm-pill ${PILL[j.stage]||''}">${esc(pill)}</span><div class="gm-row">
-  ${fixable?b('form','Дополнить'):''}${j.askForce?b('retry','Всё равно добавить',' data-mode="force"'):''}${j.askDesign?b('retry','Без дизайна',' data-mode="no-design"'):''}
+  ${hints.length?b('accept','Принять'):''}${fixable?b('form','Дополнить'):''}${j.askForce?b('retry','Всё равно добавить',' data-mode="force"'):''}${j.askDesign?b('retry','Без дизайна',' data-mode="no-design"'):''}
   ${['attention','failed','rejected'].includes(j.stage)||j.waiting?b('retry','Повторить'):''}
   ${j.cardId?`<a class="gm-btn sm" href="/cards/${encodeURIComponent(j.cardId)}?step=2" target="_blank" rel="noopener">Карточка</a>`:''}
   ${['attention','failed','skipped','rejected','ready'].includes(j.stage)?b('remove','Убрать'):''}</div></div>
@@ -93,9 +94,11 @@ function render(){
   if(!q.jobs.length){box.innerHTML='<div class="gm-list"><div class="gm-empty">Очередь пуста. Вставьте ссылки выше.</div></div>';return}
   const n=q.counts,shown=q.jobs.filter(j=>S.tab==='all'||(S.tab==='active'?j.active:j.stage===S.tab));
   const batches=[...new Set(q.jobs.map(j=>j.batch).filter(Boolean))].sort((a,b)=>b-a).slice(0,20);
-  const dis=S.busy?' disabled':'';
+  const dis=S.busy?' disabled':'',short=q.jobs.filter(j=>j.stage==='attention'&&j.cardId&&j.missing.length).length,hinted=q.jobs.filter(j=>Object.keys(j.suggest||{}).length).length;
   box.innerHTML=`<div class="gm-row" style="margin-bottom:12px">
   ${n.active||q.paused?`<button class="gm-btn" data-act="pause"${dis}>${q.paused?'Продолжить':'Остановить'}</button>`:''}
+  ${short?`<button class="gm-btn main" data-act="aiFill"${dis}>Дополнить всё с ИИ (${short})</button>`:''}
+  ${hinted?`<button class="gm-btn" data-act="acceptAll"${dis}>Принять предложения ИИ (${hinted})</button>`:''}
   ${n.ready?`<button class="gm-btn" data-act="send"${dis}>Отправить готовые (${n.ready})</button>`:''}
   <button class="gm-btn" data-act="file" data-kind="xlsm"${dis}>${S.busy==='file'?'Готовим файл…':'Скачать Excel-шаблон'}</button>
   <button class="gm-btn sp" data-act="clear"${dis}>Убрать завершённые</button></div>
@@ -138,11 +141,13 @@ root.addEventListener('click',e=>{
     $('#gmUrls').value=r.invalid.join('\n');count();kick();
   });
   if(act==='pause')return run('pause',async()=>{const on=!S.q.paused;take(await api('mass-pause',{paused:on}));if(!on)kick()});
+  if(act==='aiFill')return run('aiFill',async()=>{take(await api('mass-ai-fill',{}));S.open='';kick()});
+  if(act==='accept'||act==='acceptAll')return run('accept',async()=>{take(await api('mass-accept',act==='accept'?{id}:{},280000));S.open='';kick()});
   if(act==='send')return run('send',async()=>{take(await api('mass-send',{}));kick()});
   if(act==='clear')return run('clear',async()=>take(await api('mass-clear',{})));
   if(act==='remove')return run('remove',async()=>take(await api('mass-remove',{id})));
   if(act==='retry')return run('retry',async()=>{take(await api('mass-retry',{id,mode:t.dataset.mode||''}));kick()});
-  if(act==='fix')return run('fix',async()=>{take(await api('mass-fix',{id,values:S.draft[id]||{}}));delete S.draft[id];S.open='';kick()});
+  if(act==='fix')return run('fix',async()=>{take(await api('mass-fix',{id,values:{...((S.q.jobs.find(j=>j.id===id)||{}).suggest||{}),...(S.draft[id]||{})}}));delete S.draft[id];S.open='';kick()});
   if(act==='file')return run('file',async()=>{
     const r=await api('mass-file',{kind:t.dataset.kind,batch:Number(t.dataset.batch)||0},280000);
     const a=document.createElement('a');a.href=r.url+'?download=1';a.rel='noopener';document.body.appendChild(a);a.click();a.remove();

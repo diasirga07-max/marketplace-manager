@@ -72,10 +72,14 @@ function brand(name) {
   return load().brands.get(mapping.norm(name)) || NO_BRAND;
 }
 
-// Kaspi API attribute of a template column: the same code, otherwise the same title.
+// The same field has different codes: API «Books*Author», template «Books*Harakteristiki.books*author».
+const tailOf = (code) => String(code).split('*').pop().toLowerCase().replace(/[^a-z0-9]/g, '').replace(/^genre.*/, 'genre');
+
+// Kaspi API attribute of a template column: the same code, the same last part of the code, otherwise the same title.
 function attrOf(col, attrs) {
   const code = col.code.toLowerCase();
   return attrs.find((a) => a.code.toLowerCase() === code)
+    || attrs.find((a) => tailOf(a.code) && tailOf(a.code) === tailOf(col.code))
     || attrs.find((a) => mapping.norm(a.title) === mapping.norm(col.title) || mapping.norm(a.kaspiTitle) === mapping.norm(col.title))
     || null;
 }
