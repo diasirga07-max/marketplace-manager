@@ -108,4 +108,12 @@ async function chat(system, user, { maxTokens = 2000, timeout = 20000, signal, f
   throw new Error(last);
 }
 
-module.exports = { chat, configured, __test: { DOWN, LINES, readyAt } };
+// How long until a usual request (about 3000 tokens) can go out; Infinity — there is no key.
+function waitMs() {
+  if (!configured()) return Infinity;
+  if (DOWN.until > Date.now()) return DOWN.until - Date.now();
+  const models = [...new Set([String(process.env.GROQ_MODEL || '').trim(), ...MODELS].filter(Boolean))];
+  return Math.max(0, Math.min(...models.map((m) => readyAt(line(m), 3000, process.env.GROQ_TPM ? Infinity : OUT_PER_MIN[m]))) - Date.now());
+}
+
+module.exports = { chat, configured, waitMs, __test: { DOWN, LINES, readyAt } };

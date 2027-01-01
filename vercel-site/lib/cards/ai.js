@@ -171,6 +171,15 @@ async function chat(req, system, user, { dahl: allowReserve = false, agnesTimeou
   throw new Error(reasons.join('; '));
 }
 
+// How long until some text AI can take a card text, 0 — now. Dahl is not counted: its free places open at random.
+function busyFor() {
+  const until = (t) => Math.max(0, t - Date.now());
+  const waits = [apiKey() ? until(DOWN.until) : Infinity, groq.waitMs()];
+  if (String(process.env.AGNES_API_KEY || '').trim()) waits.push(require('./design').agnesTextWait());
+  const ms = Math.min(...waits);
+  return Number.isFinite(ms) ? ms : 0;
+}
+
 function aiStatus() {
   if (!apiKey()) return 'AI недоступен: нет ключа GEMINI_API_KEY';
   return DOWN.until > Date.now() ? DOWN.reason : `Gemini${DOWN.model ? ` (${DOWN.model})` : ''}`;
@@ -518,6 +527,7 @@ async function translateLabels(req, texts) {
 
 module.exports = {
   aiStatus,
+  busyFor,
   chat,
   extractJson,
   translateLabels,

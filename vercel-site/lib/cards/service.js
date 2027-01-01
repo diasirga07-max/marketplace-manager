@@ -214,7 +214,7 @@ function createService({ store, wb, kaspi, ai, images, price, design, openaiImag
     return s.length > 160 ? `${s.slice(0, 157)}…` : s;
   }
 
-  async function autoAttributes(req, { id }, { useAi = true } = {}) {
+  async function autoAttributes(req, { id }, { useAi = true, after = null } = {}) {
     const card = await find(id);
     if (!card.categoryCode) throw bad('Сначала выберите категорию');
     const info = await attributesRu(req, card.categoryCode);
@@ -231,6 +231,7 @@ function createService({ store, wb, kaspi, ai, images, price, design, openaiImag
       note(c, 'attributes', [
         info.partial ? 'Часть справочников Kaspi ещё не загрузилась — нажмите «Подобрать атрибуты» ещё раз через минуту' : '',
       ].filter(Boolean).join('. '));
+      if (after) after(c, info.attributes); // in the same save: the file of all cards is big
     });
     return { card: updated, partial: info.partial };
   }
