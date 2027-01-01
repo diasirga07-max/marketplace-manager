@@ -1189,43 +1189,61 @@ function createService({ store, wb, kaspi, ai, images, price, design, openaiImag
     return { status: 'review', raw: raw || 'UNKNOWN' };
   }
 
+  // One Kaspi import holds up to 7 products: its status and result are read once for all of them.
+  async function importAnswer(code) {
+    const status = await timed('Kaspi статус', () => kaspi.importStatus(code), { detail: (r) => JSON.stringify(r).slice(0, 200) });
+    const raw = String((status && status.status) || '').toUpperCase();
+    let result = null;
+    if (raw && !['UPLOADED', 'PROCESSING', 'IN_PROGRESS'].includes(raw)) {
+      result = await timed('Kaspi результат', () => kaspi.importResult(code), { detail: (r) => JSON.stringify(r).slice(0, 300) }).catch((e) => ({ error: e.message }));
+    }
+    return { status, result };
+  }
+
+  function applyVerdict(c, { status, result }) {
+    const verdict = interpret(status, result, c.sku);
+    Object.assign(c, {
+      updatedAt: c.status !== verdict.status ? now() : c.updatedAt,
+      status: verdict.status,
+      kaspiStatus: verdict.raw,
+      kaspiError: verdict.error || '',
+      kaspiResult: { status, result },
+      checkedAt: now(),
+    });
+    return c;
+  }
+
   async function check({ id }) {
     const card = await find(id);
     if (!card.kaspiImportCode) throw bad('Карточка ещё не отправлялась в Kaspi');
-    const statusRes = await timed('Kaspi статус', () => kaspi.importStatus(card.kaspiImportCode), { detail: (r) => JSON.stringify(r).slice(0, 200) });
-    let resultRes = null;
-    const raw = String((statusRes && statusRes.status) || '').toUpperCase();
-    if (raw && !['UPLOADED', 'PROCESSING', 'IN_PROGRESS'].includes(raw)) {
-      resultRes = await timed('Kaspi результат', () => kaspi.importResult(card.kaspiImportCode), { detail: (r) => JSON.stringify(r).slice(0, 300) }).catch((e) => ({ error: e.message }));
-    }
-    const verdict = interpret(statusRes, resultRes, card.sku);
-    const updated = await mutate((list) => {
-      const c = list.find((x) => x.id === id);
-      Object.assign(c, {
-        status: verdict.status,
-        kaspiStatus: verdict.raw,
-        kaspiError: verdict.error || '',
-        kaspiResult: { status: statusRes, result: resultRes },
-        checkedAt: now(),
-        updatedAt: c.status !== verdict.status ? now() : c.updatedAt,
-      });
-      return c;
-    });
-    return { card: updated, kaspi: { status: statusRes, result: resultRes } };
+    const answer = await importAnswer(card.kaspiImportCode);
+    const updated = await mutate((list) => applyVerdict(list.find((x) => x.id === id), answer));
+    return { card: updated, kaspi: answer };
   }
 
+  // All cards on review. One save for everything: a save per card rewrote the whole file dozens of times in a row
+  // and kept «Массовое добавление» waiting. Cards whose status did not change are not saved at all.
   async function cron() {
     const pending = (await all(true)).filter((c) => c.status === 'review' && c.kaspiImportCode);
-    const results = [];
-    for (const c of pending) {
-      try {
-        const r = await check({ id: c.id });
-        results.push({ id: c.id, status: r.card.status });
-      } catch (error) {
-        results.push({ id: c.id, error: error.message });
-      }
+    const answers = new Map();
+    const errors = new Map();
+    for (const code of new Set(pending.map((c) => c.kaspiImportCode))) {
+      try { answers.set(code, await importAnswer(code)); } catch (error) { errors.set(code, error.message); }
     }
-    return { checked: pending.length, results };
+    const changes = (c) => {
+      const a = answers.get(c.kaspiImportCode);
+      if (!a || c.status !== 'review') return false; // changed meanwhile by another request
+      const v = interpret(a.status, a.result, c.sku);
+      return v.status !== c.status || v.raw !== c.kaspiStatus;
+    };
+    const ids = new Set(pending.filter(changes).map((c) => c.id));
+    const status = new Map(pending.map((c) => [c.id, c.status]));
+    if (ids.size) {
+      await mutate((list) => {
+        for (const c of list) if (ids.has(c.id) && changes(c)) status.set(c.id, applyVerdict(c, answers.get(c.kaspiImportCode)).status);
+      });
+    }
+    return { checked: pending.length, results: pending.map((c) => (errors.has(c.kaspiImportCode) ? { id: c.id, error: errors.get(c.kaspiImportCode) } : { id: c.id, status: status.get(c.id) })) };
   }
 
   // ---------- price row ----------

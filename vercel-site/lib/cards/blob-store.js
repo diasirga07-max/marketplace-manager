@@ -51,7 +51,7 @@ async function versions(key) {
   const out = [];
   let cursor;
   do {
-    const page = await list({ prefix: prefix(key), limit: 1000, cursor });
+    const page = await list({ prefix: prefix(key), limit: 1000, cursor, abortSignal: AbortSignal.timeout(20_000) }); // a hung call must not block every later save
     out.push(...page.blobs);
     cursor = page.hasMore ? page.cursor : undefined;
   } while (cursor);
@@ -259,7 +259,7 @@ async function updateNow(key, group) {
       RAW.set(key, { pathname: name, text: body });
       MEM.set(key, { entry: JSON.parse(body), pathname: name, readAt: Date.now() });
       STATE.lastWriteMs = Date.now() - started;
-      if (key === 'cards' && STATE.lastWriteMs > 3000) console.log(`[cards] хранилище: ${key} записан за ${STATE.lastWriteMs}ms, правок ${done.live.length}, ${Math.round(body.length / 1024)} КБ`);
+      if (key === 'cards' && STATE.lastWriteMs > 8000) console.log(`[cards] хранилище: ${key} записан за ${STATE.lastWriteMs}ms, правок ${done.live.length}, ${Math.round(body.length / 1024)} КБ`);
       if (!BLOB_ONLY.test(key)) {
         if (done.live.some((x) => !x.later)) historyCopy(key, done.value);
         else new Set(done.live.map((x) => x.later)).forEach((later) => later.set(key, done.value));
