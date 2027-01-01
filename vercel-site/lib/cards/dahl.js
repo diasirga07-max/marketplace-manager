@@ -1,7 +1,7 @@
 'use strict';
 
 // Reserve text AI for product cards: Dahl Inference (OpenAI-compatible, key: DAHL_API_KEY).
-// Asked only when Gemini is unavailable. Text only — it cannot draw pictures.
+// Asked only when Gemini and Agnes AI are unavailable. Text only — it cannot draw pictures.
 // Prompts are processed by third-party GPU operators: never send buyers' data here.
 
 const URL_CHAT = 'https://inference.dahl.global/v1/chat/completions';

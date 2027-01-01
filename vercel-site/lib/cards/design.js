@@ -144,14 +144,14 @@ function agnesTextModel() {
 }
 
 // Agnes chat (OpenAI-compatible /v1/chat/completions) for the design plan.
-async function agnesChat(system, user, { maxTokens = 1500, timeout = 25000, fetchImpl = fetch } = {}) {
+async function agnesChat(system, user, { maxTokens = 1500, timeout = 25000, temperature = 0.6, fetchImpl = fetch } = {}) {
   const c = agnesConfig();
   let r;
   try {
     r = await fetchImpl(`${AGNES_BASE}/chat/completions`, {
       method: 'POST',
       headers: { Authorization: `Bearer ${c.key}`, 'content-type': 'application/json' },
-      body: JSON.stringify({ model: agnesTextModel(), messages: [{ role: 'system', content: system }, { role: 'user', content: user }], max_tokens: maxTokens, temperature: 0.6 }),
+      body: JSON.stringify({ model: agnesTextModel(), messages: [{ role: 'system', content: system }, { role: 'user', content: user }], max_tokens: maxTokens, temperature }),
       signal: AbortSignal.timeout(timeout),
     });
   } catch (error) {

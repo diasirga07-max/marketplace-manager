@@ -96,7 +96,8 @@ async function geminiChat(req, system, user, { maxTokens = 2000, timeout = 20000
       if (!r.ok) {
         const message = String((body.error && (body.error.message || body.error.status)) || '');
         const reason = friendly(r.status, message);
-        console.warn(`[cards] Gemini ${model} ${r.status}: ${message.slice(0, 200)}`);
+        const limits = ((body.error && body.error.details) || []).flatMap((d) => (d && d.violations) || []).map((v) => v.quotaId).filter(Boolean); // per minute or per day
+        console.warn(`[cards] Gemini ${model} ${r.status}: ${limits.length ? limits.join(', ') : message.slice(0, 200)}`);
         if (r.status === 429) { quota += 1; quotaReason = reason; lastReason = reason; cool(model, 'quota'); continue; }
         if (r.status >= 500) { lastReason = 'AI недоступен: Gemini перегружен, попробуйте через минуту'; cool(model, 'busy'); continue; }
         if ([400, 401, 403].includes(r.status)) Object.assign(DOWN, { until: Date.now() + 10 * 60_000, reason });
@@ -119,22 +120,48 @@ async function geminiChat(req, system, user, { maxTokens = 2000, timeout = 20000
   throw new Error(lastReason || 'AI недоступен: модель Gemini Flash-Lite не найдена');
 }
 
-// Gemini, then (only with dahl: true) the reserve AI within the same total time.
-// dahl: true is for product cards only: buyers' reviews and messages must never go to Dahl.
-async function chat(req, system, user, { dahl: allowDahl = false, dahlTimeout = Infinity, ...opts } = {}) {
+// Gemini, then (only with dahl: true) the reserve AIs within the same total time: Agnes AI, then Dahl.
+// Agnes goes first: it answers in seconds, while the free Dahl is often full or silent until the time is over.
+// dahl: true is for product cards only: buyers' reviews and messages must never go to the reserve AIs.
+const AGNES_MS = 14_000;
+const AGNES_REST_MS = 20_000;
+const AGNES = { until: 0 }; // «too many requests»: a short rest, the covers need Agnes too
+
+async function chat(req, system, user, { dahl: allowReserve = false, agnesTimeout = AGNES_MS, ...opts } = {}) {
   const deadline = Date.now() + (opts.timeout || 20000);
+  const reserve = allowReserve && (Boolean(String(process.env.AGNES_API_KEY || '').trim()) || dahl.configured());
+  const left = () => deadline - Date.now();
+  const stop = () => left() < 3000 || Boolean(opts.signal && opts.signal.aborted);
+  const reasons = [];
   try {
-    return await geminiChat(req, system, user, opts);
+    // a silent Gemini must leave time for the reserve
+    const own = reserve ? { ...opts, timeout: Math.max(8000, (opts.timeout || 20000) - agnesTimeout) } : opts;
+    return await geminiChat(req, system, user, own);
   } catch (error) {
-    const left = Math.min(deadline - Date.now(), dahlTimeout);
-    if (!allowDahl || !dahl.configured() || left < 3000 || (opts.signal && opts.signal.aborted)) throw error;
-    console.warn(`[cards] ${error.message} — спрашиваем Dahl`);
+    if (!reserve || stop()) throw error;
+    reasons.push(error.message);
+  }
+  if (String(process.env.AGNES_API_KEY || '').trim() && AGNES.until <= Date.now()) {
+    const design = require('./design'); // lazy: sharp is heavy
+    const t = Date.now();
     try {
-      return await dahl.chat(system, user, { maxTokens: opts.maxTokens, timeout: left, signal: opts.signal });
-    } catch (second) {
-      throw new Error(`${error.message}; ${second.message}`);
+      const out = await design.agnesChat(system, user, { maxTokens: opts.maxTokens, timeout: Math.min(left(), agnesTimeout), temperature: 0.2 });
+      console.log(`[cards] ${reasons[0]} — ответил запасной Agnes AI за ${Date.now() - t}ms`);
+      return out;
+    } catch (error) {
+      if (error.code === 'ai_quota') AGNES.until = Date.now() + AGNES_REST_MS;
+      console.warn(`[cards] запасной Agnes AI: ${error.message}`);
+      reasons.push(error.message);
     }
   }
+  if (dahl.configured() && !stop()) {
+    try {
+      return await dahl.chat(system, user, { maxTokens: opts.maxTokens, timeout: left(), signal: opts.signal });
+    } catch (error) {
+      reasons.push(error.message);
+    }
+  }
+  throw new Error(reasons.join('; '));
 }
 
 function aiStatus() {
@@ -430,29 +457,11 @@ async function rewriteDescription(req, input) {
   }
 }
 
-// Gemini → Dahl (reserve) → the user's Agnes AI text model.
-async function describeChat(req, system, user, timeout) {
-  const deadline = Date.now() + timeout;
-  try {
-    return await chat(req, system, user, { maxTokens: 4000, timeout, attemptTimeout: 15_000, json: true, dahl: true, dahlTimeout: 28_000 });
-  } catch (error) {
-    const design = require('./design'); // lazy: sharp is heavy
-    const left = deadline - Date.now();
-    if (!design.agnesConfigured() || left < 8000) throw error;
-    console.warn(`[cards] описание: ${error.message} — пробуем Agnes AI`);
-    try {
-      return await design.agnesChat(system, user, { maxTokens: 4000, timeout: left });
-    } catch (second) {
-      throw new Error(`${error.message}; ${second.message}`);
-    }
-  }
-}
-
 async function describeOnce(req, { title, description, wb }, timeout) {
   let raw;
   let answered = false;
   try {
-    const out = await describeChat(req,
+    const out = await chat(req,
       'Ты пишешь уникальные описания товаров для Kaspi.kz на двух языках. '
       + 'Сначала напиши описание своими словами по-русски: 80–100 слов (строго не больше 105 слов), 1–3 абзаца, без упоминаний Wildberries/WB, '
       + 'без цен в рублях, без ссылок, без эмодзи, без выдуманных фактов. '
@@ -460,7 +469,7 @@ async function describeOnce(req, { title, description, wb }, timeout) {
       + 'по смыслу полностью, с тем же числом абзацев. Название книги, автора и бренд не переводи. '
       + 'Ответь только JSON {"kk":"<описание на казахском>","ru":"<описание на русском>"}; абзацы внутри текста разделяй \\n\\n.',
       `Название: ${title}\nИсходное описание:\n${String(description || '').slice(0, 4000)}\n\nХарактеристики:\n${optionsText(wb && wb.options).slice(0, 1500)}`,
-      timeout);
+      { maxTokens: 4000, timeout, attemptTimeout: 15_000, json: true, dahl: true, agnesTimeout: 20_000 });
     answered = true;
     raw = extractJson(out);
   } catch (error) {
