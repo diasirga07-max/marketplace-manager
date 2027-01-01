@@ -1,0 +1,246 @@
+'use strict';
+
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const sharp = require('sharp');
+
+const wb = require('../lib/cards/wb');
+const ai = require('../lib/cards/ai');
+const price = require('../lib/cards/price');
+const isbnLib = require('../lib/cards/isbn');
+const tpl = require('../lib/cards/kaspi-template');
+const zip = require('../lib/cards/zip');
+const { createService } = require('../lib/cards/service');
+const { createMassService } = require('../lib/cards/mass-service');
+const handler = require('../lib/cards/handler');
+
+// Атрибуты Kaspi API, построенные по шаблону: значения справочников с кодами, отличными от названий.
+const ATTRS = tpl.load().attributes.map((c) => ({
+  code: c.code, title: c.title, kaspiTitle: c.title, type: c.kind === 'text' ? 'string' : 'enum', mandatory: c.mandatory, multiValued: c.kind === 'many',
+  dictionary: c.kind !== 'text', values: c.values.map((v, i) => ({ code: `v${i}`, name: v, kaspiName: v })),
+}));
+const codeOf = (title) => ATTRS.find((a) => a.title === title).code;
+const valueCode = (title, name) => ATTRS.find((a) => a.title === title).values.find((v) => v.name === name).code;
+const AI_VALUES = {
+  [codeOf('Тип')]: valueCode('Тип', 'рабочая тетрадь'), [codeOf('Жанр')]: valueCode('Жанр', 'пособие'), [codeOf('Предмет')]: [valueCode('Предмет', 'математика'), valueCode('Предмет', 'логика')],
+  [codeOf('Возраст')]: valueCode('Возраст', '6+'), [codeOf('Год издания')]: [valueCode('Год издания', '2025')], [codeOf('Язык издания')]: [valueCode('Язык издания', 'русский')],
+  [codeOf('Переплет')]: valueCode('Переплет', 'мягкий переплет'), [codeOf('Количество страниц')]: '64',
+};
+
+function memStore() {
+  const data = new Map();
+  let last = Promise.resolve();
+  const copy = (v) => (v == null ? v : structuredClone(v));
+  return {
+    data,
+    durable: () => false,
+    async getValue(key, fallback) { return data.has(key) ? copy(data.get(key)) : fallback; },
+    async set(key, value) { data.set(key, copy(value)); return { persisted: true }; },
+    // как в Blob: правки идут по очереди и не затирают друг друга
+    update(key, fallback, fn) {
+      const work = last.then(async () => { const v = await fn(data.has(key) ? copy(data.get(key)) : copy(fallback)); data.set(key, copy(v)); return v; });
+      last = work.catch(() => {});
+      return work;
+    },
+    status: () => ({}),
+  };
+}
+
+function setup({ aiValues = () => AI_VALUES, importProducts, subject = 'Книги', nkt = { status: 'not_in_nkt', ntin: '' }, drawError } = {}) {
+  const calls = { imported: [], files: [], drawn: 0, fetching: 0, maxFetching: 0 };
+  const store = memStore();
+  const images = {
+    blobConfigured: () => true,
+    async publish(src) { return src.includes('.blob.') ? src : `https://x.public.blob.vercel-storage.com/${src.match(/\/(\d+)\/images/)[1]}-${src.match(/(\d+)\.webp/)[1]}.jpg`; },
+    async putJpeg(name) { return `https://x.public.blob.vercel-storage.com/${name}`; },
+    toJpeg: (b) => sharp(b).jpeg().toBuffer(),
+  };
+  const jpg = sharp({ create: { width: 40, height: 40, channels: 3, background: '#fff' } }).jpeg().toBuffer();
+  const design = {
+    cfConfigured: () => true, downloadImage: () => jpg, planBackground: async () => ({}), bookPrompt: () => 'p', toSquareJpeg: async (b) => b,
+    async generateImage() { calls.drawn += 1; if (drawError) throw drawError; return jpg; },
+  };
+  const fakeWb = {
+    ...wb,
+    image: () => jpg,
+    async parse(url) {
+      const nm = String(wb.parseNmId(url));
+      calls.fetching += 1; calls.maxFetching = Math.max(calls.maxFetching, calls.fetching);
+      await new Promise((r) => { setTimeout(r, 2); });
+      calls.fetching -= 1;
+      return {
+        source: 'WB', sourceId: nm, sourceUrl: url, title: `${subject === 'Книги' ? 'Рабочая тетрадь' : 'Чехол'} ${nm}`, brand: 'Эксмо', subject, subjectRoot: '', photoTotal: 8,
+        description: 'Тетрадь для занятий математикой дома и в школе. '.repeat(4), options: [], wbPriceRub: null,
+        images: Array.from({ length: 8 }, (_, i) => `https://basket-01.wbbasket.ru/vol1/part1/${nm}/images/big/${i + 1}.webp`),
+      };
+    },
+  };
+  const kaspi = {
+    configured: () => true,
+    async attributesInfo() { return { attributes: ATTRS, partial: false, stats: {} }; },
+    async schema() { return null; },
+    async importProducts(body) { calls.imported.push(body); return importProducts ? importProducts(body, calls) : { code: `IMP-${calls.imported.length}`, status: 'UPLOADED' }; },
+  };
+  const fakeAi = {
+    ...ai,
+    async fillAttributes(req, { attrs, wb: w }) { const v = aiValues(w); return { values: Object.fromEntries(attrs.filter((a) => a.code in v).map((a) => [a.code, v[a.code]])), by: 'ai' }; },
+    async translateLabels() { return {}; },
+    async rewriteDescription() { return `Үйде және мектепте математикамен айналысуға арналған дәптер.\n\n${'Тетрадь для занятий математикой дома и в школе. '.repeat(3)}`; },
+  };
+  const service = createService({
+    store, wb: fakeWb, kaspi, ai: fakeAi, images, design,
+    price: { ...price, nextWbSku: async ({ book, extra }) => price.__testNextWbSku({ book, extra, sheet: [] }) },
+    isbn: { ...isbnLib, async lookup() { return ''; } },
+  });
+  const barcodes = () => ({ async find({ id }) { const c = await service.patchCard(id, (x) => { x.nkt = { ...nkt }; }); return { nkt: c.nkt }; } });
+  const mass = createMassService({ store, service, wb: fakeWb, images, design, barcodes, pollMs: 2, putFile: async (name, data) => { calls.files.push({ name, data }); return `https://blob/${name}`; } });
+  const run = async () => { for (let i = 0; i < 20; i += 1) { const r = await mass.step({}, { origin: 'https://site' }); if (!r.more) return; } };
+  return { calls, mass, run, service, store };
+}
+const links = (n, from = 1000001) => Array.from({ length: n }, (_, i) => `https://www.wildberries.ru/catalog/${from + i}/detail.aspx`);
+
+test('template: fields, lists and macros survive filling', () => {
+  const t = tpl.load();
+  assert.equal(t.category, 'Master - Schoolbooks and study guides');
+  assert.deepEqual(t.attributes.filter((c) => c.mandatory).map((c) => c.title), ['Тип', 'Жанр', 'Автор/Редактор', 'Издательство', 'ISBN', 'Количество страниц', 'Возраст', 'Название книги/журнала', 'Год издания', 'Язык издания', 'Переплет']);
+  assert.equal(tpl.brand('эксмо'), 'Эксмо');
+  assert.equal(tpl.brand('Неизвестный бренд 123'), 'Noname');
+  const out = zip.read(tpl.fill([{ merchant_sku: 'WBBOOK00001', name: 'А & Б <1> $& "x"' }]));
+  for (const f of t.files) if (f.name !== 'xl/worksheets/sheet2.xml') assert.ok(out.find((x) => x.name === f.name).data.equals(f.data), f.name);
+  const sheet = out.find((f) => f.name === 'xl/worksheets/sheet2.xml').data.toString();
+  assert.match(sheet, /<row r="4"><c r="A4"[^>]*><is><t xml:space="preserve">WBBOOK00001</);
+  assert.ok(sheet.includes('А &amp; Б &lt;1&gt; $&amp; "x"'));
+});
+
+test('16 links → parts of 7, 7 and 2, every product filled as in the template', async () => {
+  const { calls, mass, run, store } = setup();
+  const r = await mass.enqueue({ urls: [...links(16), links(1)[0], 'abc'] });
+  assert.equal(r.added, 16); assert.equal(r.repeated.length, 1); assert.deepEqual(r.invalid, ['abc']);
+  await run();
+  const q = await mass.view();
+  assert.deepEqual(calls.imported.map((x) => x.length), [7, 7, 2], JSON.stringify(q.jobs.map((j) => [j.stage, j.message])));
+  assert.equal(q.counts.sent, 16);
+  assert.equal(calls.maxFetching, 1);
+  const products = calls.imported.flat();
+  assert.equal(new Set(products.map((p) => p.sku)).size, 16, 'articles do not repeat');
+  const p = products[0];
+  assert.equal(p.category, 'Master - Schoolbooks and study guides');
+  assert.equal(p.brand, 'Эксмо');
+  assert.equal(p.images.length, 5, 'template limit: 4 photos + the copyright sheet');
+  assert.match(p.images[0].url, /design-/, 'AI cover goes first');
+  const attr = (title) => p.attributes.find((a) => a.code === codeOf(title)).value;
+  assert.equal(attr('ISBN'), 'Без ISBN', 'an invented ISBN is never sent');
+  assert.equal(attr('Издательство'), 'Эксмо');
+  assert.equal((await store.getValue('cards')).every((c) => c.status === 'review' && !c.isbn), true);
+
+  const x = await mass.file({}, { kind: 'zip', batch: 1, origin: 'https://site' });
+  assert.equal(x.count, 7);
+  const names = zip.read(calls.files[0].data).map((f) => f.name);
+  assert.equal(names.length, 1 + 7 * 5);
+  assert.ok(names.includes(`images/${p.sku}/5.jpg`));
+  const inner = zip.read(zip.read(calls.files[0].data)[0].data).find((f) => f.name === 'xl/worksheets/sheet2.xml').data.toString();
+  assert.ok(inner.includes('>математика, логика<') && inner.includes('>мягкий переплет<'), 'names, not API codes');
+  await mass.enqueue({ urls: links(1) });
+  await run();
+  assert.equal((await mass.view()).counts.skipped, 1, 'the same product is not sent twice');
+});
+
+test('missing mandatory fields wait for the user, then the product is sent', async () => {
+  const { calls, mass, run } = setup({ aiValues: () => ({ ...AI_VALUES, [codeOf('Возраст')]: undefined, [codeOf('Количество страниц')]: undefined }) });
+  await mass.enqueue({ urls: links(1), noIsbn: false });
+  await run();
+  let [j] = (await mass.view()).jobs;
+  assert.equal(j.stage, 'attention');
+  assert.deepEqual(j.missing.map((m) => m.title), ['ISBN', 'Количество страниц', 'Возраст']);
+  assert.equal(calls.imported.length, 0);
+  await assert.rejects(mass.fix({}, { id: j.id, values: { [codeOf('Возраст')]: '99+' } }), /из списка/);
+  await assert.rejects(mass.fix({}, { id: j.id, values: { [codeOf('ISBN')]: '9786010000002' } }), /ISBN неверный/);
+  await mass.fix({}, { id: j.id, values: { [codeOf('Возраст')]: '6+', [codeOf('Количество страниц')]: '48', [codeOf('ISBN')]: '978-5-699-12014-7' } });
+  await run();
+  [j] = (await mass.view()).jobs;
+  assert.equal(j.stage, 'sent', j.message);
+  assert.equal(calls.imported[0][0].attributes.find((a) => a.code === codeOf('Возраст')).value, valueCode('Возраст', '6+'));
+});
+
+test('barcode: a confident NKT match gives the real ISBN, a doubtful one does not', async () => {
+  for (const [score, isbn] of [[0.95, '9785699120147'], [0.65, '']]) {
+    const { mass, run } = setup({ nkt: { status: 'found', ntin: '9785699120147', source: 'best', score } });
+    await mass.enqueue({ urls: links(1) });
+    await run();
+    const [j] = (await mass.view()).jobs;
+    assert.equal(j.isbn, isbn); assert.equal(j.nkt.ntin, '9785699120147');
+  }
+});
+
+test('not a book → asks; «Всё равно добавить» continues; design can be switched off', async () => {
+  const { calls, mass, run } = setup({ subject: 'Чехлы' });
+  await mass.enqueue({ urls: links(1), design: false });
+  await run();
+  let [j] = (await mass.view()).jobs;
+  assert.equal(j.askForce, true);
+  await mass.retry({ id: j.id, mode: 'force' });
+  await run();
+  [j] = (await mass.view()).jobs;
+  assert.equal(j.stage, 'sent', j.message); assert.equal(j.askForce, false);
+  assert.equal(calls.drawn, 0);
+});
+
+test('AI limit: the product waits instead of going out without a design', async () => {
+  const { calls, mass, run } = setup({ drawError: Object.assign(new Error('квота'), { code: 'ai_quota' }) });
+  await mass.enqueue({ urls: links(3) });
+  await run();
+  const q = await mass.view();
+  assert.equal(q.counts.active, 3);
+  assert.ok(q.jobs.every((j) => j.waiting), JSON.stringify(q.jobs));
+  assert.ok(calls.drawn <= 2, 'after the first refusals the rest do not ask the AI again');
+  assert.equal(calls.imported.length, 0);
+  for (const j of q.jobs) await mass.retry({ id: j.id, mode: 'no-design' });
+  await run();
+  assert.equal((await mass.view()).counts.sent, 3);
+});
+
+test('Kaspi refuses a part → products go one by one, only the bad one stays', async () => {
+  const { calls, mass, run } = setup({
+    importProducts(body, c) {
+      if (body.some((p) => /1000003/.test(p.title))) throw Object.assign(new Error('Kaspi 400: bad product'), { status: 400 });
+      return { code: `IMP-${c.imported.length}` };
+    },
+  });
+  await mass.enqueue({ urls: links(7) });
+  await run();
+  const q = await mass.view();
+  assert.equal(calls.imported[0].length, 7);
+  assert.equal(q.counts.sent, 6);
+  assert.match(q.jobs.find((j) => j.stage === 'attention').message, /bad product/);
+});
+
+test('without auto-send products wait for the button; pause stops the queue', async () => {
+  const { calls, mass, run } = setup();
+  await mass.enqueue({ urls: links(2), autoSend: false });
+  await mass.pause({ paused: true });
+  await run();
+  assert.equal((await mass.view()).counts.active, 2);
+  await mass.pause({ paused: false });
+  await run();
+  assert.equal((await mass.view()).counts.ready, 2);
+  assert.equal(calls.imported.length, 0);
+  await mass.sendReady();
+  await run();
+  assert.deepEqual(calls.imported.map((x) => x.length), [2]);
+});
+
+test('status of one product in a shared import', () => {
+  const { service } = setup();
+  const i = service.__test.interpret;
+  const res = { errors: 1, total: 2, result: { ' A': { state: 'FINISHED' }, B: { state: 'ERROR', errors: ['Плохое фото'] } } };
+  assert.equal(i({ status: 'FINISHED' }, res, 'A').status, 'published');
+  assert.equal(i({ status: 'FINISHED' }, res, 'B').error, 'Плохое фото');
+  assert.equal(i({ status: 'FINISHED' }, res, 'C').status, 'error');
+  assert.equal(i({ status: 'FINISHED' }, { errors: 0, total: 1, result: { A: { state: 'FINISHED' } } }, 'A').status, 'published');
+  assert.equal(i({ status: 'FINISHED' }, { errors: 1, total: 1, result: { A: {} } }, 'A').status, 'error');
+});
+
+test('access: only the cron is public', () => {
+  assert.equal(handler.isPublic({ query: { op: 'mass-cron' } }), true);
+  for (const op of ['mass-queue', 'mass-enqueue', 'mass-step', 'mass-file']) assert.equal(handler.isPublic({ query: { op } }), false);
+});

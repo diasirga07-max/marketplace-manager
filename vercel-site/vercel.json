@@ -9,6 +9,10 @@
       "destination": "/cards.html"
     },
     {
+      "source": "/mass",
+      "destination": "/mass.html"
+    },
+    {
       "source": "/cards/:id",
       "destination": "/cards.html"
     },
@@ -69,8 +73,8 @@
       "maxDuration": 300
     },
     "api/cards.js": {
-      "maxDuration": 120,
-      "includeFiles": "lib/cards/fonts/**"
+      "maxDuration": 300,
+      "includeFiles": "lib/cards/{fonts,template}/**"
     }
   },
   "crons": [
@@ -109,6 +113,10 @@
     {
       "path": "/api/cards?op=kwb-auto-cron",
       "schedule": "*/5 * * * *"
+    },
+    {
+      "path": "/api/cards?op=mass-cron",
+      "schedule": "*/2 * * * *"
     },
     {
       "path": "/api/cards?op=cover-cron",

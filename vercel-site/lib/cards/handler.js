@@ -1,6 +1,6 @@
 'use strict';
 
-// «Копирование карточек с МП» API — its own Vercel function api/cards.js (maxDuration 60 s).
+// «Копирование карточек с МП» API — its own Vercel function api/cards.js (maxDuration 300 s, vercel.json).
 // Long work is split into separate requests (parse → auto-category → auto-attributes), each step ≤ 20 s.
 // Every op requires GB_ACCESS_CODE (lib/access-guard.js) except:
 //   op=health, op=img (public JPG of a WB photo — Kaspi downloads it), op=cron (CRON_SECRET).
@@ -66,6 +66,14 @@
 //   Автодобавление (очередь ссылок): GET op=kwb-queue · POST op=kwb-enqueue {urls} · POST op=kwb-auto-step (шаги, пока
 //   укладываются в 55 с) · POST op=kwb-queue-retry {id} · POST op=kwb-queue-clear · GET op=kwb-auto-cron (Vercel Cron, CRON_SECRET)
 
+// «Массовое добавление по шаблону» (lib/cards/mass-service.js, страница /mass), all under GB_ACCESS_CODE:
+//   GET  op=mass-queue                 queue + counts          GET op=mass-template   fields of the Excel template
+//   POST op=mass-enqueue {urls, design, autoSend, noIsbn}      POST op=mass-step      run the queue (≤ 220 s)
+//   POST op=mass-pause {paused} · mass-clear · mass-remove {id} · mass-retry {id, mode} · mass-fix {id, values}
+//   POST op=mass-send                  send everything that is ready, 7 per import
+//   POST op=mass-file {kind: xlsm|zip, batch}  filled template / archive for the cabinet
+//   GET  op=mass-cron                  Vercel Cron every 2 min (CRON_SECRET)
+
 const crypto = require('node:crypto');
 const store = require('./blob-store');
 const wb = require('./wb');
@@ -85,11 +93,13 @@ const { createFlipService } = require('./flip-service');
 const wbContent = require('./wb-content');
 const { createKaspiWbService } = require('./kaspi-wb-service');
 const { createChatgpt } = require('./chatgpt');
+const { createMassService } = require('./mass-service');
 
 const service = createService({ store, wb, kaspi, ai, images, price, design });
 const flip = createFlipService({ store, kaspiCard, priceBook, images, design, wb, ai, duplicates: flipDuplicates, flipClient });
 const kwb = createKaspiWbService({ store, kaspiCard, priceBook, images, design, ai, wbApi: wbContent });
 const chatgpt = createChatgpt({ images, service, flip, kwb });
+const mass = createMassService({ store, service, wb, images, design, barcodes: () => require('../ntin/service').cardsLink() });
 
 function send(res, status, data) {
   res.statusCode = status;
@@ -123,7 +133,7 @@ function origin(req) {
   return `${proto}://${host}`;
 }
 
-const POST_OPS = new Set(['ntin-find', 'ntin-choose', 'chatgpt-result', 'chatgpt-template', 'upload-url', 'design', 'design-text', 'parse', 'auto-category', 'auto-attributes', 'save-settings', 'settings-image', 'change-category', 'manual', 'save', 'autofill', 'ai-title', 'ai-description', 'ai-description-save', 'auto-description', 'fix-skus', 'upload', 'validate', 'publish', 'check', 'duplicate', 'delete', 'price-add', 'xml-check', 'flip-from-kaspi', 'flip-create-drafts', 'flip-manual', 'flip-save-draft', 'flip-save-settings', 'flip-delete-draft', 'flip-price', 'flip-duplicates', 'flip-photos', 'flip-preview', 'flip-submit',
+const POST_OPS = new Set(['mass-enqueue', 'mass-step', 'mass-pause', 'mass-clear', 'mass-remove', 'mass-retry', 'mass-fix', 'mass-send', 'mass-file', 'ntin-find', 'ntin-choose', 'chatgpt-result', 'chatgpt-template', 'upload-url', 'design', 'design-text', 'parse', 'auto-category', 'auto-attributes', 'save-settings', 'settings-image', 'change-category', 'manual', 'save', 'autofill', 'ai-title', 'ai-description', 'ai-description-save', 'auto-description', 'fix-skus', 'upload', 'validate', 'publish', 'check', 'duplicate', 'delete', 'price-add', 'xml-check', 'flip-from-kaspi', 'flip-create-drafts', 'flip-manual', 'flip-save-draft', 'flip-save-settings', 'flip-delete-draft', 'flip-price', 'flip-duplicates', 'flip-photos', 'flip-preview', 'flip-submit',
   'kwb-from-kaspi', 'kwb-manual', 'kwb-auto-subject', 'kwb-subject', 'kwb-autofill', 'kwb-ai-title', 'kwb-save', 'kwb-delete', 'kwb-save-settings',
   'kwb-currency', 'kwb-price', 'kwb-photos', 'kwb-preview', 'kwb-submit', 'kwb-check', 'kwb-enqueue', 'kwb-auto-step', 'kwb-queue-retry', 'kwb-queue-clear', 'kwb-ai-dims']);
 
@@ -202,6 +212,10 @@ async function handler(req, res) {
       if (!cronAuthorized(req)) return send(res, 401, { ok: false, error: 'Unauthorized' });
       const r = await kwb.autoStep(req, { origin: origin(req), budgetMs: 50_000 });
       return send(res, 200, { ok: true, busy: r.busy, idle: Boolean(r.idle), steps: r.steps, counts: r.counts });
+    }
+    if (op === 'mass-cron') {
+      if (!cronAuthorized(req)) return send(res, 401, { ok: false, error: 'Unauthorized' });
+      return send(res, 200, { ok: true, ...(await mass.step(req, { origin: origin(req) })) });
     }
     if (op === 'desc-cron') {
       if (!cronAuthorized(req)) return send(res, 401, { ok: false, error: 'Unauthorized' });
@@ -309,6 +323,17 @@ async function handler(req, res) {
       case 'kwb-auto-step': return send(res, 200, { ok: true, ...(await kwb.autoStep(req, { origin: origin(req) })) });
       case 'kwb-queue-retry': return send(res, 200, { ok: true, ...(await kwb.queueRetry(b)) });
       case 'kwb-queue-clear': return send(res, 200, { ok: true, ...(await kwb.queueClear()) });
+      case 'mass-queue': return send(res, 200, { ok: true, ...(await mass.view()) });
+      case 'mass-template': return send(res, 200, { ok: true, ...mass.template() });
+      case 'mass-enqueue': return send(res, 200, { ok: true, ...(await mass.enqueue(b)) });
+      case 'mass-step': return send(res, 200, { ok: true, ...(await mass.step(req, { origin: origin(req) })) });
+      case 'mass-pause': return send(res, 200, { ok: true, ...(await mass.pause(b)) });
+      case 'mass-clear': return send(res, 200, { ok: true, ...(await mass.clear()) });
+      case 'mass-remove': return send(res, 200, { ok: true, ...(await mass.remove(b)) });
+      case 'mass-retry': return send(res, 200, { ok: true, ...(await mass.retry(b)) });
+      case 'mass-fix': return send(res, 200, { ok: true, ...(await mass.fix(req, b)) });
+      case 'mass-send': return send(res, 200, { ok: true, ...(await mass.sendReady()) });
+      case 'mass-file': return send(res, 200, { ok: true, ...(await mass.file(req, { ...b, origin: origin(req) })) });
       default: return send(res, 400, { ok: false, error: `Неизвестная операция ${op}` });
     }
   } catch (error) {
@@ -319,7 +344,7 @@ async function handler(req, res) {
 
 function isPublic(req) {
   const op = String((req.query && req.query.op) || 'health');
-  return op === 'health' || op === 'cron' || op === 'img' || op === 'kwb-auto-cron' || op === 'desc-cron' || op === 'cover-cron';
+  return op === 'health' || op === 'cron' || op === 'img' || op === 'kwb-auto-cron' || op === 'mass-cron' || op === 'desc-cron' || op === 'cover-cron';
 }
 
-module.exports = { checkPending: () => service.cron(), handler, isPublic, service, flip, kwb };
+module.exports = { checkPending: () => service.cron(), handler, isPublic, service, flip, kwb, mass };

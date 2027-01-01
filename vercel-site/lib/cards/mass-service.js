@@ -1,0 +1,519 @@
+'use strict';
+
+// «📦 Массовое добавление по шаблону»: до 100 ссылок WB → карточки по Excel-шаблону Kaspi → отправка партиями по 7.
+// Очередь живёт на сервере (ключ mass-queue): cron ведёт её и при закрытой странице. Этапы одной ссылки:
+//   fetch    WB → карточка (данные, фото, артикул WBBOOK…), категория шаблона
+//   barcode  поиск штрихкода в НКТ (lib/ntin): после публикации раздел NTIN сам пишет его в Kaspi
+//   attrs    характеристики шаблона: WB → ИИ только для пустых
+//   text     описание KZ + RU
+//   cover    дизайн обложки (Agnes AI, «Дизайн по шаблону»)
+//   check    все обязательные поля шаблона + проверка Kaspi → ready / attention
+//   ready    ждёт партию; sent — ушло в Kaspi, дальше статус берётся из карточки
+// ISBN здесь не генерируется: есть на WB / найден / НКТ, иначе «Без ISBN» или «Нужно дополнить».
+
+const crypto = require('node:crypto');
+const mapping = require('./mapping');
+const isbnLib = require('./isbn');
+const tpl = require('./kaspi-template');
+const zip = require('./zip');
+const { updateValue } = require('./update');
+
+const BATCH = 7;
+const MAX_LINKS = 100;
+const MAX_JOBS = 500;
+const WORKERS = 4;
+const MAX_TRIES = 3;
+const MAX_WAITS = 24; // ожидания лимита ИИ
+const BUDGET_MS = 220_000; // api/cards.js: maxDuration 300 с
+const LEASE_MS = 300_000;
+const LOCK_MS = 180_000;
+const AI_WAIT_MS = 10 * 60_000;
+const SOON_MS = 3 * 60_000;
+const NO_ISBN = 'Без ISBN';
+const ACTIVE = ['fetch', 'barcode', 'attrs', 'text', 'cover', 'check'];
+const STAGE_MAX_MS = { fetch: 45_000, barcode: 60_000, attrs: 60_000, text: 50_000, cover: 62_000, check: 30_000 };
+const SEND_MAX_MS = 75_000;
+const STAGE_RU = {
+  fetch: 'Данные и фото с WB', barcode: 'Штрихкод (НКТ)', attrs: 'Поля шаблона', text: 'Описание KZ + RU', cover: 'Дизайн обложки', check: 'Проверка',
+  ready: 'Готово к отправке', sent: 'На проверке Kaspi', published: 'Опубликован', rejected: 'Отклонён Kaspi', attention: 'Нужно дополнить', failed: 'Ошибка', skipped: 'Пропущено',
+};
+const BOOK = /книг|учебн|тетрад|пособ|словар|атлас|букварь|азбук|пропис|хрестомат|справочник|сборник|самоучител|тренаж|карт(?:а|ы)\b|оқулық|кітап|дәптер|жинақ/i;
+
+const empty = (v) => v == null || v === '' || (Array.isArray(v) && !v.length);
+const isQuota = (e) => Boolean(e) && (['ai_quota', 'ai_unavailable'].includes(e.code) || /^AI недоступен/.test(e.message || ''));
+function bad(message) {
+  return Object.assign(new Error(message), { code: 'bad_request' });
+}
+
+function createMassService({ store, service, wb, images, design, barcodes, now = () => Date.now(), putFile = null, pollMs = 3000 }) {
+  // ---------- очередь ----------
+  const parse = (v) => ({ paused: Boolean(v && v.paused), batchNo: Number(v && v.batchNo) || 0, jobs: Array.isArray(v && v.jobs) ? v.jobs : [] });
+  const read = async (fresh = false) => parse(await store.getValue('mass-queue', null, { fresh }));
+
+  // fn(state) меняет состояние и может выполниться повторно (lib/cards/update.js).
+  async function mutate(fn) {
+    let result;
+    await updateValue(store, 'mass-queue', null, async (v) => {
+      const s = parse(v);
+      result = await fn(s);
+      if (s.jobs.length > MAX_JOBS) {
+        const extra = s.jobs.length - MAX_JOBS;
+        const old = new Set(s.jobs.filter((j) => ['sent', 'skipped', 'failed'].includes(j.stage)).slice(0, extra).map((j) => j.id));
+        s.jobs = s.jobs.filter((j) => !old.has(j.id));
+      }
+      return s;
+    });
+    return result;
+  }
+
+  const setJobs = (ids, fields) => mutate((s) => {
+    const want = new Set(ids);
+    for (const j of s.jobs) if (want.has(j.id)) Object.assign(j, typeof fields === 'function' ? fields(j) : fields, { updatedAt: now() });
+  });
+
+  async function view() {
+    const [s, cards] = await Promise.all([read(), store.getValue('cards', [])]);
+    const byId = new Map((Array.isArray(cards) ? cards : []).map((c) => [c.id, c]));
+    const counts = { all: s.jobs.length, active: 0, ready: 0, sent: 0, published: 0, rejected: 0, attention: 0, failed: 0, skipped: 0 };
+    const jobs = s.jobs.map((j) => {
+      const c = byId.get(j.cardId);
+      let { stage, message } = j;
+      if (stage === 'sent' && c) {
+        if (c.status === 'published') { stage = 'published'; message = 'Карточка принята Kaspi'; }
+        if (c.status === 'error') { stage = 'rejected'; message = c.kaspiError || 'Kaspi отклонил карточку'; }
+      }
+      const active = ACTIVE.includes(stage);
+      if (active) counts.active += 1; else counts[stage] = (counts[stage] || 0) + 1;
+      return {
+        id: j.id, url: j.url, nm: j.nm, cardId: c ? c.id : '', stage, stageRu: STAGE_RU[stage] || stage, active, working: active && Number(j.lockUntil) > now() && !j.waiting,
+        waiting: Boolean(j.waiting), message, missing: j.missing || [], askForce: Boolean(j.askForce), askDesign: Boolean(j.askDesign), batch: j.batch || 0, updatedAt: j.updatedAt,
+        title: (c && c.title) || j.title || '', sku: (c && c.sku) || '', photo: (c && (c.images || [])[0]) || '', isbn: (c && c.isbn) || '',
+        nkt: c && c.nkt ? { status: c.nkt.status, ntin: c.nkt.ntin || '' } : null,
+      };
+    });
+    return { paused: s.paused, jobs: jobs.reverse(), counts, batchSize: BATCH };
+  }
+
+  // Поля шаблона для формы «Нужно дополнить».
+  function template() {
+    return { category: tpl.load().category, columns: tpl.load().attributes.map(({ code, title, mandatory, kind, values }) => ({ code, title, mandatory, kind, values })) };
+  }
+
+  async function enqueue({ urls, design: withDesign = true, autoSend = true, noIsbn = true } = {}) {
+    const lines = (Array.isArray(urls) ? urls : String(urls || '').split(/\s+/)).map((u) => String(u).trim()).filter(Boolean);
+    if (!lines.length) throw bad('Вставьте ссылки на товары Wildberries');
+    if (lines.length > MAX_LINKS) throw bad(`За раз — до ${MAX_LINKS} ссылок, сейчас ${lines.length}`);
+    const invalid = [];
+    const repeated = [];
+    const added = await mutate((s) => {
+      invalid.length = 0;
+      repeated.length = 0;
+      const busy = new Set(s.jobs.filter((j) => [...ACTIVE, 'ready', 'attention'].includes(j.stage)).map((j) => j.nm));
+      let n = 0;
+      for (const url of lines) {
+        const nm = String(wb.parseNmId(url) || '');
+        if (!nm) { invalid.push(url); continue; }
+        if (busy.has(nm)) { repeated.push(url); continue; }
+        busy.add(nm);
+        s.jobs.push({
+          id: crypto.randomUUID(), url, nm, cardId: '', stage: 'fetch', message: 'В очереди', tries: 0, waits: 0, lockUntil: 0, addedAt: now(), updatedAt: now(),
+          opts: { design: withDesign !== false, autoSend: autoSend !== false, noIsbn: noIsbn !== false },
+        });
+        n += 1;
+      }
+      if (n) s.paused = false;
+      return n;
+    });
+    return { added, invalid, repeated, ...(await view()) };
+  }
+
+  async function pause({ paused }) {
+    await mutate((s) => { s.paused = Boolean(paused); });
+    return view();
+  }
+
+  async function clear() {
+    const done = new Set((await view()).jobs.filter((j) => ['published', 'skipped', 'failed'].includes(j.stage)).map((j) => j.id));
+    await mutate((s) => { s.jobs = s.jobs.filter((j) => !done.has(j.id)); });
+    return view();
+  }
+
+  // Убрать ссылку из очереди. Сама карточка остаётся в «Копировании карточек».
+  async function remove({ id }) {
+    await mutate((s) => { s.jobs = s.jobs.filter((j) => j.id !== id); });
+    return view();
+  }
+
+  async function jobOf(id) {
+    const job = (await read(true)).jobs.find((j) => j.id === id);
+    if (!job) throw bad('Товар не найден в очереди');
+    return job;
+  }
+
+  // mode: '' — повторить; 'force' — добавить, хотя товар не похож на книгу; 'no-design' — оставить фото WB.
+  async function retry({ id, mode = '' }) {
+    const job = await jobOf(id);
+    if (ACTIVE.includes(job.stage) && !job.waiting) throw bad('Товар ещё обрабатывается');
+    const card = job.cardId ? await service.find(job.cardId).catch(() => null) : null;
+    if (card && ['review', 'published'].includes(card.status)) throw bad('Карточка уже отправлена в Kaspi');
+    if (card) {
+      await service.patchCard(card.id, (c) => {
+        if (c.status === 'error') c.status = 'draft';
+        if (mode === 'no-design') keepPhoto(c);
+        else if (c.auto && c.auto.cover && c.auto.cover.state === 'error') delete c.auto.cover;
+      });
+    }
+    await setJobs([id], (j) => ({
+      stage: !card ? 'fetch' : mode === 'no-design' ? 'check' : mode === 'force' ? 'fetch' : 'barcode', message: 'Повтор', tries: 0, waits: 0, lockUntil: 0, waiting: false, batch: 0, solo: false,
+      opts: { ...j.opts, ...(mode === 'force' ? { force: true } : {}), ...(mode === 'no-design' ? { design: false } : {}) },
+    }));
+    return view();
+  }
+
+  // Недостающие поля из формы: { code: 'текст' | ['значение', …] } — коды колонок шаблона.
+  async function fix(req, { id, values }) {
+    const job = await jobOf(id);
+    if (!['attention', 'ready'].includes(job.stage)) throw bad('Поля можно дополнить, когда товар в «Нужно дополнить»');
+    const card = await service.find(job.cardId);
+    if (!['draft', 'error'].includes(card.status)) throw bad('Карточка уже отправлена в Kaspi');
+    const { attributes: attrs } = await service.attributesRu(req, tpl.load().category);
+    const set = {};
+    let isbn = null;
+    for (const [code, given] of Object.entries(values && typeof values === 'object' ? values : {})) {
+      const col = tpl.load().attributes.find((c) => c.code === code);
+      const list = (Array.isArray(given) ? given : [given]).map((v) => String(v == null ? '' : v).trim()).filter(Boolean);
+      if (!col || !list.length) continue;
+      if (col.kind !== 'text' && list.some((v) => !col.values.includes(v))) throw bad(`«${col.title}»: выберите значение из списка`);
+      if (/isbn/i.test(code) && /^[\d\sXx-]{10,}$/.test(list[0])) {
+        isbn = isbnLib.normalize(list[0]);
+        if (!isbn) throw bad('ISBN неверный: проверьте цифры');
+        list[0] = isbn;
+      }
+      const a = tpl.attrOf(col, attrs);
+      const v = a ? toAttr(a, list) : list.join(', ');
+      if (empty(v)) throw bad(`«${col.title}»: Kaspi не принимает значение «${list.join(', ')}»`);
+      set[a ? a.code : code] = v;
+    }
+    await service.patchCard(card.id, (c) => {
+      c.attributes = { ...c.attributes, ...set };
+      c.attrSource = { ...c.attrSource, ...Object.fromEntries(Object.keys(set).map((k) => [k, 'manual'])) };
+      if (isbn) { c.isbn = isbn; c.isbnSource = 'manual'; }
+      if (c.status === 'error') c.status = 'draft';
+    });
+    await setJobs([id], { stage: 'check', message: 'Поля дополнены', tries: 0, lockUntil: 0, missing: [] });
+    return view();
+  }
+
+  function toAttr(a, list) {
+    if (!a.dictionary) return mapping.fit(a, list.join(', '));
+    const codes = list.map((v) => mapping.fit({ ...a, multiValued: false }, v)).filter((v) => v != null);
+    return a.multiValued ? codes : codes[0];
+  }
+
+  // ---------- этапы ----------
+  const isGenerated = (c) => c.isbnSource === 'generated';
+
+  async function fetchStage(req, job) {
+    const list = await store.getValue('cards', [], { fresh: true });
+    let card = list.find((c) => c.id === job.cardId) || list.find((c) => c.source === 'WB' && c.sourceId === job.nm);
+    if (card && ['review', 'published'].includes(card.status)) {
+      return { stage: 'skipped', cardId: card.id, title: card.title, message: card.status === 'published' ? 'Этот товар уже опубликован на Kaspi' : 'Этот товар уже на проверке Kaspi' };
+    }
+    if (!card) card = (await service.createFromWb(req, { url: job.url })).card;
+    const book = isbnLib.isBookWb(card.wb) || BOOK.test(`${card.title} ${(card.wb && card.wb.subject) || ''}`);
+    if (!book && !(job.opts && job.opts.force)) {
+      return { stage: 'attention', cardId: card.id, title: card.title, askForce: true, missing: [], message: 'Не похоже на книгу, а шаблон — только для учебников и пособий' };
+    }
+    const { category } = tpl.load();
+    const brand = tpl.brand(card.brand);
+    const noBrand = brand === tpl.NO_BRAND && card.brand && mapping.norm(card.brand) !== mapping.norm(tpl.NO_BRAND);
+    card = await service.patchCard(card.id, (c) => {
+      if (c.categoryCode !== category) { c.attributes = {}; c.attrSource = {}; }
+      c.categoryCode = category;
+      c.categoryTitle = category;
+      c.auto = { ...(c.auto || {}), suggestedCategory: category, categoryBy: 'template' }; // не «учить» подбор категорий этим выбором
+      c.brand = brand;
+      if (c.status === 'error') c.status = 'draft';
+      if (isGenerated(c)) dropIsbn(c);
+      if (!(job.opts && job.opts.design)) keepPhoto(c);
+    });
+    return { stage: 'barcode', cardId: card.id, title: card.title, message: `Скопировано с WB: фото ${card.images.length}${noBrand ? '; бренда нет в списке Kaspi — Noname' : ''}` };
+  }
+
+  // «Без дизайна»: автоматическая обложка (cover-cron) эту карточку тоже не трогает.
+  function keepPhoto(c) {
+    if (!(c.auto && c.auto.cover && c.auto.cover.url)) c.auto = { ...(c.auto || {}), cover: { state: 'done', at: now() } };
+  }
+
+  // Придуманный ISBN в Kaspi не отправляем.
+  function dropIsbn(c) {
+    for (const [k, v] of Object.entries(c.attributes || {})) if (String(Array.isArray(v) ? v[0] : v) === c.isbn) delete c.attributes[k];
+    c.isbn = '';
+    c.isbnSource = '';
+    if (c.auto && c.auto.notes) delete c.auto.notes.isbn;
+  }
+
+  async function barcodeStage(req, job) {
+    const before = await service.find(job.cardId);
+    let nkt = before.nkt && before.nkt.status === 'found' ? before.nkt : null;
+    if (!nkt) {
+      try {
+        nkt = (await barcodes().find({ id: job.cardId })).nkt;
+        if (nkt.status === 'error') throw new Error(nkt.error || 'НКТ не ответил');
+      } catch (error) {
+        if (job.tries + 1 < MAX_TRIES) throw error;
+        return { stage: 'attrs', message: `Штрихкод пока не найден: ${error.message}` }; // без штрихкода карточка всё равно создаётся
+      }
+    }
+    if (nkt.status !== 'found') return { stage: 'attrs', message: nkt.status === 'need_choice' ? 'Похожие штрихкоды есть — выберите в карточке' : 'Штрихкода в НКТ нет' };
+    // Штрихкод книги — это её ISBN; берём только при уверенном совпадении: 60–79 % может быть другим изданием.
+    const real = /^97[89]/.test(nkt.ntin) && isbnLib.normalize(nkt.ntin);
+    if (real && !before.isbn && (['isbn', 'manual'].includes(nkt.source) || Number(nkt.score) >= 0.8)) {
+      await service.patchCard(job.cardId, (c) => { if (!c.isbn) { c.isbn = real; c.isbnSource = 'nkt'; } });
+    }
+    return { stage: 'attrs', message: `Штрихкод ${nkt.ntin}` };
+  }
+
+  async function attrsStage(req, job) {
+    const { card: filled, partial } = await service.autoAttributes(req, { id: job.cardId });
+    if (partial && job.tries + 1 < MAX_TRIES) throw new Error('Справочники Kaspi загрузились не полностью');
+    const { attributes: attrs } = await service.attributesRu(req, tpl.load().category);
+    const card = await service.patchCard(job.cardId, (c) => known(c, attrs, job.opts || {}));
+    const { missing } = tpl.rowFor(card, attrs);
+    const fields = missing.filter((m) => m.code !== 'description'); // описание готовит следующий этап
+    if (fields.length && filled.auto && filled.auto.aiError && job.waits < 3) return { wait: AI_WAIT_MS, message: `ИИ занят: ${filled.auto.aiError}` };
+    return { stage: 'text', message: fields.length ? `Не заполнено: ${fields.map((m) => m.title).join(', ')}` : 'Поля шаблона заполнены' };
+  }
+
+  // Поля, значение которых уже известно из карточки; ничего не придумывается.
+  function known(c, attrs, opts) {
+    const put = (re, value, source) => {
+      const col = tpl.load().attributes.find((x) => re.test(x.code));
+      const a = col && tpl.attrOf(col, attrs);
+      const code = a ? a.code : col && col.code;
+      if (!code || !value || !empty((c.attributes || {})[code])) return;
+      c.attributes = { ...c.attributes, [code]: a && a.multiValued ? [value] : value };
+      c.attrSource = { ...c.attrSource, [code]: source };
+    };
+    const wbBrand = String((c.wb && c.wb.brand) || '').trim(); // у книг WB пишет в «Бренд» издательство
+    put(/\*name$/i, String(c.title || '').slice(0, 255), 'wb');
+    put(/\*publisher$/i, wbBrand, 'wb');
+    put(/\*isbn$/i, c.isbn || (opts.noIsbn ? NO_ISBN : ''), 'isbn');
+  }
+
+  async function textStage(req, job) {
+    try {
+      const r = await service.autoDescription(req, { id: job.cardId });
+      return { stage: 'cover', message: r.skipped ? 'Описание уже готово' : 'Описание KZ + RU готово' };
+    } catch (error) {
+      if (isQuota(error) && job.waits < MAX_WAITS) return { wait: AI_WAIT_MS, message: `ИИ занят: ${error.message}` };
+      if (job.tries + 1 < MAX_TRIES) throw error;
+      return { stage: 'cover', message: 'Описание осталось с WB: ИИ не ответил' };
+    }
+  }
+
+  async function coverStage(req, job) {
+    if (!(job.opts && job.opts.design)) return { stage: 'check', message: 'Фото WB без дизайна' };
+    const r = await service.coverNow(req, { id: job.cardId });
+    if (r.done) return { stage: 'check', message: 'Обложка готова' };
+    if (r.wait && job.waits < MAX_WAITS) return { wait: r.wait, message: r.error ? `Дизайн ждёт ИИ: ${r.error}` : 'Обложка уже рисуется' };
+    if (!r.final && !r.wait) throw new Error(`Дизайн: ${r.error}`);
+    return { stage: 'attention', askDesign: true, missing: [], message: `Дизайн не получился: ${r.error || 'ИИ не отвечает'}` };
+  }
+
+  async function checkStage(req, job) {
+    await service.repairSkus({ id: job.cardId });
+    const card = await service.find(job.cardId);
+    const { attributes: attrs } = await service.attributesRu(req, tpl.load().category);
+    const { missing } = tpl.rowFor(card, attrs);
+    if (missing.length) return { stage: 'attention', missing, message: `Заполните: ${missing.map((m) => m.title).join(', ')}` };
+    return { stage: 'ready', missing: [], message: 'Ждёт отправки партией' };
+  }
+
+  const RUN = { fetch: fetchStage, barcode: barcodeStage, attrs: attrsStage, text: textStage, cover: coverStage, check: checkStage };
+
+  // ---------- партии ----------
+  // Партия уходит, когда готовы 7 товаров; неполная — когда больше ничего скоро не подойдёт.
+  function nextBatch(s) {
+    const ready = s.jobs.filter((j) => j.stage === 'ready' && (j.opts.autoSend || j.sendNow) && !(Number(j.lockUntil) > now()));
+    if (!ready.length) return [];
+    if (ready[0].solo) return [ready[0]];
+    const group = ready.filter((j) => !j.solo).slice(0, BATCH);
+    const soon = s.jobs.some((j) => ACTIVE.includes(j.stage) && !(j.waiting && Number(j.lockUntil) > now() + SOON_MS));
+    return group.length === BATCH || !soon || group.some((j) => j.sendNow) ? group : [];
+  }
+
+  async function sendBatch(req, origin) {
+    const before = await read(true);
+    if (before.paused || !nextBatch(before).length) return false;
+    const claim = await mutate((s) => {
+      const group = s.paused ? [] : nextBatch(s);
+      if (!group.length) return null;
+      s.batchNo += 1;
+      group.forEach((j) => Object.assign(j, { batch: s.batchNo, lockUntil: now() + LOCK_MS, message: 'Отправляется в Kaspi', updatedAt: now() }));
+      return { no: s.batchNo, jobs: structuredClone(group) };
+    });
+    if (!claim) return false;
+    const { no, jobs } = claim;
+    const of = (ids) => jobs.filter((j) => ids.includes(j.cardId)).map((j) => j.id);
+    let invalid = [];
+    try {
+      const r = await service.publishBatch(req, { ids: jobs.map((j) => j.cardId), origin, maxPhotos: tpl.MAX_PHOTOS });
+      invalid = r.invalid;
+      await setJobs(of(r.sent), { stage: 'sent', message: `Партия ${no}: отправлено в Kaspi`, lockUntil: 0, sendNow: false, solo: false });
+      console.log(`[cards] массово: партия ${no}, отправлено ${r.sent.length}, код ${r.code || '—'}`);
+    } catch (error) {
+      console.warn(`[cards] массово: партия ${no}`, error.message);
+      invalid = error.invalid || [];
+      const ids = error.sent ? of(error.sent) : jobs.filter((j) => !invalid.some((x) => x.id === j.cardId)).map((j) => j.id);
+      // Kaspi отклонил запрос целиком: по одному видно, какой товар виноват.
+      const refused = error.status >= 400 && error.status < 500 && ![401, 403, 429].includes(error.status);
+      await setJobs(ids, (j) => {
+        const tries = (j.tries || 0) + 1;
+        const back = { batch: 0, tries };
+        if (refused && jobs.length > 1) return { ...back, tries: 0, solo: true, lockUntil: 0, message: 'Kaspi отклонил партию — отправляем по одному' };
+        if (refused || tries >= MAX_TRIES) return { ...back, stage: 'attention', missing: [], lockUntil: 0, message: error.message };
+        return { ...back, lockUntil: now() + 2 * 60_000, message: `Повтор отправки: ${error.message}` };
+      });
+    }
+    for (const x of invalid) {
+      await setJobs(of([x.id]), x.already
+        ? { stage: 'sent', message: 'Уже отправлено в Kaspi', lockUntil: 0, batch: 0 }
+        : { stage: 'attention', missing: [], lockUntil: 0, batch: 0, message: x.errors.map((e) => e.message).join('; ') });
+    }
+    return true;
+  }
+
+  async function sendReady() {
+    await mutate((s) => {
+      s.paused = false;
+      s.jobs.forEach((j) => { if (j.stage === 'ready') Object.assign(j, { sendNow: true, lockUntil: 0 }); });
+    });
+    return view();
+  }
+
+  // ---------- исполнитель ----------
+  const hasWork = (s) => !s.paused && (nextBatch(s).length > 0 || s.jobs.some((j) => ACTIVE.includes(j.stage) && !(Number(j.lockUntil) > now())));
+
+  async function step(req, { origin, budgetMs = BUDGET_MS } = {}) {
+    if (!hasWork(await read(true))) return { idle: true, steps: 0 };
+    const by = crypto.randomUUID();
+    let mine = false;
+    await updateValue(store, 'mass-runner', null, (v) => {
+      mine = !(v && Number(v.until) > now());
+      return mine ? { until: now() + LEASE_MS, by } : v;
+    });
+    if (!mine) return { busy: true, steps: 0 };
+    const started = now();
+    const left = () => budgetMs - (now() - started);
+    const running = { fetch: 0, cover: 0 };
+    const limit = { fetch: 1, cover: 2 }; // fetch по одному: артикулы WBBOOK… выдаются подряд
+    let steps = 0;
+    let sending = null;
+
+    const candidate = (s) => (s.paused ? null : s.jobs.find((x) => ACTIVE.includes(x.stage) && !(Number(x.lockUntil) > now())
+      && left() > STAGE_MAX_MS[x.stage] && !(running[x.stage] >= limit[x.stage])));
+    const take = async () => {
+      if (!candidate(await read(true))) return null; // нечего брать — без лишней записи в хранилище
+      return mutate((s) => {
+        const j = candidate(s);
+        if (!j) return null;
+        Object.assign(j, { lockUntil: now() + LOCK_MS, waiting: false });
+        return structuredClone(j);
+      });
+    };
+
+    async function runOne(job) {
+      let next;
+      try {
+        const r = await RUN[job.stage](req, job);
+        if (r.wait) {
+          next = { message: r.message, waits: (job.waits || 0) + 1, lockUntil: now() + r.wait, waiting: true };
+        } else {
+          next = { askForce: false, askDesign: false, ...r, tries: 0, waits: 0, lockUntil: 0, waiting: false };
+        }
+      } catch (error) {
+        const tries = (job.tries || 0) + 1;
+        console.warn(`[cards] массово: ${job.nm} ${job.stage}`, error.message);
+        next = tries >= MAX_TRIES
+          ? { stage: job.cardId ? 'attention' : 'failed', message: error.message, missing: [], tries, lockUntil: 0 }
+          : { message: `Повтор ${tries}: ${error.message}`, tries, lockUntil: now() + 5_000 * tries };
+      }
+      await setJobs([job.id], next);
+      steps += 1;
+    }
+
+    // Отправка идёт одна за раз и не останавливает обработку остальных.
+    const trySend = () => {
+      if (!sending && left() > SEND_MAX_MS) {
+        sending = sendBatch(req, origin).catch((e) => { console.warn('[cards] массово: отправка', e.message); return false; }).finally(() => { sending = null; });
+      }
+      return sending;
+    };
+
+    let picking = Promise.resolve(); // выбор задания — строго по очереди, иначе пределы running не работают
+    const pick = () => {
+      picking = picking.then(take, take).then((j) => { if (j && j.stage in running) running[j.stage] += 1; return j; });
+      return picking;
+    };
+    let busy = 0;
+    async function worker() {
+      for (;;) {
+        busy += 1;
+        const job = await pick().catch((e) => { busy -= 1; throw e; });
+        if (job) {
+          try { await runOne(job); } finally { busy -= 1; if (job.stage in running) running[job.stage] -= 1; }
+          trySend();
+          continue;
+        }
+        busy -= 1;
+        if (!busy || left() < Math.min(...Object.values(STAGE_MAX_MS))) return;
+        await new Promise((r) => { setTimeout(r, pollMs); }); // другой исполнитель скоро освободит следующий этап
+      }
+    }
+    const work = async () => {
+      await Promise.all(Array.from({ length: WORKERS }, worker));
+      while (left() > SEND_MAX_MS && await (sending || trySend())) { /* остальные партии */ }
+      if (sending) await sending;
+    };
+    try {
+      await (store.quiet ? store.quiet(work) : work());
+    } finally {
+      await updateValue(store, 'mass-runner', null, (v) => (v && v.by === by ? { until: 0, by } : v)).catch(() => {});
+    }
+    return { steps, more: hasWork(await read(true)) };
+  }
+
+  // ---------- файлы ----------
+  async function save(name, data, contentType) {
+    if (putFile) return putFile(name, data, contentType);
+    if (!images.blobConfigured()) throw Object.assign(new Error('Vercel Blob не подключён — файл негде сохранить'), { code: 'not_configured' });
+    const { put } = require('@vercel/blob');
+    return (await put(`cards/mass/${crypto.randomUUID()}/${name}`, data, { access: 'public', contentType, addRandomSuffix: false })).url;
+  }
+
+  // xlsm — заполненный шаблон; zip — шаблон + images/<артикул>/1…5.jpg, как просит кабинет (партия = batch).
+  async function file(req, { kind = 'xlsm', batch = 0, origin }) {
+    const v = await view();
+    const jobs = v.jobs.slice().reverse().filter((j) => j.cardId && (batch ? j.batch === Number(batch) : ['ready', 'sent', 'published', 'rejected'].includes(j.stage)));
+    if (!jobs.length) throw bad('Пока нет готовых товаров');
+    if (kind === 'zip' && jobs.length > BATCH) throw bad('ZIP с фото — по одной партии');
+    const { attributes: attrs } = await service.attributesRu(req, tpl.load().category);
+    const cards = [];
+    for (const j of jobs) cards.push((await service.view(j.cardId, origin)).card);
+    const xlsm = tpl.fill(cards.map((c) => tpl.rowFor(c, attrs).row));
+    const suffix = batch ? `-partiya-${Number(batch)}` : '';
+    if (kind !== 'zip') return { url: await save(`kaspi-shablon${suffix}.xlsm`, xlsm, 'application/vnd.ms-excel.sheet.macroEnabled.12'), count: cards.length };
+    const files = [{ name: tpl.FILE_NAME, data: xlsm, store: true }];
+    for (const c of cards) {
+      const urls = await service.templatePhotos(c, { origin, max: tpl.MAX_PHOTOS });
+      const photos = await Promise.all(urls.map(async (u) => images.toJpeg(await design.downloadImage(u))));
+      photos.forEach((data, i) => files.push({ name: `images/${c.sku}/${i + 1}.jpg`, data, store: true }));
+    }
+    return { url: await save(`kaspi${suffix}.zip`, zip.write(files), 'application/zip'), count: cards.length };
+  }
+
+  return { clear, enqueue, file, fix, pause, remove, retry, sendReady, step, template, view, __test: { nextBatch } };
+}
+
+module.exports = { BATCH, NO_ISBN, createMassService };

@@ -97,6 +97,9 @@ test('browser sales UI uses the active deployment and renders confirmed profit',
     source: '/cards',
     destination: '/cards.html',
   }, {
+    source: '/mass',
+    destination: '/mass.html',
+  }, {
     source: '/cards/:id',
     destination: '/cards.html',
   }, {
