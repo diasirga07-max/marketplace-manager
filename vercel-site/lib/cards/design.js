@@ -13,6 +13,7 @@ const path = require('node:path');
 const dns = require('node:dns').promises;
 const net = require('node:net');
 const sharp = require('sharp');
+const groq = require('./groq');
 
 const SIZE = 1024;
 const MODEL_DEFAULT = '@cf/black-forest-labs/flux-2-klein-4b';
@@ -171,7 +172,22 @@ async function agnesChat(system, user, { timeout = 25000, ...opts } = {}) {
       return await agnesAsk(system, user, { ...opts, timeout: Math.max(1000, deadline - Date.now()) });
     } catch (error) {
       if (!error.retryMs) throw error;
-      TURNS.blockedUntil = Math.max(TURNS.blockedUntil, Date.now() + TURNS.blockMs);
+      TURNS.blockedUntil = Math.max(TURNS.blockedUntil, Date.now() + (error.daily ? error.retryMs : TURNS.blockMs));
+    }
+  }
+}
+
+// The design plan is only text: when the text quota of Agnes is over, Groq writes it and Agnes still draws the picture.
+async function agnesOrGroq(system, user, opts) {
+  try {
+    return await agnesChat(system, user, opts);
+  } catch (error) {
+    if (error.code !== 'ai_quota' || !groq.configured()) throw error;
+    try {
+      return await groq.chat(system, user, opts);
+    } catch (e) {
+      console.warn(`[cards] план обложки: ${e.message}`);
+      throw error;
     }
   }
 }
@@ -198,6 +214,9 @@ async function agnesAsk(system, user, { maxTokens = 1500, timeout, temperature =
     if (r.status === 402) throw new DesignError('Agnes AI (текст): закончился баланс или квота', 'ai_quota', 429);
     if (r.status === 429) {
       console.warn(`[cards] Agnes AI (текст) 429: ${String(msg || '').slice(0, 200)}`);
+      // «You have used up today's text quota and are now limited to 1 request every 5 minutes»
+      const slow = /every (\d+) minutes?/i.exec(String(msg || ''));
+      if (slow) throw Object.assign(rateError(Number(slow[1]) * 60_000), { daily: true, message: `Agnes AI (текст): закончился дневной лимит, сейчас 1 запрос в ${slow[1]} мин` });
       throw rateError(TURNS.blockMs);
     }
     if (r.status === 401 || r.status === 403) throw new DesignError(`Agnes AI отклонил ключ (${r.status}): проверьте AGNES_API_KEY`, 'agnes_auth', 502);
@@ -296,7 +315,7 @@ async function planBackground(ai, req, { template, card, fetchImpl = fetch }) {
 - background — на английском, 1–3 предложения: какой фон и декор подходят теме этой книги (материалы, текстуры, свет, цвета, контрастные к обложке). Без людей и без текста.`;
   const user = `Данные книги:\n${JSON.stringify(data)}`;
   const answer = agnesConfigured()
-    ? await agnesChat(system, user, { maxTokens: 400, timeout: 25000, fetchImpl })
+    ? await agnesOrGroq(system, user, { maxTokens: 400, timeout: 25000, fetchImpl })
     : await ai.chat(req, system, user, { maxTokens: 400, json: true, timeout: 25000 });
   let raw = null;
   try { raw = (ai && ai.extractJson ? ai.extractJson(answer) : JSON.parse(answer)); } catch { raw = null; }
@@ -354,7 +373,7 @@ async function planDesign(ai, req, { template, card, index, total, style, fetchI
 - Используй только факты из данных карточки. Ничего не выдумывай: если факта нет — не пиши его.`;
   const user = `Данные карточки:\n${JSON.stringify(data)}\n\nФото №${index} из ${total}.${style ? `\nВыбранный стиль этой карточки (сохрани его): ${JSON.stringify(style)}` : ''}`;
   const answer = agnesConfigured()
-    ? await agnesChat(system, user, { maxTokens: 1500, timeout: 25000, fetchImpl })
+    ? await agnesOrGroq(system, user, { maxTokens: 1500, timeout: 25000, fetchImpl })
     : await ai.chat(req, system, user, { maxTokens: 1500, json: true, timeout: 25000 });
   const plan = normalizePlan(ai.extractJson(answer), style);
   if (!plan.image_prompt) throw new DesignError('AI не вернул image_prompt — нажмите «Повторить»', 'plan_error', 502);

@@ -6,6 +6,7 @@
 
 const cr = require('./copyright');
 const dahl = require('./dahl');
+const groq = require('./groq');
 
 const GEMINI = 'https://generativelanguage.googleapis.com/v1beta/models';
 // First available wins; GEMINI_MODEL overrides. A model that answers 404 is skipped and remembered.
@@ -43,7 +44,8 @@ async function callModel(model, system, user, { maxTokens, timeout, signal, json
 
 // A model that is overloaded (5xx), out of quota (429), silent or unknown (404) is put at the end of
 // the queue for a while: the next request starts with a model that works.
-const COOL_MS = { missing: 60 * 60_000, quota: 60_000, busy: 30_000 };
+// day: the daily quota is over; checked again every 10 minutes, so paid billing starts working without a redeploy.
+const COOL_MS = { missing: 60 * 60_000, day: 10 * 60_000, quota: 60_000, busy: 30_000 };
 
 function cooling() {
   return DOWN.cool || (DOWN.cool = {});
@@ -75,6 +77,7 @@ async function geminiChat(req, system, user, { maxTokens = 2000, timeout = 20000
     }
     const models = modelOrder();
     let quota = 0;
+    let daily = 0;
     let quotaReason = '';
     for (const model of models) {
       const left = deadline - Date.now();
@@ -98,7 +101,7 @@ async function geminiChat(req, system, user, { maxTokens = 2000, timeout = 20000
         const reason = friendly(r.status, message);
         const limits = ((body.error && body.error.details) || []).flatMap((d) => (d && d.violations) || []).map((v) => v.quotaId).filter(Boolean); // per minute or per day
         console.warn(`[cards] Gemini ${model} ${r.status}: ${limits.length ? limits.join(', ') : message.slice(0, 200)}`);
-        if (r.status === 429) { quota += 1; quotaReason = reason; lastReason = reason; cool(model, 'quota'); continue; }
+        if (r.status === 429) { quota += 1; quotaReason = reason; lastReason = reason; const day = limits.some((q) => /PerDay/i.test(q)); if (day) daily += 1; cool(model, day ? 'day' : 'quota'); continue; }
         if (r.status >= 500) { lastReason = 'AI недоступен: Gemini перегружен, попробуйте через минуту'; cool(model, 'busy'); continue; }
         if ([400, 401, 403].includes(r.status)) Object.assign(DOWN, { until: Date.now() + 10 * 60_000, reason });
         throw new Error(reason);
@@ -113,21 +116,21 @@ async function geminiChat(req, system, user, { maxTokens = 2000, timeout = 20000
     const available = modelOrder().length;
     if (!available) break;
     if (quota >= available) { // every model is out of quota: no point in asking again right away
-      Object.assign(DOWN, { until: Date.now() + COOL_MS.quota, reason: quotaReason });
+      Object.assign(DOWN, { until: Date.now() + (daily >= available ? COOL_MS.day : COOL_MS.quota), reason: quotaReason });
       throw new Error(quotaReason);
     }
   }
   throw new Error(lastReason || 'AI недоступен: модель Gemini Flash-Lite не найдена');
 }
 
-// Gemini, then (only with dahl: true) the reserve AIs within the same total time: Agnes AI, then Dahl.
+// Gemini, then (only with dahl: true) the reserve AIs within the same total time: Groq, Agnes AI, then Dahl.
 // Agnes goes first: it answers in seconds, while the free Dahl is often full or silent until the time is over.
 // dahl: true is for product cards only: buyers' reviews and messages must never go to the reserve AIs.
 const AGNES_MS = 14_000;
 
 async function chat(req, system, user, { dahl: allowReserve = false, agnesTimeout = AGNES_MS, ...opts } = {}) {
   const deadline = Date.now() + (opts.timeout || 20000);
-  const reserve = allowReserve && (Boolean(String(process.env.AGNES_API_KEY || '').trim()) || dahl.configured());
+  const reserve = allowReserve && (Boolean(String(process.env.AGNES_API_KEY || '').trim()) || groq.configured() || dahl.configured());
   const left = () => deadline - Date.now();
   const stop = () => left() < 3000 || Boolean(opts.signal && opts.signal.aborted);
   const reasons = [];
@@ -139,7 +142,14 @@ async function chat(req, system, user, { dahl: allowReserve = false, agnesTimeou
     if (!reserve || stop()) throw error;
     reasons.push(error.message);
   }
-  if (String(process.env.AGNES_API_KEY || '').trim()) {
+  if (groq.configured()) {
+    try {
+      return await groq.chat(system, user, { maxTokens: opts.maxTokens, timeout: left(), signal: opts.signal });
+    } catch (error) {
+      reasons.push(error.message);
+    }
+  }
+  if (String(process.env.AGNES_API_KEY || '').trim() && !stop()) {
     const design = require('./design'); // lazy: sharp is heavy
     const t = Date.now();
     try {
@@ -371,10 +381,10 @@ async function fillAttributes(req, { attrs, wb, heuristic = true }) {
 // Every value comes with «sure»; the caller decides what to do with the unsure ones.
 // → { <code>: { value: 'text' | ['…'], sure: boolean } }; throws when the AI is unavailable.
 async function completeFields(req, { fields, wb, isbn = '' }) {
-  const spec = fields.map((f) => ({ code: f.code, title: f.title, multiValued: f.kind === 'many', allowed: f.kind === 'text' ? undefined : f.values }));
+  const spec = fields.map((f) => ({ code: f.code, title: f.title, multiValued: f.kind === 'many', optional: f.mandatory === false || undefined, allowed: f.kind === 'text' ? undefined : f.values }));
   const answer = await chat(req,
     'Ты заполняешь недостающие поля карточки книги для Kaspi.kz. Ответь только JSON {"<code>": {"value": значение, "sure": true|false}}. '
-    + 'Заполни КАЖДОЕ поле. Если есть allowed — бери значения ТОЛЬКО из allowed, слово в слово; multiValued — массив. '
+    + 'Заполни КАЖДОЕ поле; поле с optional: true — только если значение есть в данных или ты в нём уверен, иначе не включай его. Если есть allowed — бери значения ТОЛЬКО из allowed, слово в слово; multiValued — массив. '
     + 'Жанр, тип и возраст определи по смыслу книги; язык издания — по названию и описанию. '
     + 'Автора, год, количество страниц и переплет бери из данных товара или из того, что ты точно знаешь об этом издании. '
     + 'sure: true — только если значение есть в данных или ты в нём уверен; sure: false — если это предположение. '

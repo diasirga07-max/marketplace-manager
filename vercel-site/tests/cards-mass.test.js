@@ -95,7 +95,19 @@ function setup({ aiValues = () => AI_VALUES, attrs: apiAttrs = ATTRS, completeFi
     isbn: { ...isbnLib, async lookup() { return ''; } },
   });
   const barcodes = () => ({ async find({ id }) { const c = await service.patchCard(id, (x) => { x.nkt = { ...nkt }; }); return { nkt: c.nkt }; } });
-  const mass = createMassService({ store, service, wb: fakeWb, images, design, barcodes, ai: { completeFields }, isbn: { details }, pollMs: 2, putFile: async (name, data) => { calls.files.push({ name, data }); return `https://blob/${name}`; } });
+  // one request for all empty fields: aiValues (Kaspi codes) first, then the test's own completeFields
+  const askFields = async (req, o) => {
+    calls.fieldRequests = (calls.fieldRequests || 0) + 1;
+    const own = await completeFields(req, o);
+    const v = aiValues(o.wb);
+    const ready = o.fields.map((f) => {
+      const a = tpl.attrOf(f, apiAttrs);
+      const raw = a && (v[a.code] === undefined ? v[f.code] : v[a.code]);
+      return raw == null ? null : [f.code, { value: [raw].flat().map((x) => ((a.values || []).find((y) => y.code === x) || { name: x }).name), sure: true }];
+    }).filter(Boolean);
+    return { ...Object.fromEntries(ready), ...own };
+  };
+  const mass = createMassService({ store, service, wb: fakeWb, images, design, barcodes, ai: { completeFields: askFields }, isbn: { details }, pollMs: 2, putFile: async (name, data) => { calls.files.push({ name, data }); return `https://blob/${name}`; } });
   const run = async () => { for (let i = 0; i < 20; i += 1) { const r = await mass.step({}, { origin: 'https://site' }); if (!r.more) return; } };
   return { calls, mass, run, service, store };
 }
@@ -122,6 +134,7 @@ test('16 links → parts of 7, 7 and 2, every product filled as in the template'
   const q = await mass.view();
   assert.deepEqual(calls.imported.map((x) => x.length), [7, 7, 2], JSON.stringify(q.jobs.map((j) => [j.stage, j.message])));
   assert.equal(q.counts.sent, 16);
+  assert.equal(calls.fieldRequests, 16, 'one AI request for the fields of one product');
   assert.ok(calls.maxFetching > 1, 'several WB products are read at once — the articles still differ (see below)');
   const products = calls.imported.flat();
   assert.equal(new Set(products.map((p) => p.sku)).size, 16, 'articles do not repeat');

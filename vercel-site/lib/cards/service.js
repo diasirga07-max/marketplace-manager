@@ -161,7 +161,8 @@ function createService({ store, wb, kaspi, ai, images, price, design, openaiImag
     return Object.fromEntries(Object.entries(values || {}).filter(([k, v]) => !(authors.has(k) && mapping.isNoAuthor(v))));
   }
 
-  async function fillPipeline(req, attrs, card, current = {}) {
+  // useAi: false — only the direct transfer: «Массовое добавление» asks the AI about all empty fields itself, in one request.
+  async function fillPipeline(req, attrs, card, current = {}, { useAi = true } = {}) {
     const existing = withoutStubs(current, attrs);
     const wbPart = mapping.fromWb(attrs, card);
     const values = {};
@@ -186,7 +187,7 @@ function createService({ store, wb, kaspi, ai, images, price, design, openaiImag
     const remaining = attrs.filter((a) => empty(values[a.code]) && empty(existing[a.code]));
     let aiError = '';
     let aiCount = 0;
-    if (remaining.length) {
+    if (useAi && remaining.length) {
       try {
         const filled = await timed('AI атрибуты (только пустые)', () => ai.fillAttributes(req, { attrs: remaining, wb: card.wb, heuristic: false }),
           { budget: 30_000, detail: (r) => `${Object.keys(r.values).length} из ${remaining.length}` });
@@ -213,11 +214,11 @@ function createService({ store, wb, kaspi, ai, images, price, design, openaiImag
     return s.length > 160 ? `${s.slice(0, 157)}…` : s;
   }
 
-  async function autoAttributes(req, { id }) {
+  async function autoAttributes(req, { id }, { useAi = true } = {}) {
     const card = await find(id);
     if (!card.categoryCode) throw bad('Сначала выберите категорию');
     const info = await attributesRu(req, card.categoryCode);
-    const r = await fillPipeline(req, info.attributes, card, card.attributes || {});
+    const r = await fillPipeline(req, info.attributes, card, card.attributes || {}, { useAi });
     const updated = await patchCard(id, (c) => {
       const kept = withoutStubs(c.attributes, info.attributes);
       c.attributes = { ...r.values, ...kept };
@@ -226,7 +227,7 @@ function createService({ store, wb, kaspi, ai, images, price, design, openaiImag
       delete c.auto.error;
       c.auto.attributesBy = r.aiCount ? 'wb+ai' : 'wb';
       c.auto.fill = { wb: r.wbCount, ai: r.aiCount, missing: r.missing };
-      if (r.aiError) c.auto.aiError = shortError(r.aiError); else if (r.aiCount) delete c.auto.aiError;
+      if (r.aiError) c.auto.aiError = shortError(r.aiError); else if (r.aiCount || !useAi) delete c.auto.aiError;
       note(c, 'attributes', [
         info.partial ? 'Часть справочников Kaspi ещё не загрузилась — нажмите «Подобрать атрибуты» ещё раз через минуту' : '',
       ].filter(Boolean).join('. '));
