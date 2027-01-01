@@ -24,7 +24,8 @@ const MAX_LINKS = 100;
 const MAX_JOBS = 500;
 const WORKERS = 14;
 const MAX_TRIES = 3;
-const MAX_WAITS = 40; // ожидания обложки
+const MAX_WAITS = 100; // ожидания обложки: около 20 часов, дневной лимит картинок успевает сброситься
+const coverWait = (waits, ms) => Math.max(ms, waits < 10 ? 0 : waits < 20 ? 5 * 60_000 : 15 * 60_000);
 const MAX_AI_WAITS = 200; // ожидания текстового ИИ: около 16 часов, дневной лимит успевает сброситься
 const BUDGET_MS = 270_000; // api/cards.js: maxDuration 300 с
 const LEASE_MS = 300_000;
@@ -439,7 +440,11 @@ function createMassService({ store, service, wb, images, design, barcodes, ai = 
     if (!(job.opts && job.opts.design)) return { stage: 'check', message: 'Фото WB без дизайна' };
     const r = await service.coverNow(req, { id: job.cardId });
     if (r.done) return { stage: 'check', message: 'Обложка готова' };
-    if (r.wait && job.waits < MAX_WAITS) return { wait: r.wait, rate: r.rate, message: r.error ? `Дизайн ждёт ИИ: ${r.error}` : 'Обложка уже рисуется' };
+    if (r.wait && job.waits < MAX_WAITS) {
+      if (!r.error) return { wait: r.wait, message: 'Обложка уже рисуется' };
+      const wait = coverWait(job.waits || 0, r.wait);
+      return { wait, rate: r.rate, message: `Дизайн ждёт ИИ — продолжится сам ${wait < 90_000 ? 'через минуту' : `через ${Math.round(wait / 60_000)} мин`}` };
+    }
     if (!r.final && !r.wait) throw new Error(`Дизайн: ${r.error}`);
     return { stage: 'attention', askDesign: true, missing: [], message: `Дизайн не получился: ${r.error || 'ИИ не отвечает'}` };
   }

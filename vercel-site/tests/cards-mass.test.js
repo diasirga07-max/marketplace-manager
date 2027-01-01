@@ -386,3 +386,21 @@ test('no text AI is free → a waiting product does not touch the cards and its 
   j = await job();
   assert.notEqual(j.stage, 'attrs');
 });
+
+test('image limit for the whole day: the product waits rarer and rarer and does not fall into «Нужно дополнить»', async () => {
+  const { mass, store } = setup({ drawError: Object.assign(new Error('лимит'), { code: 'ai_quota', retryMs: 60_000 }) });
+  await mass.enqueue({ urls: links(1) });
+  const job = async () => (await store.getValue('mass-queue')).jobs[0];
+  let total = 0;
+  for (let i = 0; i < 90; i += 1) {
+    await store.update('mass-queue', null, (q) => { q.jobs[0].lockUntil = 0; return q; });
+    const t = Date.now();
+    await mass.step({}, { origin: 'https://site' });
+    total += (await job()).lockUntil - t;
+  }
+  const j = await job();
+  assert.equal(j.stage, 'cover');
+  assert.equal(j.waiting, true);
+  assert.match(j.message, /продолжится сам через 15 мин/);
+  assert.ok(total > 15 * 3600_000, `${total / 3600_000} h`);
+});
