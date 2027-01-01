@@ -103,3 +103,26 @@ test('a gzipped version is read like a plain one', async () => {
   await updateList(s, 'mass-gz', (list) => { list.push({ id: 2 }); });
   assert.equal((await instance().getValue('mass-gz', [], { fresh: true })).length, 2);
 });
+
+test('a big value is stored gzipped and comes back unchanged', async () => {
+  const s = instance();
+  const big = Array.from({ length: 2000 }, (_, i) => ({ id: i, text: 'Тетрадь для занятий — қазақша '.repeat(5) }));
+  await updateList(s, 'mass-big', (list) => { list.push(...big); });
+  const b = [...blobs.values()].find((x) => x.pathname.includes('/mass-big/'));
+  assert.equal(b.body[0], 0x1f);
+  assert.ok(b.body.length < JSON.stringify(big).length / 4);
+  assert.deepEqual(await instance().getValue('mass-big', [], { fresh: true }), big);
+});
+
+test('a background job gives way: another server saves in the middle of it', async () => {
+  const [job, user] = [instance(), instance()];
+  let order = 0;
+  let last = 0;
+  const work = job.quiet(async () => { await Promise.all([1, 2].map(async () => { for (let i = 0; i < 12; i += 1) await updateList(job, 'mass-way', (list) => { list.push('job'); }); })); last = ++order; });
+  await new Promise((r) => { setTimeout(r, 15); });
+  await updateList(user, 'mass-way', (list) => { list.push('user'); });
+  const mine = ++order;
+  await work;
+  assert.ok(mine < last);
+  assert.equal((await instance().getValue('mass-way', [], { fresh: true })).length, 25);
+});

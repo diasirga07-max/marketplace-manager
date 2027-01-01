@@ -16,6 +16,8 @@ const zlib = require('node:zlib');
 const sheetStore = require('./store');
 
 const gunzip = promisify(zlib.gunzip);
+const gzip = promisify(zlib.gzip);
+const GZIP_FROM = 100_000;
 
 const KEEP = 5;
 const KEEP_MS = 10 * 60_000; // a version is not deleted while a slow request may still be building on it
@@ -132,9 +134,11 @@ async function migrate(key, deadline) {
 
 async function writeBlob(key, entry, name = `${prefix(key)}${String(entry.savedAt).padStart(15, '0')}-${crypto.randomBytes(4).toString('hex')}.json`) {
   const { put } = sdk();
-  await put(name, typeof entry === 'string' ? entry : JSON.stringify(entry), {
+  const text = typeof entry === 'string' ? entry : JSON.stringify(entry);
+  const packed = text.length > GZIP_FROM; // the file of all cards is over 10 MB: uploading it took 3–4 s
+  await put(name, packed ? await gzip(text, { level: 3 }) : text, {
     access: 'public',
-    contentType: 'application/json',
+    contentType: packed ? 'application/gzip' : 'application/json',
     addRandomSuffix: false,
     allowOverwrite: false, // update() relies on it: a taken name is refused
     cacheControlMaxAge: 365 * 86400,
@@ -196,7 +200,13 @@ function update(key, fallback, fn) {
   });
 }
 
+// A long background job (quiet) gives way for a moment after several saves in a row: another server has to download,
+// change and upload the file between them, otherwise it loses every time and fails after UPDATE_TRIES.
+const GIVE_WAY_AFTER = 4;
+const GIVE_WAY_MS = 1500;
+
 async function drain(key, q) {
+  let inRow = 0;
   while (q.waiting.length) {
     // the sheet store has no cheap way to repeat a change, so there they still go one by one
     const group = q.waiting.splice(0, configured() ? q.waiting.length : 1);
@@ -204,6 +214,11 @@ async function drain(key, q) {
       await updateNow(key, group);
     } catch (error) {
       group.forEach((x) => x.reject(error)); // already answered ones ignore it
+    }
+    inRow = group.every((x) => x.later) ? inRow + 1 : 0;
+    if (q.waiting.length && inRow >= GIVE_WAY_AFTER) {
+      inRow = 0;
+      await new Promise((r) => { setTimeout(r, GIVE_WAY_MS); });
     }
   }
   QUEUES.delete(key);
