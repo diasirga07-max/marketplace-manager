@@ -509,6 +509,7 @@ function createMassService({ store, service, wb, images, design, barcodes, ai = 
     }
     if (!Object.keys(found).length) return { card, suggest, error };
     const updated = await service.patchCard(card.id, (c) => {
+      if (c.categoryCode !== card.categoryCode) return; // категорию сменили, пока отвечал ИИ
       for (const col of columns) {
         if (!found[col.code]) continue;
         const a = tpl.attrOf(col, attrs);
