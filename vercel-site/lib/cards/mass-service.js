@@ -42,6 +42,9 @@ function waitAi(job, reason) {
 }
 const queued = (wait) => `В очереди к ИИ — продолжится сам ${wait < 90_000 ? 'через минуту' : `через ${Math.round(wait / 60_000)} мин`}`;
 const AI_VALUES_MAX = 400; // длиннее — список не помещается в запрос к ИИ, поле дополняет пользователь
+const DONE_KEEP = 200; // последние обработанные товары: по ним считается скорость
+const RATE_MS = 60 * 60_000;
+const RATE_MIN = 3; // меньше — прогноз был бы угадыванием
 const SOON_MS = 3 * 60_000;
 const NO_ISBN = 'Без ISBN';
 const ACTIVE = ['fetch', 'category', 'barcode', 'attrs', 'text', 'cover', 'check'];
@@ -66,7 +69,7 @@ function createMassService({ store, service, wb, images, design, barcodes, ai = 
   // ---------- очередь ----------
   // Товары из прежней версии сайта получали одну категорию на всех: до отправки подбираем её заново.
   const recheck = (j) => (!j.cat && j.cardId && (j.stage === 'ready' || (ACTIVE.includes(j.stage) && !['fetch', 'category'].includes(j.stage))) ? { ...j, stage: 'category' } : j);
-  const parse = (v) => ({ paused: Boolean(v && v.paused), batchNo: Number(v && v.batchNo) || 0, jobs: (Array.isArray(v && v.jobs) ? v.jobs : []).map(recheck) });
+  const parse = (v) => ({ paused: Boolean(v && v.paused), batchNo: Number(v && v.batchNo) || 0, done: (v && v.done) || [], sentLog: (v && v.sentLog) || [], jobs: (Array.isArray(v && v.jobs) ? v.jobs : []).map(recheck) });
   const read = async (fresh = false) => parse(await store.getValue('mass-queue', null, { fresh }));
 
   // fn(state) меняет состояние и может выполниться повторно (lib/cards/update.js).
@@ -75,6 +78,8 @@ function createMassService({ store, service, wb, images, design, barcodes, ai = 
     await updateValue(store, 'mass-queue', null, async (v) => {
       const s = parse(v);
       result = await fn(s);
+      s.done = s.done.slice(-DONE_KEEP);
+      s.sentLog = s.sentLog.slice(-DONE_KEEP);
       if (s.jobs.length > MAX_JOBS) {
         const extra = s.jobs.length - MAX_JOBS;
         const old = new Set(s.jobs.filter((j) => ['sent', 'skipped', 'failed'].includes(j.stage)).slice(0, extra).map((j) => j.id));
@@ -89,6 +94,30 @@ function createMassService({ store, service, wb, images, design, barcodes, ai = 
     const want = new Set(ids);
     for (const j of s.jobs) if (want.has(j.id)) Object.assign(j, typeof fields === 'function' ? fields(j) : fields, { updatedAt: now() });
   });
+
+  // ---------- время обработки ----------
+  // Скорость за последний час. Окно короче часа, если данных ещё мало: иначе прогноз был бы завышен.
+  function speed(log, size = () => 1) {
+    const recent = log.filter((x) => x.at > now() - RATE_MS);
+    const n = recent.reduce((sum, x) => sum + size(x), 0);
+    if (n < RATE_MIN) return { n, perMs: 0 };
+    const span = log.length > recent.length ? RATE_MS : now() - Math.min(...recent.map((x) => x.from || x.at));
+    return { n, perMs: n / Math.min(RATE_MS, Math.max(span, 60_000)) };
+  }
+
+  function timing(s) {
+    const avg = (list) => (list.length ? Math.round(list.reduce((a, b) => a + b, 0) / list.length) : 0);
+    const active = s.jobs.filter((j) => ACTIVE.includes(j.stage));
+    const sending = s.jobs.filter((j) => j.stage === 'ready' && ((j.opts && j.opts.autoSend) || j.sendNow)).length;
+    const made = speed(s.done);
+    const sent = speed(s.sentLog, (x) => x.n);
+    const stages = ACTIVE.map((stage) => ({ stage, name: STAGE_RU[stage], ms: avg(s.done.map((d) => (d.times || {})[stage]).filter((x) => x > 0)) })).filter((x) => x.ms);
+    return {
+      now: now(), active: active.length, waiting: active.filter((j) => j.waiting).length, doneHour: made.n, sentHour: sent.n, sending,
+      leftMs: made.perMs ? Math.round(active.length / made.perMs) : 0, sendMs: sent.perMs ? Math.round(sending / sent.perMs) : 0,
+      workMs: avg(s.done.map((d) => d.work)), totalMs: avg(s.done.map((d) => d.at - d.from)), stages,
+    };
+  }
 
   async function view() {
     const [s, cards] = await Promise.all([read(), store.getValue('cards', [])]);
@@ -108,10 +137,11 @@ function createMassService({ store, service, wb, images, design, barcodes, ai = 
         waiting: Boolean(j.waiting), message, missing: j.missing || [], suggest: stage === 'attention' ? suggested(j) : {}, askForce: Boolean(j.askForce), askDesign: Boolean(j.askDesign), batch: j.batch || 0, updatedAt: j.updatedAt,
         title: (c && c.title) || j.title || '', sku: (c && c.sku) || '', photo: (c && (c.images || [])[0]) || '', isbn: (c && c.isbn) || '',
         category: (c && (c.categoryTitle || c.categoryCode)) || '', resend: Boolean(j.resend), choose: canChoose(j),
+        time: { from: j.startedAt || 0, done: active ? 0 : j.doneAt || 0, work: j.workMs || 0, stageAt: active ? j.stageAt || 0 : 0, next: active && j.waiting ? Number(j.lockUntil) || 0 : 0 },
         nkt: c && c.nkt ? { status: c.nkt.status, ntin: c.nkt.ntin || '' } : null,
       };
     });
-    return { paused: s.paused, jobs: jobs.reverse(), counts, batchSize: BATCH };
+    return { time: timing(s), paused: s.paused, jobs: jobs.reverse(), counts, batchSize: BATCH };
   }
 
   // Предложения ИИ — только для полей, которых всё ещё не хватает.
@@ -630,6 +660,7 @@ function createMassService({ store, service, wb, images, design, barcodes, ai = 
       const r = await service.publishBatch(req, { ids: jobs.map((j) => j.cardId), origin, maxPhotos: tpl.MAX_PHOTOS });
       invalid = r.invalid;
       await setJobs(of(r.sent), { stage: 'sent', message: `Партия ${no}: отправлено в Kaspi`, lockUntil: 0, sendNow: false, solo: false });
+      if (r.sent.length) await mutate((s) => { s.sentLog.push({ at: now(), n: r.sent.length }); });
       console.log(`[cards] массово: партия ${no}, отправлено ${r.sent.length}, код ${r.code || '—'}`);
     } catch (error) {
       console.warn(`[cards] массово: партия ${no}`, error.message);
@@ -697,7 +728,8 @@ function createMassService({ store, service, wb, images, design, barcodes, ai = 
       return mutate((s) => {
         const j = candidate(s);
         if (!j) return null;
-        Object.assign(j, { lockUntil: now() + LOCK_MS, waiting: false });
+        if (!j.startedAt || j.doneAt) Object.assign(j, { startedAt: now(), doneAt: 0, workMs: 0, times: {} });
+        Object.assign(j, { lockUntil: now() + LOCK_MS, waiting: false, stageAt: now() });
         return structuredClone(j);
       });
     };
@@ -708,6 +740,7 @@ function createMassService({ store, service, wb, images, design, barcodes, ai = 
       while (job) {
         const { stage } = job;
         let next;
+        const begun = now();
         try {
           const r = await RUN[stage](req, job);
           if (r.rate) limit.cover = Math.max(1, Math.floor(limit.cover / 2)); // ИИ просит реже — до конца запуска рисуем меньше сразу
@@ -723,6 +756,7 @@ function createMassService({ store, service, wb, images, design, barcodes, ai = 
             ? { stage: job.cardId ? 'attention' : 'failed', message: error.message, missing: [], tries, lockUntil: 0 }
             : { message: `Повтор ${tries}: ${error.message}`, tries, lockUntil: now() + 5_000 * tries };
         }
+        const spent = now() - begun;
         if (stage in running) running[stage] -= 1;
         const go = !next.lockUntil && ACTIVE.includes(next.stage) && canStart(next.stage);
         if (go && next.stage in running) running[next.stage] += 1;
@@ -731,9 +765,14 @@ function createMassService({ store, service, wb, images, design, barcodes, ai = 
           following = await mutate((s) => {
             const j = s.jobs.find((x) => x.id === job.id);
             if (!j) return null; // удалён пользователем
-            Object.assign(j, next, { updatedAt: now() });
+            Object.assign(j, next, { updatedAt: now(), workMs: (j.workMs || 0) + spent, times: { ...j.times, [stage]: ((j.times || {})[stage] || 0) + spent } });
+            if (['ready', 'attention'].includes(j.stage)) {
+              j.doneAt = now();
+              s.done.push({ at: j.doneAt, from: j.startedAt || begun, work: j.workMs, times: j.times });
+            }
             if (!go || s.paused) return null;
             j.lockUntil = now() + LOCK_MS;
+            j.stageAt = now();
             return structuredClone(j);
           });
         } finally {
