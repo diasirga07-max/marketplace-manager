@@ -23,6 +23,7 @@ const { updateValue } = require('./update');
 const BATCH = 7;
 const MAX_LINKS = 100;
 const MAX_JOBS = 500;
+const MAX_REFILL = 700; // «Заполнить заново» с готовой категорией: ИИ не нужен, пока обязательные поля есть
 const WORKERS = 14;
 const MAX_TRIES = 3;
 const MAX_WAITS = 100; // ожидания обложки: около 20 часов, дневной лимит картинок успевает сброситься
@@ -106,7 +107,7 @@ function createMassService({ store, service, wb, images, design, barcodes, ai = 
         id: j.id, url: j.url, nm: j.nm, cardId: c ? c.id : '', stage, stageRu: STAGE_RU[stage] || stage, active, working: active && Number(j.lockUntil) > now() && !j.waiting,
         waiting: Boolean(j.waiting), message, missing: j.missing || [], suggest: stage === 'attention' ? suggested(j) : {}, askForce: Boolean(j.askForce), askDesign: Boolean(j.askDesign), batch: j.batch || 0, updatedAt: j.updatedAt,
         title: (c && c.title) || j.title || '', sku: (c && c.sku) || '', photo: (c && (c.images || [])[0]) || '', isbn: (c && c.isbn) || '',
-        category: (c && (c.categoryTitle || c.categoryCode)) || '', resend: Boolean(j.resend),
+        category: (c && (c.categoryTitle || c.categoryCode)) || '', resend: Boolean(j.resend), choose: canChoose(j),
         nkt: c && c.nkt ? { status: c.nkt.status, ntin: c.nkt.ntin || '' } : null,
       };
     });
@@ -166,13 +167,23 @@ function createMassService({ store, service, wb, images, design, barcodes, ai = 
     return { categories: (await service.bookCategories()).map((c) => ({ code: c.code, title: c.title || c.code })) };
   }
 
-  // Категория, выбранная вручную, пока товар не отправлен.
-  async function chooseCategory({ id, category }) {
-    const job = await jobOf(id);
-    if (!category) throw bad('Выберите категорию');
-    if (!['attention', 'ready'].includes(job.stage) || !job.cardId) throw bad('Категорию можно менять до отправки в Kaspi');
-    await setJobs([id], { stage: 'category', want: String(category), cat: '', message: 'Смена категории', tries: 0, waits: 0, lockUntil: 0, waiting: false, batch: 0, sendNow: false, missing: [], suggest: {} });
-    return view();
+  // Категория, выбранная вручную, пока товар не отправлен. Товар, который ждёт ИИ на этапе категории, больше его не ждёт.
+  const canChoose = (j) => Boolean(j.cardId) && (j.stage === 'attention'
+    || (j.stage === 'ready' && !(Number(j.lockUntil) > now()))
+    || (j.stage === 'category' && (j.waiting || !(Number(j.lockUntil) > now()))));
+
+  async function chooseCategory({ id, ids, category }) {
+    const code = String(category || '');
+    if (!code) throw bad('Выберите категорию');
+    const want = new Set((Array.isArray(ids) ? ids : [id]).filter(Boolean).map(String));
+    if (!want.size) throw bad('Отметьте товары');
+    const changed = await mutate((s) => {
+      const jobs = s.jobs.filter((j) => want.has(j.id) && canChoose(j));
+      jobs.forEach((j) => Object.assign(j, { stage: 'category', want: code, cat: '', message: 'Смена категории', tries: 0, waits: 0, lockUntil: 0, waiting: false, batch: 0, sendNow: false, missing: [], suggest: {}, updatedAt: now() }));
+      return jobs.length;
+    });
+    if (!changed) throw bad('Категорию можно менять до отправки в Kaspi');
+    return { changed, ...(await view()) };
   }
 
   // ---------- «Сменить категорию и отправить заново» ----------
@@ -184,30 +195,42 @@ function createMassService({ store, service, wb, images, design, barcodes, ai = 
   }
 
   async function resendList() {
-    return { max: MAX_LINKS, cards: (await resendable()).reverse().map((c) => ({ id: c.id, title: c.title, sku: c.sku, photo: (c.images || [])[0] || '', status: c.status })) };
+    return { max: MAX_LINKS, maxRefill: MAX_REFILL, cards: (await resendable()).reverse().map((c) => ({ id: c.id, title: c.title, sku: c.sku, photo: (c.images || [])[0] || '', status: c.status })) };
   }
 
-  async function resend({ ids } = {}) {
+  // ids — отмеченные карточки; skus + category — список артикулов, всем одна категория без ИИ.
+  async function resend({ ids, skus, category = '', illustrated = false } = {}) {
+    const code = String(category || '');
+    const byNumber = [...new Set((Array.isArray(skus) ? skus : String(skus || '').split(/[\s,;]+/)).map((x) => String(x).trim().toUpperCase()).filter(Boolean))];
     const want = new Set((Array.isArray(ids) ? ids : []).map(String));
-    if (!want.size) throw bad('Отметьте товары');
-    if (want.size > MAX_LINKS) throw bad(`За раз — до ${MAX_LINKS} товаров, сейчас ${want.size}`);
-    const cards = (await resendable()).filter((c) => want.has(c.id));
+    if (byNumber.length && !code) throw bad('Выберите категорию');
+    if (code && !(await service.bookCategories()).some((c) => c.code === code)) throw bad('Такой книжной категории нет в Kaspi');
+    const size = want.size + byNumber.length;
+    const max = code ? MAX_REFILL : MAX_LINKS;
+    if (!size) throw bad(code ? 'Вставьте артикулы' : 'Отметьте товары');
+    if (size > max) throw bad(`За раз — до ${max} товаров, сейчас ${size}`);
+    const numbers = new Set(byNumber);
+    const cards = (await resendable()).filter((c) => want.has(c.id) || numbers.has(String(c.sku).toUpperCase()));
+    const found = new Set(cards.map((c) => String(c.sku).toUpperCase()));
+    const notFound = byNumber.filter((x) => !found.has(x));
     if (!cards.length) throw bad('Эти товары уже в очереди или изменились — обновите список');
     await mutate((s) => {
       const of = new Set(cards.map((c) => c.id));
       s.jobs = s.jobs.filter((j) => !of.has(j.cardId));
+      const fresh = [];
       for (const c of cards) {
-        s.jobs.push({
-          id: crypto.randomUUID(), url: c.sourceUrl || '', nm: String(c.sourceId || ''), cardId: c.id, title: c.title, stage: 'category', resend: true, message: 'В очереди', tries: 0, waits: 0, lockUntil: 0, addedAt: now(), updatedAt: now(),
+        fresh.push({
+          id: crypto.randomUUID(), url: c.sourceUrl || '', nm: String(c.sourceId || ''), cardId: c.id, title: c.title, stage: 'category', resend: true, ...(code ? { want: code, direct: true, illustrated: Boolean(illustrated) } : {}), message: 'В очереди', tries: 0, waits: 0, lockUntil: 0, addedAt: now(), updatedAt: now(),
           opts: { design: false, autoSend: false, noIsbn: true }, // фото и описание уже готовы; отправка — только по кнопке
         });
       }
+      s.jobs = code ? [...fresh, ...s.jobs] : [...s.jobs, ...fresh]; // без ИИ — вперёд очереди
       s.paused = false;
     });
-    return { added: cards.length, ...(await view()) };
+    return { added: cards.length, notFound, ...(await view()) };
   }
 
-  async function enqueue({ urls, design: withDesign = true, autoSend = true, noIsbn = true } = {}) {
+  async function enqueue({ urls, design: withDesign = true, autoSend = true, noIsbn = true, category = '' } = {}) {
     const lines = (Array.isArray(urls) ? urls : String(urls || '').split(/\s+/)).map((u) => String(u).trim()).filter(Boolean);
     if (!lines.length) throw bad('Вставьте ссылки на товары Wildberries');
     if (lines.length > MAX_LINKS) throw bad(`За раз — до ${MAX_LINKS} ссылок, сейчас ${lines.length}`);
@@ -224,7 +247,7 @@ function createMassService({ store, service, wb, images, design, barcodes, ai = 
         if (busy.has(nm)) { repeated.push(url); continue; }
         busy.add(nm);
         s.jobs.push({
-          id: crypto.randomUUID(), url, nm, cardId: '', stage: 'fetch', message: 'В очереди', tries: 0, waits: 0, lockUntil: 0, addedAt: now(), updatedAt: now(),
+          id: crypto.randomUUID(), url, nm, cardId: '', stage: 'fetch', message: 'В очереди', tries: 0, waits: 0, lockUntil: 0, addedAt: now(), updatedAt: now(), ...(category ? { want: String(category) } : {}),
           opts: { design: withDesign !== false, autoSend: autoSend !== false, noIsbn: noIsbn !== false },
         });
         n += 1;
@@ -407,9 +430,9 @@ function createMassService({ store, service, wb, images, design, barcodes, ai = 
     const busy = aiBusy(job);
     if (busy) return busy;
     const { attrs, columns } = await fieldsOf(req, (await service.find(job.cardId)).categoryCode);
-    const { card, partial } = await service.autoAttributes(req, { id: job.cardId }, { useAi: false, after: (c) => { adopt(c, attrs); known(c, attrs, columns, job.opts || {}); } });
+    const { card, partial } = await service.autoAttributes(req, { id: job.cardId }, { useAi: false, after: (c) => { adopt(c, attrs); known(c, attrs, columns, job.opts || {}); if (job.direct) refill(c, attrs, job); } });
     if (partial && job.tries + 1 < MAX_TRIES) throw new Error('Справочники Kaspi загрузились не полностью');
-    const r = await complete(req, card, attrs, columns);
+    const r = await complete(req, card, attrs, columns, Boolean(job.direct));
     const gaps = tpl.rowFor(r.card, attrs, { columns }).missing.filter((m) => m.code !== 'description'); // описание готовит следующий этап
     const aiError = r.error;
     if (gaps.length && aiError && job.waits < MAX_AI_WAITS) return waitAi(job, aiError);
@@ -434,15 +457,17 @@ function createMassService({ store, service, wb, images, design, barcodes, ai = 
 
   // Поля, пустые после переноса с WB: Google Books (точное издание по ISBN) → ИИ, один запрос на товар.
   // → { card, suggest, error }: неуверенные факты в карточку не пишутся, их подтверждает пользователь. ISBN ИИ не спрашиваем.
-  async function complete(req, card, attrs, columns) {
+  // direct — спрашиваем только обязательные пустые поля; нет таких — ИИ не нужен.
+  async function complete(req, card, attrs, columns, direct = false) {
     const valueOf = (col) => { const a = tpl.attrOf(col, attrs); return (card.attributes || {})[a ? a.code : col.code]; };
     const todo = (found) => columns.filter((col) => col.mandatory && !/\*(isbn|name)$/i.test(col.code) && !found[col.code]
-      && (tpl.rowFor(card, attrs, { columns }).missing.some((m) => m.code === col.code) || (/\*author$/i.test(col.code) && mapping.isNoAuthor(valueOf(col)))));
+      && (tpl.rowFor(card, attrs, { columns }).missing.some((m) => m.code === col.code) || (!direct && /\*author$/i.test(col.code) && mapping.isNoAuthor(valueOf(col)))));
     const found = {};
     const suggest = {};
     const sources = {};
     let error = '';
-    if (!todo(found).length && !columns.some((col) => !col.mandatory && empty(valueOf(col)))) return { card, suggest, error };
+    const optional = direct ? [] : columns.filter((col) => !col.mandatory && empty(valueOf(col)));
+    if (!todo(found).length && !optional.length) return { card, suggest, error };
     const book = todo(found).length && card.isbn && !isGenerated(card) ? await isbn.details(card.isbn) : {};
     for (const col of todo(found)) {
       const key = { author: 'author', year: 'year', 'number of pages': 'pages' }[col.code.split('*').pop()];
@@ -450,7 +475,7 @@ function createMassService({ store, service, wb, images, design, barcodes, ai = 
       if (v && (col.kind === 'text' || col.values.includes(v))) { found[col.code] = [v]; sources[col.code] = 'search'; }
     }
     // Все пустые поля — одним запросом к ИИ: обязательные и, если есть уверенный ответ, остальные.
-    const left = [...todo(found), ...columns.filter((col) => !col.mandatory && empty(valueOf(col)))].filter((col) => col.values.length <= AI_VALUES_MAX);
+    const left = [...todo(found), ...optional].filter((col) => col.values.length <= AI_VALUES_MAX);
     if (left.length) {
       try {
         const answer = await ai.completeFields(req, { fields: left, wb: { ...card.wb, title: card.title || (card.wb && card.wb.title), brand: (card.wb && card.wb.brand) || card.brand }, isbn: isGenerated(card) ? '' : card.isbn });
@@ -485,6 +510,20 @@ function createMassService({ store, service, wb, images, design, barcodes, ai = 
       }
     });
     return { card: updated, suggest, error };
+  }
+
+  // «Иллюстрации: да» ставится только по галочке пользователя; «17x1 см» — ошибка WB (высота 1 см), такой формат не отправляем.
+  function refill(c, attrs, job) {
+    c.attributes = { ...c.attributes };
+    c.attrSource = { ...c.attrSource };
+    const pictures = job.illustrated && attrs.find((a) => a.mandatory && /illustrations/i.test(a.code));
+    if (pictures && empty(c.attributes[pictures.code])) {
+      const v = mapping.fit(pictures, 'Да');
+      if (!empty(v)) { c.attributes[pictures.code] = v; c.attrSource[pictures.code] = 'manual'; }
+    }
+    for (const a of attrs) {
+      if (!a.mandatory && /\*size$/i.test(a.code) && /^\d+\s*[xх×]\s*1\s*см$/i.test(String(c.attributes[a.code] || ''))) { delete c.attributes[a.code]; delete c.attrSource[a.code]; }
+    }
   }
 
   // Поля, значение которых уже известно из карточки; ничего не придумывается.
