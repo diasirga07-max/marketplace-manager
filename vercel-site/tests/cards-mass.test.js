@@ -527,7 +527,7 @@ test('refill by a list of articles: the given category without the AI, ahead of 
 test('one category for several products: for new links and for the marked ones in the queue', async () => {
   let down = true;
   const { calls, mass, run } = setup({ pick: () => (down ? { code: KIDS, by: 'keywords', aiError: 'AI недоступен' } : { code: TPL, by: 'ai' }) });
-  await mass.enqueue({ urls: links(2), category: KIDS, autoSend: false });
+  await mass.enqueue({ urls: links(2), categories: [KIDS], autoSend: false });
   await run();
   assert.equal(calls.picked || 0, 0);
   assert.equal((await mass.view()).counts.ready, 2);
@@ -543,4 +543,24 @@ test('one category for several products: for new links and for the marked ones i
   assert.deepEqual([...new Set(calls.imported.flat().map((p) => p.category))], [KIDS]);
   assert.equal(calls.imported.flat().length, 5);
   await assert.rejects(mass.chooseCategory({ ids: waiting.map((j) => j.id), category: TPL }), /до отправки/);
+});
+
+test('several categories: own links need no AI, the common list is picked only from the chosen ones', async () => {
+  const { calls, mass, run } = setup({ pick: () => ({ code: FOREIGN, by: 'ai' }) });
+  await assert.rejects(mass.enqueue({ urls: links(1), categories: ['Master - Phones'] }), /книжной категории/);
+  const r = await mass.enqueue({
+    categories: [KIDS, FOREIGN, TPL], autoSend: false, urls: links(1, 3000001),
+    groups: [{ category: KIDS, urls: links(2).join('\n') }, { category: TPL, urls: links(1, 2000001) }, { category: FOREIGN, urls: '' }],
+  });
+  assert.equal(r.added, 4);
+  await run();
+  assert.equal(calls.picked, 1);
+  assert.deepEqual([...calls.pool].sort(), [KIDS, FOREIGN, TPL].sort());
+  const by = (await mass.view()).jobs.map((j) => j.category).sort();
+  assert.equal(by.filter((c) => c === 'Детские книги').length, 2, JSON.stringify(by));
+  const ready = (await mass.view()).jobs.filter((j) => j.stage === 'ready');
+  assert.ok(ready.length >= 3);
+  await mass.sendReady({ ids: [ready[0].id] });
+  await run();
+  assert.equal(calls.imported.flat().length, 1, 'only the marked product is sent');
 });
