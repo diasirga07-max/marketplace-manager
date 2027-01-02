@@ -159,10 +159,11 @@ function createService({ store, wb, kaspi, ai, images, price, design, openaiImag
     return ai.bookCategories(await timed('Kaspi категории', (signal) => kaspi.categories({ signal })), wb || {});
   }
 
-  async function suggestCategory(req, { id, any = false }) {
+  async function suggestCategory(req, { id, any = false, allow = [] }) { // allow — выбирать только из этих категорий
     const card = await find(id);
     const wb = { ...card.wb, title: card.title || (card.wb && card.wb.title) || '' };
-    const categories = any ? await timed('Kaspi категории', (signal) => kaspi.categories({ signal })) : await bookCategories(wb);
+    const all = any || allow.length ? await timed('Kaspi категории', (signal) => kaspi.categories({ signal })) : await bookCategories(wb);
+    const categories = allow.length ? all.filter((c) => allow.includes(c.code)) : all;
     return timed('AI категория', () => ai.pickCategory(req, { categories, wb, learned: [], limit: any ? 30 : 80 }), { budget: 30_000, detail: (r) => `${r.code} (${r.by})` });
   }
 

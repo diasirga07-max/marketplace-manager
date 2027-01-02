@@ -2,7 +2,7 @@
 'use strict';
 // GRANTS BOOK · «📦 Массовое добавление по шаблону» (/mass). Сервер: lib/cards/mass-service.js (ops mass-*).
 // Очередь работает на сервере; страница только показывает её и запускает сразу, не дожидаясь cron.
-const S={q:null,cols:{},cats:null,mode:'',fix:null,refill:{skus:'',category:'',illustrated:false},pick:new Set(),sel:new Set(),bulkCat:'',tab:'all',error:'',note:'',busy:'',open:'',draft:{},urls:'',opts:{design:true,autoSend:true,noIsbn:true},stepping:false};
+const S={q:null,cols:{},cats:null,mode:'',fix:null,refill:{skus:'',category:'',illustrated:false},pick:new Set(),sel:new Set(),only:'',add:{cats:[],urls:{}},bulkCat:'',tab:'all',error:'',note:'',busy:'',open:'',draft:{},urls:'',opts:{design:true,autoSend:true,noIsbn:true},stepping:false};
 const TABS=[['all','Все'],['active','В работе'],['attention','Нужно дополнить'],['ready','Готовы'],['sent','На проверке'],['published','Опубликованы'],['rejected','Отклонены'],['failed','Ошибки'],['skipped','Пропущены']];
 const PILL={ready:'info',sent:'info',published:'good',rejected:'bad',attention:'warn',failed:'bad',skipped:'muted'};
 const root=document.getElementById('gbMass');
@@ -55,12 +55,12 @@ root.innerHTML=`<h1>Массовое добавление по шаблону</h
 <label><input type="checkbox" data-opt="autoSend" checked> Отправлять в Kaspi автоматически</label>
 <label><input type="checkbox" data-opt="noIsbn" checked> Если ISBN не найден, писать «Без ISBN»</label>
 </div>
-<div class="gm-form" style="border:0;padding:0 0 12px"><label>Категория для этих ссылок<select id="gmNewCat"><option value="">Подберёт ИИ</option></select></label></div>
+<div id="gmCats"></div>
 <div class="gm-row"><button class="gm-btn main" data-act="add">Добавить товары</button><span class="gm-meta" id="gmCount"></span></div></div>
 <div class="gm-box" id="gmFix"></div>
 <div id="gmQueue"></div>`;
 
-const count=()=>{const n=($('#gmUrls').value.match(/\S+/g)||[]).length;$('#gmCount').textContent=n?`Ссылок: ${n}${n>100?', это больше 100':''}`:''};
+const count=()=>{const n=([$('#gmUrls').value,...addGroups().map(g=>g.urls)].join(' ').match(/\S+/g)||[]).length;$('#gmCount').textContent=n?`Ссылок: ${n}${n>100?', это больше 100':''}`:''};
 $('#gmUrls').addEventListener('input',count);
 
 function form(j){
@@ -77,8 +77,19 @@ function form(j){
 
 const catOptions=(v,first='Выберите')=>`<option value="">${S.cats?first:'Загружаем…'}</option>${(S.cats||[]).map(c=>`<option value="${esc(c.code)}"${c.code===v?' selected':''}>${esc(c.title)}</option>`).join('')}`;
 const fixMax=()=>S.refill.category?S.fix.maxRefill:S.fix.max;
-const shownJobs=()=>S.q.jobs.filter(j=>S.tab==='all'||(S.tab==='active'?j.active:j.stage===S.tab));
-async function loadCats(){if(S.cats)return;try{S.cats=(await api('mass-categories')).categories;const a=$('#gmNewCat'),v=a.value;a.innerHTML=catOptions(v,'Подберёт ИИ');if(S.fix)renderFix();render()}catch{/* список загрузится при следующем открытии */}}
+// Категории новых ссылок. Каждой из нескольких отмеченных — своё поле: такие ссылки ИИ не ждут.
+const catTitle=c=>((S.cats||[]).find(x=>x.code===c)||{}).title||c;
+const addGroups=()=>S.add.cats.length>1?S.add.cats.map(c=>({category:c,urls:S.add.urls[c]||''})).filter(g=>g.urls.trim()):[];
+function saveCats(){try{localStorage.setItem('gb_mass_cats',JSON.stringify(S.add.cats))}catch{/* без сохранения */}}
+function renderCats(){
+  const A=S.add,n=A.cats.length,open=$('#gmCatPick')?$('#gmCatPick').open:false;
+  $('#gmCats').innerHTML=`<details id="gmCatPick"${open?' open':''} style="margin-bottom:12px"><summary style="cursor:pointer"><b>Категории:</b> ${n?esc(A.cats.map(catTitle).join(', ')):'подберёт ИИ из всех книжных'}</summary>
+  <div class="gm-opts">${S.cats?S.cats.map(c=>`<label><input type="checkbox" data-addcat="${esc(c.code)}"${A.cats.includes(c.code)?' checked':''}> ${esc(c.title)}</label>`).join(''):'Загружаем…'}</div></details>
+  ${n===1?'<p class="gm-meta" style="margin:0 0 12px">Все ссылки получат эту категорию.</p>':''}
+  ${n>1?`<p class="gm-meta" style="margin:0 0 12px">Вставьте ссылки в поле нужной категории. Для ссылок из верхнего поля одну из отмеченных категорий выберет ИИ.</p>${A.cats.map(c=>`<label class="t">${esc(catTitle(c))}</label><textarea data-addurls="${esc(c)}" style="min-height:76px;margin-bottom:12px" placeholder="Ссылки Wildberries" spellcheck="false">${esc(A.urls[c]||'')}</textarea>`).join('')}`:''}`;
+}
+const shownJobs=()=>S.q.jobs.filter(j=>(!S.only||j.category===S.only)&&S.tab==='all'||(S.tab==='active'?j.active:j.stage===S.tab));
+async function loadCats(){if(S.cats)return;try{S.cats=(await api('mass-categories')).categories;renderCats();if(S.fix)renderFix();render()}catch{/* список загрузится при следующем открытии */}}
 function catForm(j){
   const v=((S.draft[j.id]||{}).__cat||[])[0]||'';
   return `<div class="gm-form"><label>Категория Kaspi<select data-f="__cat"><option value="">${S.cats?'Выберите':'Загружаем…'}</option>${(S.cats||[]).map(c=>`<option value="${esc(c.code)}"${c.code===v?' selected':''}>${esc(c.title)}</option>`).join('')}</select></label><div class="gm-row"><button class="gm-btn main sm" data-act="setcat" data-id="${j.id}">Сменить категорию</button><button class="gm-btn sm" data-act="form" data-id="${j.id}">Закрыть</button></div></div>`;
@@ -120,6 +131,8 @@ function render(){
   if(!q){box.innerHTML='<div class="gm-empty">Загружаем очередь…</div>';return}
   if(!q.jobs.length){box.innerHTML='<div class="gm-list"><div class="gm-empty">Очередь пуста. Вставьте ссылки выше.</div></div>';return}
   const n=q.counts,shown=shownJobs(),can=shown.filter(j=>j.choose).length;
+  const groups=Object.entries(q.jobs.reduce((o,j)=>{if(j.category)o[j.category]=(o[j.category]||0)+1;return o},{}));if(S.only&&!groups.some(([t])=>t===S.only))S.only='';
+  const selReady=q.jobs.filter(j=>j.stage==='ready'&&S.sel.has(j.id)).length;
   for(const id of S.sel)if(!q.jobs.some(j=>j.id===id&&j.choose))S.sel.delete(id);
   const batches=[...new Set(q.jobs.map(j=>j.batch).filter(Boolean))].sort((a,b)=>b-a).slice(0,20);
   const dis=S.busy?' disabled':'',short=q.jobs.filter(j=>j.stage==='attention'&&j.cardId&&j.missing.length).length,hinted=q.jobs.filter(j=>Object.keys(j.suggest||{}).length).length;
@@ -134,7 +147,8 @@ function render(){
   ${q.paused?'<div class="gm-msg">Очередь остановлена.</div>':''}
   ${batches.length?`<div class="gm-batches">${batches.map(b=>`<button class="gm-btn sm" data-act="file" data-kind="zip" data-batch="${b}"${dis}>ZIP партии ${b}</button>`).join('')}</div>`:''}
   <div class="gm-tabs">${TABS.filter(([k])=>k==='all'||n[k]).map(([k,t])=>`<button class="${S.tab===k?'on':''}" data-act="tab" data-tab="${k}">${t} ${n[k]||0}</button>`).join('')}</div>
-  ${can?`<div class="gm-row" style="margin-bottom:12px"><button class="gm-btn sm" data-act="selAll">${S.sel.size?'Снять отметки':`Отметить все (${can})`}</button>${S.sel.size?`<select data-f="__bulk" aria-label="Категория для отмеченных" class="gm-btn sm">${catOptions(S.bulkCat,'Категория Kaspi')}</select><button class="gm-btn main sm" data-act="bulkCat"${S.bulkCat&&!S.busy?'':' disabled'}>Поставить категорию (${S.sel.size})</button>`:'<span class="gm-meta">Отметьте товары, чтобы сменить им категорию</span>'}</div>`:''}
+  ${groups.length>1||S.only?`<div class="gm-row" style="margin-bottom:12px"><select data-f="__only" aria-label="Показать категорию" class="gm-btn sm"><option value="">Все категории</option>${groups.map(([t,k])=>`<option value="${esc(t)}"${t===S.only?' selected':''}>${esc(t)} (${k})</option>`).join('')}</select></div>`:''}
+  ${can?`<div class="gm-row" style="margin-bottom:12px"><button class="gm-btn sm" data-act="selAll">${S.sel.size?'Снять отметки':`Отметить все (${can})`}</button>${S.sel.size?`<select data-f="__bulk" aria-label="Категория для отмеченных" class="gm-btn sm">${catOptions(S.bulkCat,'Категория Kaspi')}</select><button class="gm-btn main sm" data-act="bulkCat"${S.bulkCat&&!S.busy?'':' disabled'}>Поставить категорию (${S.sel.size})</button>${selReady?`<button class="gm-btn sm" data-act="sendSel"${dis}>Отправить отмеченные (${selReady})</button>`:''}`:'<span class="gm-meta">Отметьте товары, чтобы сменить категорию или отправить</span>'}</div>`:''}
   <div class="gm-list">${shown.map(item).join('')||'<div class="gm-empty">Здесь пока ничего нет.</div>'}</div>`;
 }
 
@@ -156,12 +170,15 @@ async function run(name,fn){
 }
 
 root.addEventListener('input',e=>{
+  if(e.target.dataset.addurls){S.add.urls[e.target.dataset.addurls]=e.target.value;return count()}
   if(e.target.id==='gmSkus'){S.refill.skus=e.target.value;return}
   const f=e.target.dataset.f;if(!f||!S.open)return;
   const v=e.target.multiple?[...e.target.selectedOptions].map(o=>o.value).filter(Boolean):[e.target.value];
   (S.draft[S.open]=S.draft[S.open]||{})[f]=v;
 });
 root.addEventListener('change',e=>{
+  const ac=e.target.dataset.addcat;if(ac){S.add.cats=e.target.checked?[...S.add.cats,ac]:S.add.cats.filter(x=>x!==ac);saveCats();renderCats();return count()}
+  if(e.target.dataset.f==='__only'){S.only=e.target.value;S.sel.clear();return render()}
   if(e.target.id==='gmCat'){S.refill.category=e.target.value;if(S.pick.size>fixMax())S.pick.clear();return renderFix()}
   const one=e.target.dataset.sel;if(one){S.sel[e.target.checked?'add':'delete'](one);loadCats();return render()}
   if(e.target.dataset.f==='__bulk'){S.bulkCat=e.target.value;return render()}
@@ -181,11 +198,12 @@ root.addEventListener('click',e=>{
     S.note=[`В работе: ${r.added}. Когда товары станут «Готово к отправке», проверьте категории и нажмите «Отправить первые 5».`,F.skus?`Не найдены среди отправленных в «Учебники и пособия»: ${r.notFound.length}. Они остались в поле артикулов.`:''].filter(Boolean).join('\n');kick();
   });
   if(act==='selAll'){const ids=shownJobs().filter(j=>j.choose).map(j=>j.id);if(S.sel.size)S.sel.clear();else ids.forEach(x=>S.sel.add(x));if(S.sel.size)loadCats();return render()}
+  if(act==='sendSel')return run('send',async()=>{const ids=S.q.jobs.filter(j=>j.stage==='ready'&&S.sel.has(j.id)).map(j=>j.id);take(await api('mass-send',{ids}));S.sel.clear();S.note=`Отправляем отмеченные: ${ids.length}`;kick()});
   if(act==='bulkCat')return run('cat',async()=>{const r=await api('mass-category',{ids:[...S.sel],category:S.bulkCat});take(r);S.sel.clear();S.note=`Категория изменена у товаров: ${r.changed}`;kick()});
   if(act==='add')return run('add',async()=>{
-    const r=await api('mass-enqueue',{urls:$('#gmUrls').value,category:$('#gmNewCat').value,...S.opts});take(r);S.tab='all';
+    const r=await api('mass-enqueue',{urls:$('#gmUrls').value,categories:S.add.cats,groups:addGroups(),...S.opts});take(r);S.tab='all';
     S.note=[`Добавлено товаров: ${r.added}`,r.repeated.length?`Уже в очереди: ${r.repeated.length}`:'',r.invalid.length?`Не похоже на ссылку WB: ${r.invalid.slice(0,5).join(', ')}`:''].filter(Boolean).join('\n');
-    $('#gmUrls').value=r.invalid.join('\n');count();kick();
+    $('#gmUrls').value=r.invalid.join('\n');S.add.urls={};renderCats();count();kick();
   });
   if(act==='pause')return run('pause',async()=>{const on=!S.q.paused;take(await api('mass-pause',{paused:on}));if(!on)kick()});
   if(act==='aiFill')return run('aiFill',async()=>{take(await api('mass-ai-fill',{}));S.open='';kick()});
@@ -202,7 +220,8 @@ root.addEventListener('click',e=>{
   });
 });
 
-render();renderFix();loadCats();
+try{const v=JSON.parse(localStorage.getItem('gb_mass_cats')||'[]');if(Array.isArray(v))S.add.cats=v.filter(x=>typeof x==='string')}catch{/* выбор не сохранён */}
+render();renderFix();renderCats();loadCats();
 refresh().then(()=>{if(S.q&&S.q.counts.active&&!S.q.paused)kick()});
 setInterval(()=>{if(!document.hidden&&!S.busy)refresh()},5000);
 })();

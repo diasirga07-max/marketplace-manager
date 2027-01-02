@@ -230,8 +230,20 @@ function createMassService({ store, service, wb, images, design, barcodes, ai = 
     return { added: cards.length, notFound, ...(await view()) };
   }
 
-  async function enqueue({ urls, design: withDesign = true, autoSend = true, noIsbn = true, category = '' } = {}) {
-    const lines = (Array.isArray(urls) ? urls : String(urls || '').split(/\s+/)).map((u) => String(u).trim()).filter(Boolean);
+  // categories — отмеченные категории: одна ставится сразу, из нескольких для общего списка ссылок выбирает ИИ.
+  // groups [{category, urls}] — ссылки, которым пользователь сам назначил категорию: ИИ для неё не нужен.
+  async function enqueue({ urls, categories: chosen = [], groups = [], design: withDesign = true, autoSend = true, noIsbn = true } = {}) {
+    const split = (v) => (Array.isArray(v) ? v : String(v || '').split(/\s+/)).map((u) => String(u).trim()).filter(Boolean);
+    const allow = [...new Set((Array.isArray(chosen) ? chosen : []).map(String).filter(Boolean))];
+    const own = (Array.isArray(groups) ? groups : []).map((g) => ({ want: String((g && g.category) || ''), urls: split(g && g.urls) })).filter((g) => g.urls.length);
+    if (own.some((g) => !g.want)) throw bad('Выберите категорию для ссылок');
+    const codes = [...allow, ...own.map((g) => g.want)];
+    if (codes.length) {
+      const known = new Set((await service.bookCategories()).map((c) => c.code));
+      if (codes.some((c) => !known.has(c))) throw bad('Такой книжной категории нет в Kaspi — обновите страницу');
+    }
+    const pick = allow.length === 1 ? { want: allow[0] } : allow.length ? { allow } : {};
+    const lines = [...own.flatMap((g) => g.urls.map((url) => ({ url, pick: { want: g.want } }))), ...split(urls).map((url) => ({ url, pick }))];
     if (!lines.length) throw bad('Вставьте ссылки на товары Wildberries');
     if (lines.length > MAX_LINKS) throw bad(`За раз — до ${MAX_LINKS} ссылок, сейчас ${lines.length}`);
     const invalid = [];
@@ -241,13 +253,13 @@ function createMassService({ store, service, wb, images, design, barcodes, ai = 
       repeated.length = 0;
       const busy = new Set(s.jobs.filter((j) => [...ACTIVE, 'ready', 'attention'].includes(j.stage)).map((j) => j.nm));
       let n = 0;
-      for (const url of lines) {
+      for (const { url, pick: category } of lines) {
         const nm = String(wb.parseNmId(url) || '');
         if (!nm) { invalid.push(url); continue; }
         if (busy.has(nm)) { repeated.push(url); continue; }
         busy.add(nm);
         s.jobs.push({
-          id: crypto.randomUUID(), url, nm, cardId: '', stage: 'fetch', message: 'В очереди', tries: 0, waits: 0, lockUntil: 0, addedAt: now(), updatedAt: now(), ...(category ? { want: String(category) } : {}),
+          id: crypto.randomUUID(), url, nm, cardId: '', stage: 'fetch', message: 'В очереди', tries: 0, waits: 0, lockUntil: 0, addedAt: now(), updatedAt: now(), ...category,
           opts: { design: withDesign !== false, autoSend: autoSend !== false, noIsbn: noIsbn !== false },
         });
         n += 1;
@@ -374,7 +386,7 @@ function createMassService({ store, service, wb, images, design, barcodes, ai = 
     if (!code) {
       const busy = aiBusy(job);
       if (busy) return busy;
-      const pick = await service.suggestCategory(req, { id: card.id, any: Boolean(job.opts && job.opts.force) });
+      const pick = await service.suggestCategory(req, { id: card.id, any: Boolean(job.opts && job.opts.force), allow: job.allow || [] });
       if (pick.aiError && job.waits < MAX_AI_WAITS) return waitAi(job, pick.aiError);
       if (!pick.code || pick.by !== 'ai') throw new Error('Категорию подобрать не удалось — выберите её кнопкой «Категория»');
       code = pick.code;
@@ -641,10 +653,11 @@ function createMassService({ store, service, wb, images, design, barcodes, ai = 
   }
 
   // limit — только первые N: после смены категории сначала проверяем несколько товаров.
-  async function sendReady({ limit = 0 } = {}) {
+  async function sendReady({ limit = 0, ids = null } = {}) {
+    const marked = Array.isArray(ids) ? new Set(ids.map(String)) : null; // только отмеченные
     await mutate((s) => {
       s.paused = false;
-      const ready = s.jobs.filter((j) => j.stage === 'ready');
+      const ready = s.jobs.filter((j) => j.stage === 'ready' && (!marked || marked.has(j.id)));
       (Number(limit) > 0 ? ready.slice(0, Number(limit)) : ready).forEach((j) => { Object.assign(j, { sendNow: true, lockUntil: 0 }); });
     });
     return view();
