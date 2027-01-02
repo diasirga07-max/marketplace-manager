@@ -55,7 +55,7 @@ const FOREIGN = 'Master - Literature in foreign languages';
 const FOREIGN_ATTRS = [...KIDS_ATTRS, { code: 'Literature in foreign languages*Illustrations1', title: 'Иллюстрации', kaspiTitle: 'Иллюстрации', type: 'boolean', mandatory: true, multiValued: false, dictionary: false, values: [] },
   { code: 'Books*Size', title: 'Формат', kaspiTitle: 'Формат', type: 'string', mandatory: false, multiValued: false, dictionary: false, values: [] }];
 
-function setup({ pick = () => ({ code: TPL, by: 'ai' }), aiValues = () => AI_VALUES, attrs: apiAttrs = ATTRS, completeFields = async () => ({}), busyFor = () => 0, details = async () => ({}), importProducts, subject = 'Книги', nkt = { status: 'not_in_nkt', ntin: '' }, drawError } = {}) {
+function setup({ pick = () => ({ code: TPL, by: 'ai' }), aiValues = () => AI_VALUES, attrs: apiAttrs = ATTRS, completeFields = async () => ({}), busyFor = () => 0, details = async () => ({}), importProducts, subject = 'Книги', nkt = { status: 'not_in_nkt', ntin: '' }, drawError, now = () => Date.now() } = {}) {
   const calls = { imported: [], files: [], drawn: 0, fetching: 0, maxFetching: 0 };
   const store = memStore();
   const images = {
@@ -118,7 +118,7 @@ function setup({ pick = () => ({ code: TPL, by: 'ai' }), aiValues = () => AI_VAL
     }).filter(Boolean);
     return { ...Object.fromEntries(ready), ...own };
   };
-  const mass = createMassService({ store, service, wb: fakeWb, images, design, barcodes, ai: { completeFields: askFields, busyFor }, isbn: { details }, pollMs: 2, putFile: async (name, data) => { calls.files.push({ name, data }); return `https://blob/${name}`; } });
+  const mass = createMassService({ store, service, wb: fakeWb, images, design, barcodes, ai: { completeFields: askFields, busyFor }, isbn: { details }, pollMs: 2, now, putFile: async (name, data) => { calls.files.push({ name, data }); return `https://blob/${name}`; } });
   const run = async () => { for (let i = 0; i < 20; i += 1) { const r = await mass.step({}, { origin: 'https://site' }); if (!r.more) return; } };
   return { calls, mass, run, service, store };
 }
@@ -582,4 +582,22 @@ test('fields of another category never reach the card or Kaspi', async () => {
   const sent = calls.imported.flat();
   assert.equal(sent.length, 1, JSON.stringify((await mass.view()).jobs.map((j) => j.message)));
   assert.equal(sent[0].attributes.some((a) => a.code === 'Other*Genre'), false);
+});
+
+test('timing: work and waiting of each product, speed of the last hour, forecast', async () => {
+  let clock = Date.parse('2027-01-02T10:00:00Z');
+  const { mass, run, store } = setup({ now: () => (clock += 200) });
+  await mass.enqueue({ urls: links(4), autoSend: false, categories: [KIDS] });
+  assert.equal((await mass.view()).time.leftMs, 0, 'no forecast without data');
+  await run();
+  const v = await mass.view();
+  assert.equal(v.counts.ready, 4, JSON.stringify(v.jobs.map((j) => j.message)));
+  for (const { time: t } of v.jobs) assert.ok(t.from && t.done > t.from && t.work > 0 && t.work <= t.done - t.from, JSON.stringify(t));
+  assert.equal(v.time.doneHour, 4);
+  assert.ok(v.time.workMs > 0 && v.time.stages.some((x) => x.stage === 'fetch'));
+  await store.update('mass-queue', null, (q) => { q.done = Array.from({ length: 30 }, (_, i) => ({ at: clock - i * 60_000, from: clock - i * 60_000 - 1000, work: 1000, times: {} })); q.jobs.forEach((j) => { j.stage = 'text'; j.lockUntil = clock + 1e9; }); return q; });
+  const left = (await mass.view()).time.leftMs / 60_000;
+  assert.ok(left > 3.5 && left < 4.5, `30 in half an hour → 4 products in about 4 minutes, got ${left}`);
+  clock += 2 * 3600_000;
+  assert.equal((await mass.view()).time.leftMs, 0, 'stalled: no invented forecast');
 });

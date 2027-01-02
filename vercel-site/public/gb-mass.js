@@ -2,7 +2,7 @@
 'use strict';
 // GRANTS BOOK · «📦 Массовое добавление по шаблону» (/mass). Сервер: lib/cards/mass-service.js (ops mass-*).
 // Очередь работает на сервере; страница только показывает её и запускает сразу, не дожидаясь cron.
-const S={q:null,cols:{},cats:null,mode:'',fix:null,refill:{skus:'',category:'',illustrated:false},pick:new Set(),sel:new Set(),only:'',add:{cats:[],urls:{}},bulkCat:'',tab:'all',error:'',note:'',busy:'',open:'',draft:{},urls:'',opts:{design:true,autoSend:true,noIsbn:true},stepping:false};
+const S={q:null,cols:{},cats:null,mode:'',fix:null,refill:{skus:'',category:'',illustrated:false},pick:new Set(),time:null,timeAt:0,skew:0,sel:new Set(),only:'',add:{cats:[],urls:{}},bulkCat:'',tab:'all',error:'',note:'',busy:'',open:'',draft:{},urls:'',opts:{design:true,autoSend:true,noIsbn:true},stepping:false};
 const TABS=[['all','Все'],['active','В работе'],['attention','Нужно дополнить'],['ready','Готовы'],['sent','На проверке'],['published','Опубликованы'],['rejected','Отклонены'],['failed','Ошибки'],['skipped','Пропущены']];
 const PILL={ready:'info',sent:'info',published:'good',rejected:'bad',attention:'warn',failed:'bad',skipped:'muted'};
 const root=document.getElementById('gbMass');
@@ -58,6 +58,7 @@ root.innerHTML=`<h1>Массовое добавление по шаблону</h
 <div id="gmCats"></div>
 <div class="gm-row"><button class="gm-btn main" data-act="add">Добавить товары</button><span class="gm-meta" id="gmCount"></span></div></div>
 <div class="gm-box" id="gmFix"></div>
+<div id="gmTime"></div>
 <div id="gmQueue"></div>`;
 
 const count=()=>{const n=([$('#gmUrls').value,...addGroups().map(g=>g.urls)].join(' ').match(/\S+/g)||[]).length;$('#gmCount').textContent=n?`Ссылок: ${n}${n>100?', это больше 100':''}`:''};
@@ -114,7 +115,7 @@ function item(j){
   const hints=Object.entries(j.suggest||{}).map(([k,v])=>`${(j.missing.find(m=>m.code===k)||{}).title}: ${v.join(', ')}`);
   const b=(act,text,extra='')=>`<button class="gm-btn sm" data-act="${act}" data-id="${j.id}"${extra}>${text}</button>`;
   return `<div class="gm-it">${j.photo?`<img src="${esc(j.photo)}" alt="" loading="lazy">`:'<div class="ph"></div>'}
-  <div><b>${j.choose?`<input type="checkbox" data-sel="${j.id}" aria-label="Отметить"${S.sel.has(j.id)?' checked':''} style="width:18px;height:18px;vertical-align:-3px;margin:0 7px 0 0">`:''}${esc(j.title||j.url)}</b><div class="gm-meta">${[j.category?`категория: ${j.category}`:'',j.sku,j.batch?`партия ${j.batch}`:'',j.nkt&&j.nkt.ntin?`штрихкод ${j.nkt.ntin}`:'',j.isbn?`ISBN ${j.isbn}`:''].filter(Boolean).map(esc).join(' · ')}</div><div class="gm-why">${esc(j.message)}</div>${hints.length?`<div class="gm-why gm-meta">ИИ предполагает: ${esc(hints.join('; '))}</div>`:''}</div>
+  <div><b>${j.choose?`<input type="checkbox" data-sel="${j.id}" aria-label="Отметить"${S.sel.has(j.id)?' checked':''} style="width:18px;height:18px;vertical-align:-3px;margin:0 7px 0 0">`:''}${esc(j.title||j.url)}</b><div class="gm-meta">${[j.category?`категория: ${j.category}`:'',j.sku,j.batch?`партия ${j.batch}`:'',j.nkt&&j.nkt.ntin?`штрихкод ${j.nkt.ntin}`:'',j.isbn?`ISBN ${j.isbn}`:''].filter(Boolean).map(esc).join(' · ')}</div><div class="gm-why">${esc(j.message)}</div>${itemTime(j)?`<div class="gm-meta" data-time="${j.id}">${esc(itemTime(j))}</div>`:''}${hints.length?`<div class="gm-why gm-meta">ИИ предполагает: ${esc(hints.join('; '))}</div>`:''}</div>
   <div class="gm-act"><span class="gm-pill ${PILL[j.stage]||''}">${esc(pill)}</span><div class="gm-row">
   ${hints.length?b('accept','Принять'):''}${fixable?b('form','Дополнить'):''}${j.askForce?b('retry','Всё равно добавить',' data-mode="force"'):''}${j.askDesign?b('retry','Без дизайна',' data-mode="no-design"'):''}
   ${['attention','failed','rejected'].includes(j.stage)||j.waiting?b('retry','Повторить'):''}
@@ -152,7 +153,46 @@ function render(){
   <div class="gm-list">${shown.map(item).join('')||'<div class="gm-empty">Здесь пока ничего нет.</div>'}</div>`;
 }
 
-const take=r=>{S.q={paused:r.paused,jobs:r.jobs,counts:r.counts}};
+// ---------- время ----------
+// Часы сервера: у телефона они могут отличаться.
+const nowMs=()=>Date.now()+S.skew;
+const clock=ms=>{const s=Math.max(0,Math.round(ms/1000)),h=Math.floor(s/3600),m=Math.floor(s%3600/60),p=x=>String(x).padStart(2,'0');return h?`${h}:${p(m)}:${p(s%60)}`:`${m}:${p(s%60)}`};
+const words=ms=>{const m=Math.round(ms/60000);if(ms<60000)return `${Math.max(1,Math.round(ms/1000))} с`;const h=Math.floor(m/60);return h?`${h} ч${m%60?` ${m%60} мин`:''}`:`${m} мин`};
+const at=ms=>{const d=new Date(Date.now()+ms),t=d.toLocaleTimeString('ru-RU',{hour:'2-digit',minute:'2-digit'});return d.toDateString()===new Date().toDateString()?t:`${d.toLocaleDateString('ru-RU',{day:'numeric',month:'long'})}, ${t}`};
+function itemTime(j){
+  const t=j.time||{};if(!t.from)return '';
+  if(j.active){
+    const next=t.next>nowMs()?`следующая попытка через ${clock(t.next-nowMs())} · `:j.working&&t.stageAt?`этап ${clock(nowMs()-t.stageAt)} · `:'';
+    return `${next}всего ${clock(nowMs()-t.from)}, из них работа ${clock(t.work)}`;
+  }
+  return t.done?`Обработан за ${clock(t.done-t.from)}, из них работа ${clock(t.work)}`:'';
+}
+function timeHead(){
+  const t=S.time,gone=Date.now()-S.timeAt;
+  if(S.q.paused)return ['Очередь остановлена','Нажмите «Продолжить», чтобы увидеть прогноз.'];
+  if(t.active&&t.leftMs){const left=Math.max(60000,t.leftMs-gone);return [`Осталось примерно ${words(left)}`,`Закончим около ${at(left)}. В обработке ${t.active}, ждут ИИ ${t.waiting}.`]}
+  if(t.active)return ['Срок пока не посчитать',t.waiting?`${t.waiting} из ${t.active} товаров ждут ИИ, за последний час обработано ${t.doneHour}.`:`Нужно хотя бы 3 обработанных товара, сейчас ${t.doneHour}.`];
+  if(t.sending)return ['Обработка закончена','Идёт отправка в Kaspi.'];
+  return ['Обработка закончена',''];
+}
+function renderTime(){
+  const box=$('#gmTime'),t=S.time;if(!t||!S.q||!S.q.jobs.length){box.innerHTML='';return}
+  const open=box.querySelector('details')?box.querySelector('details').open:false,[h,p]=timeHead(),max=Math.max(1,...t.stages.map(x=>x.ms));
+  const send=t.sending?`<div class="gm-meta">Отправка в Kaspi: осталось ${t.sending}${t.sendMs?`, примерно ${words(Math.max(60000,t.sendMs-(Date.now()-S.timeAt)))}`:''}.</div>`:'';
+  box.innerHTML=`<div class="gm-box"><b id="gmLeft" style="font-size:18px">${esc(h)}</b><div class="gm-meta" id="gmLeftNote">${esc(p)}</div>${send}
+  <details${open?' open':''} style="margin-top:10px"><summary style="cursor:pointer">Отчёт по времени</summary>
+  <div class="gm-meta" style="margin-top:8px">За последний час: обработано ${t.doneHour}, отправлено в Kaspi ${t.sentHour}.</div>
+  ${t.workMs?`<div class="gm-meta">На один товар в среднем: ${words(t.totalMs)}, из них работа ${words(t.workMs)}, остальное ожидание.</div>
+  <div style="display:grid;gap:8px;margin-top:10px">${t.stages.map(x=>`<div><div style="display:flex;justify-content:space-between;gap:12px"><span>${esc(x.name)}</span><span>${words(x.ms)}</span></div><div style="height:5px;border-radius:3px;background:var(--line)"><div style="height:5px;border-radius:3px;background:var(--accent);width:${Math.max(2,Math.round(x.ms/max*100))}%"></div></div></div>`).join('')}</div>`:'<div class="gm-meta">Время по этапам появится после первых обработанных товаров.</div>'}</details></div>`;
+}
+setInterval(()=>{
+  if(document.hidden||!S.q)return;
+  const by=new Map(S.q.jobs.map(j=>[j.id,j]));
+  root.querySelectorAll('[data-time]').forEach(el=>{const j=by.get(el.dataset.time);if(j&&j.active)el.textContent=itemTime(j)});
+  if(S.time&&$('#gmLeft')){const [h,p]=timeHead();$('#gmLeft').textContent=h;$('#gmLeftNote').textContent=p}
+},1000);
+
+const take=r=>{S.q={paused:r.paused,jobs:r.jobs,counts:r.counts};if(r.time){S.time=r.time;S.timeAt=Date.now();S.skew=r.time.now-Date.now()}renderTime()};
 // Сервер обрабатывает очередь до ~4 минут за запрос; дальше — следующий запрос или cron.
 async function kick(){
   if(S.stepping)return;S.stepping=true;
