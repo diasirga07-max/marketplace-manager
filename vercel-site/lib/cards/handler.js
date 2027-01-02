@@ -73,6 +73,8 @@
 //   POST op=mass-ai-fill               fill the missing fields once more   POST op=mass-accept {id}  accept the AI suggestions
 //   POST op=mass-send                  send everything that is ready, 7 per import
 //   POST op=mass-file {kind: xlsm|zip, batch}  filled template / archive for the cabinet
+//   GET  op=mass-resend-list           sent cards of the template category   POST op=mass-resend {ids}  new category, then wait for mass-send
+//   GET  op=mass-categories · mass-fields {id}               POST op=mass-category {id, category} · mass-send {limit}
 //   GET  op=mass-cron                  Vercel Cron every minute (CRON_SECRET)
 
 const crypto = require('node:crypto');
@@ -134,7 +136,7 @@ function origin(req) {
   return `${proto}://${host}`;
 }
 
-const POST_OPS = new Set(['mass-enqueue', 'mass-step', 'mass-pause', 'mass-clear', 'mass-remove', 'mass-retry', 'mass-fix', 'mass-ai-fill', 'mass-accept', 'mass-send', 'mass-file', 'ntin-find', 'ntin-choose', 'chatgpt-result', 'chatgpt-template', 'upload-url', 'design', 'design-text', 'parse', 'auto-category', 'auto-attributes', 'save-settings', 'settings-image', 'change-category', 'manual', 'save', 'autofill', 'ai-title', 'ai-description', 'ai-description-save', 'auto-description', 'fix-skus', 'upload', 'validate', 'publish', 'check', 'duplicate', 'delete', 'price-add', 'xml-check', 'flip-from-kaspi', 'flip-create-drafts', 'flip-manual', 'flip-save-draft', 'flip-save-settings', 'flip-delete-draft', 'flip-price', 'flip-duplicates', 'flip-photos', 'flip-preview', 'flip-submit',
+const POST_OPS = new Set(['mass-enqueue', 'mass-step', 'mass-pause', 'mass-clear', 'mass-remove', 'mass-retry', 'mass-fix', 'mass-ai-fill', 'mass-accept', 'mass-send', 'mass-file', 'mass-resend', 'mass-category', 'ntin-find', 'ntin-choose', 'chatgpt-result', 'chatgpt-template', 'upload-url', 'design', 'design-text', 'parse', 'auto-category', 'auto-attributes', 'save-settings', 'settings-image', 'change-category', 'manual', 'save', 'autofill', 'ai-title', 'ai-description', 'ai-description-save', 'auto-description', 'fix-skus', 'upload', 'validate', 'publish', 'check', 'duplicate', 'delete', 'price-add', 'xml-check', 'flip-from-kaspi', 'flip-create-drafts', 'flip-manual', 'flip-save-draft', 'flip-save-settings', 'flip-delete-draft', 'flip-price', 'flip-duplicates', 'flip-photos', 'flip-preview', 'flip-submit',
   'kwb-from-kaspi', 'kwb-manual', 'kwb-auto-subject', 'kwb-subject', 'kwb-autofill', 'kwb-ai-title', 'kwb-save', 'kwb-delete', 'kwb-save-settings',
   'kwb-currency', 'kwb-price', 'kwb-photos', 'kwb-preview', 'kwb-submit', 'kwb-check', 'kwb-enqueue', 'kwb-auto-step', 'kwb-queue-retry', 'kwb-queue-clear', 'kwb-ai-dims']);
 
@@ -335,7 +337,12 @@ async function handler(req, res) {
       case 'mass-fix': return send(res, 200, { ok: true, ...(await mass.fix(req, b)) });
       case 'mass-ai-fill': return send(res, 200, { ok: true, ...(await mass.aiFill()) });
       case 'mass-accept': return send(res, 200, { ok: true, ...(await mass.accept(req, b)) });
-      case 'mass-send': return send(res, 200, { ok: true, ...(await mass.sendReady()) });
+      case 'mass-send': return send(res, 200, { ok: true, ...(await mass.sendReady(b)) });
+      case 'mass-fields': return send(res, 200, { ok: true, ...(await mass.fields(req, { id: String(q.id || '') })) });
+      case 'mass-categories': return send(res, 200, { ok: true, ...(await mass.categories()) });
+      case 'mass-category': return send(res, 200, { ok: true, ...(await mass.chooseCategory(b)) });
+      case 'mass-resend-list': return send(res, 200, { ok: true, ...(await mass.resendList()) });
+      case 'mass-resend': return send(res, 200, { ok: true, ...(await mass.resend(b)) });
       case 'mass-file': return send(res, 200, { ok: true, ...(await mass.file(req, { ...b, origin: origin(req) })) });
       default: return send(res, 400, { ok: false, error: `Неизвестная операция ${op}` });
     }

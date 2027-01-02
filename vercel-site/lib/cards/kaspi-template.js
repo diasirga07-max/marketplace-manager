@@ -84,6 +84,12 @@ function attrOf(col, attrs) {
     || null;
 }
 
+// Категория без Excel-шаблона: те же колонки, но из характеристик Kaspi API.
+const columnsOf = (attrs) => attrs.map((a) => ({
+  code: a.code, title: a.title || a.code, mandatory: Boolean(a.mandatory), kind: !a.dictionary ? 'text' : a.multiValued ? 'many' : 'one',
+  values: a.dictionary ? a.values.map((v) => oneLine(v.kaspiName || v.name)) : [],
+}));
+
 const oneLine = (v) => String(v == null ? '' : v).replace(/\s+/g, ' ').trim();
 
 function allowed(col, text) {
@@ -93,7 +99,7 @@ function allowed(col, text) {
 
 // Card (with Kaspi value codes in attributes) → one template row.
 // → { row: { <code>: text }, missing: [{ code, title }] } — missing: empty or not allowed mandatory fields.
-function rowFor(card, attrs, { description = card.description } = {}) {
+function rowFor(card, attrs, { description = card.description, columns = load().attributes } = {}) {
   const row = {
     merchant_sku: oneLine(card.sku),
     name: oneLine(card.title).slice(0, MAX_TEXT),
@@ -102,7 +108,7 @@ function rowFor(card, attrs, { description = card.description } = {}) {
     description: oneLine(description).slice(0, MAX_DESCRIPTION),
   };
   const missing = [];
-  for (const col of load().attributes) {
+  for (const col of columns) {
     const a = attrOf(col, attrs);
     const raw = (card.attributes || {})[a ? a.code : col.code];
     const names = (Array.isArray(raw) ? raw : [raw]).filter((v) => v != null && v !== '').map((v) => {
@@ -136,4 +142,4 @@ function fill(rows) {
   }));
 }
 
-module.exports = { FILE_NAME, MAX_PHOTOS, NO_BRAND, attrOf, brand, fill, load, rowFor };
+module.exports = { FILE_NAME, MAX_PHOTOS, NO_BRAND, attrOf, brand, columnsOf, fill, load, rowFor };

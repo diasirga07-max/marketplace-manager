@@ -243,6 +243,9 @@ function candidatePool(categories, wb) {
   return pool.length ? pool : categories;
 }
 
+// Книжные категории, даже если предмет WB назван иначе («Учебники», «Словари»).
+const bookCategories = (categories, wb) => candidatePool(categories, { ...wb, subject: 'книги' });
+
 function rankCategories(categories, wb, limit = 30) {
   const target = stems(`${wb.title} ${wb.subject} ${optionsText((wb.options || []).filter((o) => /жанр|тематик|тип|назначен|вид/i.test(o.name)))}`);
   const pool = candidatePool(categories, wb);
@@ -272,12 +275,12 @@ function learnedMatch(learned, wb) {
   return best && best.score >= 0.3 ? best : null;
 }
 
-async function pickCategory(req, { categories, wb, learned }) {
+async function pickCategory(req, { categories, wb, learned, limit = 30 }) {
   const mine = learnedMatch(learned, wb);
   if (mine && mine.score >= 0.5 && categories.some((c) => c.code === mine.category)) {
     return { code: mine.category, by: 'learned' };
   }
-  const top = rankCategories(categories, wb);
+  const top = rankCategories(categories, wb, limit);
   const pool = new Set(candidatePool(categories, wb).map((c) => c.code));
   if (mine) {
     const c = categories.find((x) => x.code === mine.category);
@@ -536,6 +539,7 @@ module.exports = {
   coerce,
   completeFields,
   fillAttributes,
+  bookCategories,
   pickCategory,
   rewriteDescription,
   rewriteTitle,

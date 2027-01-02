@@ -46,7 +46,13 @@ function memStore() {
   };
 }
 
-function setup({ aiValues = () => AI_VALUES, attrs: apiAttrs = ATTRS, completeFields = async () => ({}), busyFor = () => 0, details = async () => ({}), importProducts, subject = 'Книги', nkt = { status: 'not_in_nkt', ntin: '' }, drawError } = {}) {
+const TPL = 'Master - Schoolbooks and study guides';
+const KIDS = 'Master - Kids books';
+const CATS = [{ code: TPL, title: 'Учебники и пособия' }, { code: KIDS, title: 'Детские книги' }, { code: 'Master - Phones', title: 'Смартфоны' }];
+// Другая категория: свои коды полей, часть названий совпадает с «Учебниками».
+const KIDS_ATTRS = ATTRS.filter((a) => ['Автор/Редактор', 'Издательство', 'ISBN', 'Возраст', 'Язык издания'].includes(a.title)).map((a) => ({ ...a, code: a.code.replace(/^[^*]+/, 'Kids books'), values: a.values.map((v) => ({ ...v, code: `k${v.code}` })) }));
+
+function setup({ pick = () => ({ code: TPL, by: 'ai' }), aiValues = () => AI_VALUES, attrs: apiAttrs = ATTRS, completeFields = async () => ({}), busyFor = () => 0, details = async () => ({}), importProducts, subject = 'Книги', nkt = { status: 'not_in_nkt', ntin: '' }, drawError } = {}) {
   const calls = { imported: [], files: [], drawn: 0, fetching: 0, maxFetching: 0 };
   const store = memStore();
   const images = {
@@ -77,7 +83,8 @@ function setup({ aiValues = () => AI_VALUES, attrs: apiAttrs = ATTRS, completeFi
   };
   const kaspi = {
     configured: () => true,
-    async attributesInfo() { return { attributes: apiAttrs, partial: false, stats: {} }; },
+    async categories() { return CATS; },
+    async attributesInfo(code) { return { attributes: code === KIDS ? KIDS_ATTRS : apiAttrs, partial: false, stats: {} }; },
     async schema() { return null; },
     async importStatus(code) { calls.status = (calls.status || 0) + 1; return { code, status: calls.kaspiStatus || 'UPLOADED' }; },
     async importResult(code) { const no = Number(code.split('-')[1]) - 1; return { errors: 0, total: calls.imported[no].length, result: Object.fromEntries(calls.imported[no].map((p) => [p.sku, { state: 'FINISHED' }])) }; },
@@ -86,6 +93,7 @@ function setup({ aiValues = () => AI_VALUES, attrs: apiAttrs = ATTRS, completeFi
   const fakeAi = {
     ...ai,
     async fillAttributes(req, { attrs, wb: w }) { const v = aiValues(w); return { values: Object.fromEntries(attrs.filter((a) => a.code in v).map((a) => [a.code, v[a.code]])), by: 'ai' }; },
+    async pickCategory(req, o) { calls.picked = (calls.picked || 0) + 1; calls.pool = o.categories.map((c) => c.code); return pick(o); },
     async translateLabels() { return {}; },
     async rewriteDescription() { return `Үйде және мектепте математикамен айналысуға арналған дәптер.\n\n${'Тетрадь для занятий математикой дома и в школе. '.repeat(3)}`; },
   };
@@ -385,4 +393,82 @@ test('no text AI is free → a waiting product does not touch the cards and its 
   await step();
   j = await job();
   assert.notEqual(j.stage, 'attrs');
+});
+
+test('each book gets its own category: fields of that category, no template category for everything', async () => {
+  const { calls, mass, run } = setup({ pick: ({ wb: w }) => ({ code: /1000002/.test(w.title) ? KIDS : TPL, by: 'ai' }) });
+  await mass.enqueue({ urls: links(2) });
+  await run();
+  assert.equal((await mass.view()).counts.sent, 2, JSON.stringify((await mass.view()).jobs.map((j) => j.message)));
+  assert.deepEqual(calls.pool, [TPL, KIDS], 'only book categories are offered');
+  const sent = calls.imported.flat();
+  const kids = sent.find((p) => p.category === KIDS);
+  assert.ok(kids.attributes.length && kids.attributes.every((a) => a.code.startsWith('Kids books*')), JSON.stringify(kids.attributes));
+  assert.ok(sent.some((p) => p.category === TPL));
+  assert.equal((await mass.file({}, { kind: 'xlsm', origin: 'https://site' })).count, 1, 'Excel: only the template category');
+});
+
+test('no AI answer → the product waits, a keyword guess is not used; the user can choose', async () => {
+  const wait = setup({ pick: () => ({ code: KIDS, by: 'keywords', aiError: 'AI недоступен' }) });
+  await wait.mass.enqueue({ urls: links(1) });
+  await wait.run();
+  assert.equal((await wait.mass.view()).jobs[0].waiting, true);
+  const { calls, mass, run } = setup();
+  await mass.enqueue({ urls: links(1), autoSend: false });
+  await run();
+  const [j] = (await mass.view()).jobs;
+  await mass.chooseCategory({ id: j.id, category: KIDS });
+  await run();
+  await mass.sendReady();
+  await run();
+  assert.equal(calls.imported[0][0].category, KIDS);
+  assert.equal(calls.picked, 1);
+});
+
+test('resend: new category, same article and photos, nothing goes out without the button, first N only', async () => {
+  let kids = false;
+  const { calls, mass, run, service, store } = setup({ pick: ({ wb: w }) => ({ code: kids && !/1000008/.test(w.title) ? KIDS : TPL, by: 'ai' }) });
+  await mass.enqueue({ urls: links(9) });
+  await run();
+  assert.equal((await mass.resendList()).cards.length, 0, 'still on review');
+  calls.kaspiStatus = 'FINISHED';
+  await service.cron();
+  const before = calls.imported.flat();
+  const drawn = calls.drawn;
+  const list = (await mass.resendList()).cards;
+  assert.equal(list.length, 9);
+  kids = true;
+  const skip = list.find((c) => /1000009/.test(c.title));
+  await mass.resend({ ids: list.filter((c) => c !== skip).map((c) => c.id) });
+  await run();
+  let q = await mass.view();
+  assert.deepEqual([q.counts.ready, q.counts.skipped], [7, 1], JSON.stringify(q.jobs.map((j) => [j.stage, j.message])));
+  assert.equal(calls.imported.flat().length, 9, 'nothing is sent by itself');
+  const cards = await store.getValue('cards');
+  assert.equal(cards.filter((c) => c.status === 'published').length, 2, 'the unmarked one and the one whose category was right are untouched');
+  await mass.sendReady({ limit: 5 });
+  await run();
+  const again = calls.imported.flat().slice(9);
+  assert.equal(again.length, 5);
+  for (const p of again) {
+    const old = before.find((x) => x.sku === p.sku);
+    assert.equal(p.category, KIDS);
+    assert.deepEqual(p.images, old.images);
+    assert.equal(p.description, old.description);
+    const lang = (x) => x.attributes.find((a) => /\*language$/i.test(a.code) || /language/i.test(a.code)).value;
+    assert.deepEqual(lang(p), lang(old).map((v) => `k${v}`), 'the value moves to the code of the new category');
+  }
+  q = await mass.view();
+  assert.equal(q.counts.ready, 2);
+  assert.equal(calls.drawn, drawn, 'covers are not drawn again');
+});
+
+test('products queued before the update get a category before they are sent', async () => {
+  const { calls, mass, run, store } = setup({ pick: () => ({ code: KIDS, by: 'ai' }) });
+  await mass.enqueue({ urls: links(1), autoSend: false });
+  await run();
+  await store.update('mass-queue', null, (v) => { delete v.jobs[0].cat; v.jobs[0].opts.autoSend = true; return v; });
+  await run();
+  assert.equal(calls.picked, 2);
+  assert.equal(calls.imported[0][0].category, KIDS);
 });

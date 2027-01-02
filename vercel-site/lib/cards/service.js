@@ -154,6 +154,43 @@ function createService({ store, wb, kaspi, ai, images, price, design, openaiImag
     return { card: updated };
   }
 
+  // «Массовое добавление»: категория по смыслу товара. Карточку не меняет; подбор по ключевым словам (by: 'keywords') за ответ не считается.
+  async function bookCategories(wb) {
+    return ai.bookCategories(await timed('Kaspi категории', (signal) => kaspi.categories({ signal })), wb || {});
+  }
+
+  async function suggestCategory(req, { id, any = false }) {
+    const card = await find(id);
+    const wb = { ...card.wb, title: card.title || (card.wb && card.wb.title) || '' };
+    const categories = any ? await timed('Kaspi категории', (signal) => kaspi.categories({ signal })) : await bookCategories(wb);
+    return timed('AI категория', () => ai.pickCategory(req, { categories, wb, learned: [], limit: any ? 30 : 80 }), { budget: 30_000, detail: (r) => `${r.code} (${r.by})` });
+  }
+
+  // Другая категория: характеристики переносятся по смыслу, отправленная карточка снова становится черновиком.
+  async function setCategory(req, { id, categoryCode, after = null }) {
+    const card = await find(id);
+    const cat = (await timed('Kaspi категории', (signal) => kaspi.categories({ signal }))).find((c) => c.code === categoryCode);
+    if (!cat) throw bad('Такой категории нет в Kaspi');
+    let moved = null;
+    if (card.categoryCode && card.categoryCode !== categoryCode && Object.keys(card.attributes || {}).length) {
+      const [to, from] = await Promise.all([attributesRu(req, categoryCode), attributesRu(req, card.categoryCode, 'Kaspi атрибуты (старая категория)')]);
+      if (to.partial || from.partial) throw new Error('Справочники Kaspi загрузились не полностью');
+      moved = carryOver(from.attributes, to.attributes, card.attributes, card.attrSource || {});
+    }
+    return patchCard(id, (c) => {
+      if (c.status === 'review') throw bad('Карточка на проверке Kaspi');
+      if (c.categoryCode !== categoryCode) {
+        c.attributes = moved ? moved.values : {};
+        c.attrSource = moved ? moved.sources : {};
+      }
+      c.categoryCode = categoryCode;
+      c.categoryTitle = cat.title || categoryCode;
+      c.auto = { ...(c.auto || {}), suggestedCategory: categoryCode, categoryBy: 'mass' }; // не «учить» подбор категорий этим выбором
+      if (['published', 'error'].includes(c.status)) Object.assign(c, { status: 'draft', kaspiError: '' });
+      if (after) after(c);
+    });
+  }
+
   // WB first (direct transfer, no AI), then AI only for what is still empty.
   // existing: values already on the card (user input wins and is never overwritten).
   function withoutStubs(values, attrs) {
@@ -1283,7 +1320,7 @@ function createService({ store, wb, kaspi, ai, images, price, design, openaiImag
   }
 
   return {
-    aiDescription, aiDescriptionSave, autoDescription, coverNow, coversCron, patchCard, publishBatch, templatePhotos, descriptionsCron, ids, repairSkus, aiTitle, attributesRu, designPhoto, designText, uploadUrl, autoAttributes, autoCategory, autofill, changeCategory, check, saveChatgptTemplate, saveSettings, settings, settingsImage, view, createFromWb, createManual, cron, duplicate, find, list,
+    aiDescription, aiDescriptionSave, autoDescription, coverNow, coversCron, patchCard, publishBatch, templatePhotos, descriptionsCron, ids, repairSkus, aiTitle, attributesRu, designPhoto, designText, uploadUrl, autoAttributes, autoCategory, autofill, bookCategories, suggestCategory, setCategory, changeCategory, check, saveChatgptTemplate, saveSettings, settings, settingsImage, view, createFromWb, createManual, cron, duplicate, find, list,
     nextSku, priceAdd, pricePreview, publish, remove, save, upload, validate, xmlCheck,
     __test: { interpret, payload },
   };
