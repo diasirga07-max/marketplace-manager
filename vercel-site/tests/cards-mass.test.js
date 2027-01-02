@@ -564,3 +564,22 @@ test('several categories: own links need no AI, the common list is picked only f
   await run();
   assert.equal(calls.imported.flat().length, 1, 'only the marked product is sent');
 });
+
+test('fields of another category never reach the card or Kaspi', async () => {
+  const { calls, mass, run, service, store } = setup();
+  await mass.enqueue({ urls: links(1), categories: [KIDS], autoSend: false });
+  await run();
+  const [card] = await store.getValue('cards');
+  // The category changes while the fields are being collected.
+  const filling = service.autoAttributes({}, { id: card.id }, { useAi: false, after: () => assert.fail('fields of the old category were saved') });
+  await service.patchCard(card.id, (c) => { c.categoryCode = TPL; c.attributes = {}; });
+  await filling;
+  assert.deepEqual((await store.getValue('cards'))[0].attributes, {});
+  // Leftovers saved earlier are not sent.
+  await service.patchCard(card.id, (c) => { Object.assign(c, { categoryCode: KIDS, attributes: { ...card.attributes, 'Other*Genre': 'x' } }); });
+  await mass.sendReady();
+  await run();
+  const sent = calls.imported.flat();
+  assert.equal(sent.length, 1, JSON.stringify((await mass.view()).jobs.map((j) => j.message)));
+  assert.equal(sent[0].attributes.some((a) => a.code === 'Other*Genre'), false);
+});

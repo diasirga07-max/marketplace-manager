@@ -258,6 +258,7 @@ function createService({ store, wb, kaspi, ai, images, price, design, openaiImag
     const info = await attributesRu(req, card.categoryCode);
     const r = await fillPipeline(req, info.attributes, card, card.attributes || {}, { useAi });
     const updated = await patchCard(id, (c) => {
+      if (c.categoryCode !== card.categoryCode) return; // категорию сменили, пока заполняли: это поля прежней
       const kept = withoutStubs(c.attributes, info.attributes);
       c.attributes = { ...r.values, ...kept };
       c.attrSource = { ...(c.attrSource || {}), ...Object.fromEntries(Object.entries(r.sources).filter(([k]) => !(k in kept))) };
@@ -1029,7 +1030,7 @@ function createService({ store, wb, kaspi, ai, images, price, design, openaiImag
   function payload(card, imageUrls, sheet, settingsValue, attrMeta = []) {
     const meta = new Map((attrMeta || []).map((a) => [a.code, a]));
     const attrs = Object.entries(card.attributes || {})
-      .filter(([, v]) => v != null && v !== '' && !(Array.isArray(v) && !v.length))
+      .filter(([code, v]) => v != null && v !== '' && !(Array.isArray(v) && !v.length) && (!meta.size || meta.has(code))) // поля чужой категории Kaspi отклоняет
       .map(([code, value]) => ({ code, value: fitAttribute(value, meta.get(code)) }))
       .filter((a) => a.value !== undefined);
     return [{
